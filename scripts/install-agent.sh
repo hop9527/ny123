@@ -262,20 +262,12 @@ if [[ -z "$BINARY_URL" ]]; then
  check_url "$DOWNLOAD_BASE"
  [[ "$DOWNLOAD_BASE" != *YOUR-OSS.example.com* ]] || die 'Configure a real download URL via --download-base or panel settings'
 fi
-# A different key/controller must not use cached policies or accounting from
-# the previous connection. Archive its state and let the controller restore it.
+# A different node key must not use cached policies or accounting from the
+# previous connection. Archive its state and let the controller restore it.
+# The key identifies the node, so a new address for the same panel keeps the
+# state: archiving it would settle every user's unused allowance as spent.
 if [[ -f "$STATE_DIR/state.db" ]]; then
- if [[ -z "$OLD_TOKEN" || "$TOKEN" != "$OLD_TOKEN" ]]; then RESET_STATE=1
- elif [[ "$SERVER" != "$OLD_SERVER" ]]; then
-  if ! python3 - "$OLD_SERVER" "$SERVER" <<'PY_COMPARE_ENDPOINTS'
-import sys,urllib.parse
-def authority(raw):
- u=urllib.parse.urlsplit(raw if '://' in raw else '//'+raw)
- return (u.hostname,u.port)
-sys.exit(0 if authority(sys.argv[1])==authority(sys.argv[2]) else 1)
-PY_COMPARE_ENDPOINTS
-  then RESET_STATE=1; fi
- fi
+ if [[ -z "$OLD_TOKEN" || "$TOKEN" != "$OLD_TOKEN" ]]; then RESET_STATE=1; fi
 fi
 FILE="nekopass-agent-linux-$ARCH"
 if [[ -z "$BINARY_URL" ]]; then
@@ -388,6 +380,7 @@ systemctl daemon-reload
 systemctl enable --now "$SERVICE-update.path" >/dev/null
 if ((!NO_START && (!UPGRADE_EXISTING || WAS_ACTIVE))); then
  if ((!UPGRADE_EXISTING)); then systemctl enable "$SERVICE" >/dev/null; fi
+ STARTED_AT=$(date '+%Y-%m-%d %H:%M:%S')
  systemctl restart "$SERVICE"
  sleep 2
  systemctl is-active --quiet "$SERVICE" || die 'Agent failed to start; previous installation will be restored'
@@ -403,6 +396,21 @@ if [[ -f "$WORK/nekopassctl" ]]; then
  log 'Service menu installed. Run: nekopassctl'
 fi
 CHANGED=0
+# A running service can still be refused by the panel (wrong token, endpoint
+# or firewall). Wait briefly for the Agent to report a session; never fail here.
+if [[ -n ${STARTED_AT:-} ]] && command -v journalctl >/dev/null 2>&1; then
+ CONNECTED=0
+ for _ in $(seq 1 15); do
+  AGENT_LOG=$(journalctl -u "$SERVICE" --since "$STARTED_AT" -o cat --no-pager 2>/dev/null || true)
+  if [[ $AGENT_LOG == *'control session established'* ]]; then CONNECTED=1; break; fi
+  sleep 1
+ done
+ if ((CONNECTED)); then log 'Agent connected to the panel.'
+ else
+  log 'Warning: the Agent has not confirmed a panel connection yet. Recent log:'
+  journalctl -u "$SERVICE" --since "$STARTED_AT" -n 10 -o cat --no-pager 2>/dev/null || true
+ fi
+fi
 log "Installed $VERSION. Configuration: $ENV_FILE"
 log "State preserved at $STATE_DIR. Check: journalctl -u $SERVICE -n 50 --no-pager"
 if ((NO_START || (UPGRADE_EXISTING && !WAS_ACTIVE))); then log "Service is stopped. Start with: systemctl start $SERVICE"; else log 'Service running. Confirm the node is online and synchronized in the panel.'; fi
