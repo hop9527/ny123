@@ -114,6 +114,12 @@ func (s *Server) pages(static http.Handler) http.Handler {
 			static.ServeHTTP(w, r)
 			return
 		}
+		if r.URL.Path == "/version.json" {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			static.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/openapi.yaml" {
 			static.ServeHTTP(w, r)
 			return

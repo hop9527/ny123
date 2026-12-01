@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -87,6 +89,24 @@ func TestAgentDownloadAllowlist(t *testing.T) {
 	}
 }
 
+func TestPublishedVersionFile(t *testing.T) {
+	dir := t.TempDir()
+	const content = `{"version":"` + testUpdateCommit + `"}`
+	if err := os.WriteFile(filepath.Join(dir, "version.json"), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := New(nil).Handler(http.FileServer(http.Dir(dir)))
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, "/version.json", nil))
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
+			t.Fatalf("%s version.json: status %d, headers %v", method, w.Code, w.Header())
+		}
+		if method == http.MethodGet && w.Body.String() != content || method == http.MethodHead && w.Body.Len() != 0 {
+			t.Fatalf("%s returned unexpected body %q", method, w.Body.String())
+		}
+	}
+}
 func TestPageAccessAndProfileScope(t *testing.T) {
 	p := testDB(t)
 	ctx := context.Background()

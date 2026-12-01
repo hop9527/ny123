@@ -75,6 +75,23 @@ def atomic(path, text, mode):
         pathlib.Path(name).unlink(missing_ok=True)
 
 
+def publish_version(site, web, commit):
+    if not SHA.fullmatch(commit) or trusted(RECEIPT).read_text().strip() != commit:
+        raise ValueError('Only the deployed commit can be published')
+    text = json.dumps({'version': commit}) + '\n'
+    targets = []
+    for folder in dict.fromkeys((web, site)):
+        path = trusted(folder, directory=True) / 'version.json'
+        if os.path.lexists(path):
+            current = trusted(path).stat()
+            if (stat.S_IMODE(current.st_mode) == 0o644 and current.st_size == len(text)
+                    and path.read_bytes() == text.encode('ascii')):
+                continue
+        targets.append(path)
+    for path in targets:
+        atomic(path, text, 0o644)
+
+
 def account():
     import pwd
     return pwd.getpwnam('nekopass')
@@ -165,7 +182,7 @@ def process():
         entry, repo = trusted(entry), trusted(repo, directory=True)
         atomic(RESULT, json.dumps(dict(request, state='running')), 0o644)
         subprocess.run(['/bin/bash', str(entry), '--repo-dir', str(repo)],
-                       env=dict(os.environ, NY123_EXPECT_COMMIT=request['version']), check=True)
+                       env=dict(os.environ, NY123_PUBLISHED_COMMIT=request['version']), check=True)
         if trusted(RECEIPT).read_text().strip() != request['version']:
             raise RuntimeError('Running source revision does not match the request')
         atomic(RESULT, json.dumps(dict(request, state='completed')), 0o644)
@@ -195,6 +212,7 @@ if __name__ == '__main__':
     action.add_argument('--install', nargs=2, metavar=('ENTRY', 'REPO'))
     action.add_argument('--run', action='store_true')
     action.add_argument('--verify-assets', nargs=2, metavar=('WEB', 'COMMIT'))
+    action.add_argument('--publish-version', nargs=3, metavar=('SITE', 'WEB', 'COMMIT'))
     args = parser.parse_args()
     if args.verify_assets:
         verify_assets(*args.verify_assets)
@@ -202,6 +220,8 @@ if __name__ == '__main__':
         parser.error('root required')
     elif args.install:
         configure(*args.install)
+    elif args.publish_version:
+        publish_version(*args.publish_version)
     elif args.prepare:
         prepare()
     elif os.path.lexists(REQUEST):

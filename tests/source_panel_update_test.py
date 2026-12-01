@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -60,10 +61,41 @@ class SourceUpdateTests(unittest.TestCase):
                             bridge.process()
                 args, options = launch.call_args
                 self.assertEqual(args[0][0], '/bin/bash')
-                self.assertEqual(options['env']['NY123_EXPECT_COMMIT'], commit)
+                self.assertEqual(options['env']['NY123_PUBLISHED_COMMIT'], commit)
                 self.assertNotIn(commit, args[0])
                 self.assertEqual(json.loads(result.read_text())['state'], 'completed' if success else 'failed')
                 self.assertFalse(pending.exists())
+
+    def test_only_a_deployed_revision_is_published_in_both_roots(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            site, web, receipt = root / 'site', root / 'web', root / 'deployed.commit'
+            site.mkdir()
+            web.mkdir()
+            commit = 'd' * 40
+            receipt.write_text(commit + '\n')
+            # The tests also run on Windows, without Linux file ownership/permissions.
+            def write(path, value, mode):
+                self.assertEqual(mode, 0o644)
+                path.write_bytes(value.encode('ascii'))
+                if os.name != 'nt':
+                    path.chmod(mode)
+            with mock.patch.object(bridge, 'RECEIPT', receipt), \
+                    mock.patch.object(bridge, 'trusted', side_effect=lambda p, **kw: pathlib.Path(p)), \
+                    mock.patch.object(bridge, 'atomic', side_effect=write) as writer:
+                bridge.publish_version(site, web, commit)
+                self.assertEqual(writer.call_count, 2)
+                for path in (web / 'version.json', site / 'version.json'):
+                    self.assertEqual(json.loads(path.read_text()), {'version': commit})
+                writer.reset_mock()
+                with self.assertRaisesRegex(ValueError, 'deployed'):
+                    bridge.publish_version(site, web, 'e' * 40)
+                writer.assert_not_called()
+                (site / 'version.json').unlink()
+                bridge.publish_version(site, web, commit)
+                self.assertEqual((web / 'version.json').read_bytes(), (site / 'version.json').read_bytes())
+                if os.name != 'nt':
+                    self.assertEqual(writer.call_count, 1)
 
 
 if __name__ == '__main__':

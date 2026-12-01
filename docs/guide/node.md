@@ -42,6 +42,8 @@ sudo nekopassctl agent check-update
 sudo nekopassctl agent update
 ```
 
+源码节点从配置的 HTTPS 更新站点读取根路径 `/version.json`，再从同一站点下载指定提交的程序并校验 SHA-256。
+
 使用旧版 GitHub Releases 更新器的节点，在节点页复制迁移命令，到对应主机执行一次。该操作保留节点身份、配置及计费状态。迁移后，节点可接收面板的在线更新任务并回报实际运行的提交。
 
 目标 IP 限制使用 v0.15.2 或以上节点；raw(udp) 中转使用 v0.17.1 或以上的面板及节点。

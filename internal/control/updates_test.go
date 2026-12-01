@@ -4,22 +4,36 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	pb "github.com/nekopass/nekopass/internal/protocol"
-	"github.com/nekopass/nekopass/internal/release"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
+
+	pb "github.com/nekopass/nekopass/internal/protocol"
+	"github.com/nekopass/nekopass/internal/release"
 )
 
 const testUpdateCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 const testOldCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
+func serveTestManifest(t *testing.T, s *Server, version string) {
+	t.Helper()
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/version.json" {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]string{"version": version})
+	}))
+	t.Cleanup(site.Close)
+	s.releaseClient.URL = site.URL + "/version.json"
+}
+
 func TestNodeUpdateAuthorizationAndGenerationIsolation(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()
-	f.s.releaseChecked = time.Now()
-	f.s.releaseInfo = release.Info{Version: testUpdateCommit}
+	serveTestManifest(t, f.s, testUpdateCommit)
 	previous := release.Version
 	release.Version = testUpdateCommit
 	t.Cleanup(func() { release.Version = previous })
@@ -96,8 +110,7 @@ func TestNodeUpdateAuthorizationAndGenerationIsolation(t *testing.T) {
 func TestOfflineAndLegacyNodesCannotReceiveUpdate(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()
-	f.s.releaseChecked = time.Now()
-	f.s.releaseInfo = release.Info{Version: testUpdateCommit}
+	serveTestManifest(t, f.s, testUpdateCommit)
 	previous := release.Version
 	release.Version = testUpdateCommit
 	t.Cleanup(func() { release.Version = previous })

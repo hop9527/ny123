@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,25 +11,11 @@ import (
 	"github.com/nekopass/nekopass/internal/release"
 )
 
-func (s *Server) latestRelease(ctx context.Context) (release.Info, error) {
-	s.releaseMu.Lock()
-	defer s.releaseMu.Unlock()
-	ttl := 5 * time.Minute
-	if s.releaseError != nil {
-		ttl = time.Minute
-	}
-	if !s.releaseChecked.IsZero() && time.Since(s.releaseChecked) < ttl {
-		return s.releaseInfo, s.releaseError
-	}
-	s.releaseInfo, s.releaseError = s.releaseClient.Latest(ctx)
-	s.releaseChecked = time.Now()
-	return s.releaseInfo, s.releaseError
-}
 func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
 		return
 	}
-	latest, err := s.latestRelease(r.Context())
+	latest, err := s.releaseClient.Latest(r.Context())
 	if err != nil {
 		fail(w, 502, err.Error())
 		return
@@ -55,13 +40,13 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "更新版本无效")
 		return
 	}
-	latest, err := s.latestRelease(r.Context())
+	latest, err := s.releaseClient.Latest(r.Context())
 	if err != nil {
 		fail(w, 502, err.Error())
 		return
 	}
 	if latest.Version != in.Version {
-		fail(w, 409, "仓库最新提交已变化，请重新检查更新")
+		fail(w, 409, "站点发布版本已变化，请重新检查更新")
 		return
 	}
 	if release.Version != in.Version {

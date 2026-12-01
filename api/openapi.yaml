@@ -333,7 +333,7 @@ paths:
       responses:
         '200': {description: Current version, helper availability and latest task}
     post:
-      summary: Deploy the current hop9527/ny123 main commit using the source update script (admin only)
+      summary: Deploy the published site revision using the source update script (admin only)
       requestBody:
         required: true
         content:
@@ -346,14 +346,14 @@ paths:
                 version: {type: string, pattern: '^[a-f0-9]{40}$'}
       responses:
         '202': {description: Durable update task queued for native systemd updater}
-        '409': {description: Already current, branch head changed, helper unavailable or another update is pending}
+        '409': {description: Already current, published revision changed, helper unavailable or another update is pending}
   /admin/updates:
     get:
-      summary: Check the main branch of hop9527/ny123 (admin only)
+      summary: Check the published site version manifest (admin only)
       responses:
-        '200': {description: 'Running version, latest main commit (version, url, published_at), and update availability.'}
+        '200': {description: 'Running version, published commit (version, manifest url, optional published_at), and update availability.'}
         '403': {$ref: '#/components/responses/Error'}
-        '502': {description: GitHub unavailable or invalid branch response}
+        '502': {description: Update site unavailable or invalid version manifest}
   /admin/nodes/{id}/update:
     parameters:
       - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}

@@ -7,7 +7,7 @@ help_text() {
   cat <<'HELP'
 用法：sudo bash update-from-source.sh [--check | --build-only] [--repo-dir DIR]
 默认检出为脚本同级的 ny123/，跟踪 hop9527/ny123 的 main 分支。
---check       获取远端提交，检查工作树，显示当前部署状态。
+--check       读取站点的 /version.json，对比已安装版本和已发布版本。
 --build-only  构建并校验二进制及前端，保存在 /var/lib/ny123-source/builds/，不切换服务。
 默认操作会快进检出并更新 nekopass 服务。数据库备份保存在 /var/backups/ny123-source/。
 HELP
@@ -28,6 +28,18 @@ while (($#)); do
   esac
 done
 (( EUID == 0 )) || die '请使用 sudo 或 root 运行'
+site_update_info() {
+  runuser -u nekopass -- /opt/nekopass/bin/nekopass -mode check-update
+}
+if [[ $mode == check ]]; then
+  site_update_info | python3 -c '
+import json, sys
+info = json.load(sys.stdin)
+print("当前版本", info["current_version"])
+print("网站已发布版本", info["latest"]["version"])
+print("有可用更新" if info["update_available"] else "已是最新版本")'
+  exit 0
+fi
 [[ -d "$repo/.git" ]] || die '没有找到 ny123 Git 检出，请使用 --repo-dir 指定'
 repo=$(cd -P -- "$repo" && pwd)
 state=/var/lib/ny123-source
@@ -81,13 +93,19 @@ esac
 git_cmd fetch --quiet --no-tags --no-recurse-submodules origin refs/heads/main:refs/remotes/origin/main
 commit=$(git_cmd rev-parse --verify 'refs/remotes/origin/main^{commit}')
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die '无法确定远端提交'
+if [[ -n ${NY123_PUBLISHED_COMMIT:-} ]]; then
+  # A published revision can still be the latest release after new work lands on main.
+  published=$(site_update_info | python3 -c 'import json,sys; print(json.load(sys.stdin)["latest"]["version"])')
+  [[ $published =~ ^[0-9a-f]{40}$ && $published == "$NY123_PUBLISHED_COMMIT" ]] || die '网站发布的版本已变化，请重新检查更新'
+  git_cmd merge-base --is-ancestor "$published" "$commit" || die '网站发布的提交不在仓库 main 历史中'
+  commit=$published
+fi
 [[ -z ${NY123_EXPECT_COMMIT:-} || $NY123_EXPECT_COMMIT == "$commit" ]] || die 'main 已变化，请在面板重新检查最新提交'
 git_cmd merge-base --is-ancestor HEAD "$commit" || die '本地有额外提交或远端历史已改写，无法快进'
 printf '本地提交 %s\n远端提交 %s\n' "$(git_cmd rev-parse HEAD)" "$commit"
 deployed=''
 if [[ -f $state/deployed.commit ]]; then read -r deployed < "$state/deployed.commit"; fi
 printf '已部署提交 %s\n' "${deployed:-尚无源码更新记录}"
-[[ $mode != check ]] || exit 0
 install -d -m 0700 "$state" "$state/builds"
 if [[ $mode == deploy ]]; then
   # systemd will execute this entry as root. Never import deployment tools from a user-owned checkout.
@@ -347,6 +365,7 @@ def files_match():
         if p.is_symlink(): return False
         if p.is_dir(): continue
         rel = p.relative_to(web)
+        if rel == pathlib.Path('version.json') and p.is_file(): continue
         if not p.is_file() or (rel not in wanted and not hashed_asset(rel) and not node_asset(rel)): return False
     return all((web/p).is_file() and digest(web/p)==digest(release/'web'/p) for p in wanted)
 if files_match() and healthy(http, new_hash):
@@ -384,6 +403,9 @@ with tempfile.TemporaryDirectory(dir=base, prefix='.ny123-') as tmp:
                 (stage/'web/assets').mkdir(exist_ok=True)
                 shutil.copy2(asset,stage/'web/assets'/asset.name)
     shutil.copytree(release/'web',stage/'web',dirs_exist_ok=True)
+    # Keep serving the previous version until the new process has passed health checks.
+    if (web/'version.json').is_file() and not (web/'version.json').is_symlink():
+        shutil.copy2(web/'version.json', stage/'web/version.json')
     if re.fullmatch(r'[0-9a-f]{40}',old_id) and old_id != commit:
         old_bundle = web/'downloads/ny123'/old_id
         if old_bundle.resolve() == old_bundle and old_bundle.is_dir():
@@ -436,6 +458,7 @@ print(f'更新完成，提交 {commit}，运行程序 SHA-256 {new_hash}，回�
 PY
 # Switch channels and queue compatible nodes after the deployment is durable.
 # Rerun the script to finish a previous activation or enqueue failure.
+python3 -I "$bridge" --publish-version "$dir" /opt/nekopass/web "$commit"
 python3 -I "$bridge" --install "$entry" "$repo"
 install_git_file /usr/local/bin/nekopassctl scripts/nekopassctl.sh 0755
 systemd-run --quiet --wait --pipe --collect -p User=nekopass -p EnvironmentFile=/etc/nekopass/control.env \

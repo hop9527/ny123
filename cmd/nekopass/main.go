@@ -30,7 +30,7 @@ func main() {
 	}
 }
 func run() error {
-	mode := flag.String("mode", "serve", "serve, migrate, bootstrap, reset-admin, init-settings, queue-node-updates")
+	mode := flag.String("mode", "serve", "serve, migrate, bootstrap, reset-admin, init-settings, check-update, queue-node-updates")
 	adminName := flag.String("admin-name", "", "administrator username for local CLI commands")
 	randomPassword := flag.Bool("random-password", false, "generate the initial administrator password")
 	httpAddr := flag.String("http", ":8080", "HTTP listen address (TLS terminates at your reverse proxy)")
@@ -44,6 +44,15 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *mode == "check-update" {
+		latest, err := release.NewClient().Latest(ctx)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"current_version": release.Version, "latest": latest, "update_available": release.Newer(latest.Version, release.Version),
+		})
+	}
 	p, err := store.Open(ctx, os.Getenv("NEKOPASS_DATABASE_URL"))
 	if err != nil {
 		return err

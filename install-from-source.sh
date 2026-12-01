@@ -178,12 +178,16 @@ ln -s "$output/web" "$work/layout/web/dist"
 install -m 0700 "$updater" "$work/update-from-source.sh"
 mv -T "$work/update-from-source.sh" "$base/update-from-source.sh"
 bash "$installer" --source-dir "$work/layout" --source-updates "${args[@]}"
+panel_pid=$(systemctl show nekopass.service -p MainPID --value)
+[[ $panel_pid =~ ^[1-9][0-9]*$ && /proc/$panel_pid/exe -ef /opt/nekopass/bin/nekopass ]] &&
+ cmp -s "/proc/$panel_pid/exe" "$output/bin/nekopass" || die '运行中的面板与本次源码构建不一致'
 state=/var/lib/ny123-source
 [[ ! -L $state && ( ! -e $state || -O $state ) ]] || die '源码部署状态目录异常'
 install -d -m 0700 "$state"
 receipt=$(mktemp "$state/.commit.XXXXXXXX")
 printf '%s\n' "$commit" >"$receipt"
 mv -T "$receipt" "$state/deployed.commit"
+python3 -I /usr/local/lib/ny123/source-panel-update.py --publish-version "$base" /opt/nekopass/web "$commit"
 systemd-run --quiet --wait --pipe --collect -p User=nekopass -p EnvironmentFile=/etc/nekopass/control.env \
  -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -- /opt/nekopass/bin/nekopass -mode queue-node-updates
 printf '已部署源码提交 %s。更新命令：sudo bash %s/update-from-source.sh\n' "$commit" "$base"

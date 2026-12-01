@@ -1,4 +1,4 @@
-export const sourceRepository = 'https://github.com/hop9527/ny123'
+export const versionManifestURL = 'https://ny333.fluxapi.pro/version.json'
 
 export function isSourceVersion(version: string) {
   return /^[0-9a-f]{40}$/.test(version)

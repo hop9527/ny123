@@ -58,12 +58,14 @@ wget -O install-from-source.sh https://raw.githubusercontent.com/hop9527/ny123/m
 通过上述脚本安装后，执行 `sudo bash /opt/ny123-source/update-from-source.sh` 即可拉取并部署最新提交。若宝塔站点目录下已有 `ny123/` 检出，可将仓库根目录的 `update-from-source.sh` 放到 `ny123/` 的同级，在该目录执行：
 
 ```bash
-sudo bash ./update-from-source.sh --check       # 查看远端和已部署的提交
+sudo bash ./update-from-source.sh --check       # 比较站点已发布版本与本机版本
 sudo bash ./update-from-source.sh --build-only  # 构建并校验，服务继续运行
 sudo bash ./update-from-source.sh               # 部署更新
 ```
 
-系统设置的「软件更新」检查 `hop9527/ny123` 的 `main` 分支。页面和命令行使用同一个源码部署脚本，版本号取自 Git 提交 SHA。脚本构建面板、网页和两种架构的节点程序，备份数据库及当前程序后切换，健康检查通过后为已接入源码更新的启用节点安排升级。备份位于 `/var/backups/ny123-source/`。
+系统设置和节点管理通过[站点版本文件](https://ny333.fluxapi.pro/version.json)检查已发布的完整 Git 提交 SHA。发布服务器运行上述部署命令后，会构建面板、网页及两种架构的节点程序，备份数据库和程序，再切换服务。健康检查成功后，脚本在站点目录生成 `version.json`，再为已接入源码更新的启用节点安排升级。备份位于 `/var/backups/ny123-source/`。
+
+源码仓库设为私有时，执行源码构建的服务器需要该仓库的只读 Git 凭据。检查已发布版本和下载节点程序只需访问发布站点。
 
 ## 安装节点
 

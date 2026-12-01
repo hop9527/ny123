@@ -105,6 +105,8 @@ install -m 0755 scripts/nekopass-update.py "$work/result/bin/nekopass-update"
 install -m 0644 LICENSE "$work/result/LICENSE"
 cp -R web/dist "$work/result/web"
 if [[ -n ${NY123_COMMIT:-} ]]; then
+  # The deployed site publishes this marker only after its new process is healthy.
+  rm -f -- "$work/result/web/version.json"
   assets="$work/result/web/downloads/ny123/$version"
   mkdir -p "$assets"
   for target_arch in amd64 arm64; do

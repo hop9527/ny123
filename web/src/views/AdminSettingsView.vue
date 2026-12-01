@@ -6,7 +6,7 @@ import PageShell from '../PageShell.vue'
 import {usePage} from '../page'
 import {api} from '../api'
 import {loadSite} from '../site'
-import { shortVersion, sourceRepository, type UpdateInfo } from '../source-version'
+import { shortVersion, versionManifestURL, type UpdateInfo } from '../source-version'
 type SMTP={host:string;port:number;security:string;username:string;password:string;from:string;from_name:string}
 type TelegramSettings={enabled:boolean;token:string;admin_ids:number[];notification_chat_ids:number[];statistics_days:number}
 type Settings={telegram:TelegramSettings;registration_email_verification:boolean;force_invite:boolean;terms_url:string;privacy_url:string;registration_enabled:boolean;captcha_mode:string;smtp:SMTP;referral_enabled:boolean;referral_mode:string;referral_rate:string;site_name:string;panel_url:string;agent_host:string;agent_port:number;agent_transport:string;installer_url:string;release_base_url:string;agent_version:string;install_token_minutes:number;proxy_trusted_cidrs:string[];proxy_nyanpass_compat:boolean;target_deny_cidrs:string[]}
@@ -174,11 +174,11 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
           <div class="section-body settings-form">
             <el-form label-position="top" @submit.prevent="save">
               <div class="form-section-title">软件更新</div>
-              <p class="field-tip">更新来源 <a :href="sourceRepository + '/tree/main'" target="_blank" rel="noopener">hop9527/ny123 · main</a><span v-if="panelStatus"> · 当前提交 <code :title="panelStatus.current_version">{{shortVersion(panelStatus.current_version)}}</code></span></p>
+              <p class="field-tip">更新来源 <a :href="versionManifestURL" target="_blank" rel="noopener">ny333.fluxapi.pro/version.json</a><span v-if="panelStatus"> · 当前提交 <code :title="panelStatus.current_version">{{shortVersion(panelStatus.current_version)}}</code></span></p>
               <el-button :loading="checkingUpdate" @click="checkUpdate">检查更新</el-button><el-button type="primary" :loading="submittingUpdate||updating" :disabled="!panelStatus?.supported||updating||updateInfo?.update_available===false" @click="updatePanel">立即更新</el-button>
               <p v-if="panelStatus?.task" class="field-tip">{{updateText[panelStatus.task.state]||panelStatus.task.state}} · <code :title="panelStatus.task.version">{{shortVersion(panelStatus.task.version)}}</code> {{panelStatus.task.error||''}}</p>
               <p v-if="panelStatus&&!panelStatus.supported" class="field-tip">请在面板服务器执行 update-from-source.sh 以安装网页更新服务。</p>
-              <p v-if="updateInfo" class="field-tip">最新提交 <a :href="updateInfo.latest.url" :title="updateInfo.latest.version" target="_blank" rel="noopener">{{shortVersion(updateInfo.latest.version)}}</a> · {{updateInfo.update_available?'有可用更新':'已是最新版本'}}</p>
+              <p v-if="updateInfo" class="field-tip">已发布版本 <a :href="updateInfo.latest.url" :title="updateInfo.latest.version" target="_blank" rel="noopener">{{shortVersion(updateInfo.latest.version)}}</a> · {{updateInfo.update_available?'有可用更新':'已是最新版本'}}</p>
               <p class="field-tip">部署成功后，已接入源码更新的启用节点会收到同一提交。离线节点将在重新连接时更新。</p>
             </el-form>
           </div>

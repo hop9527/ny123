@@ -8,14 +8,12 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 )
 
 var Version = "dev"
 
-const Repository = "hop9527/ny123"
-const Branch = "main"
+const ManifestURL = "https://ny333.fluxapi.pro/version.json"
 
 // These URLs identify defaults saved by existing installations.
 const LegacyDownloadBase = "https://github.com/hajidishu/nekopass/releases/download"
@@ -27,7 +25,7 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 func ValidCommit(v string) bool  { return commitID.MatchString(v) }
 func ValidVersion(v string) bool { return ValidCommit(v) || tag.MatchString(v) }
 func Newer(target, current string) bool {
-	// Source installations compare the trusted branch head to the built commit.
+	// Source installations compare the published commit to the built commit.
 	// The deployment script separately requires a fast-forward before installation.
 	if ValidCommit(target) {
 		return current != target
@@ -59,46 +57,47 @@ type Info struct {
 }
 type Client struct {
 	HTTP *http.Client
-	API  string
+	URL  string
 }
 
 func NewClient() *Client {
-	return &Client{HTTP: &http.Client{Timeout: 15 * time.Second}, API: "https://api.github.com/repos/" + Repository + "/branches/" + Branch}
+	return &Client{URL: ManifestURL, HTTP: &http.Client{
+		Timeout:       15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 func (c *Client) Latest(ctx context.Context) (Info, error) {
-	var out Info
-	r, err := http.NewRequestWithContext(ctx, "GET", c.API, nil)
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL, nil)
 	if err != nil {
-		return out, errors.New("GitHub 更新地址无效")
+		return Info{}, errors.New("站点版本文件地址无效")
 	}
-	r.Header.Set("Accept", "application/vnd.github+json")
+	r.Header.Set("Accept", "application/json")
+	r.Header.Set("Cache-Control", "no-cache")
 	r.Header.Set("User-Agent", "Nekopass/"+Version)
 	response, err := c.HTTP.Do(r)
 	if err != nil {
-		return out, errors.New("无法连接 GitHub，请稍后重试")
+		return Info{}, errors.New("无法连接更新站点，请稍后重试")
 	}
 	defer response.Body.Close()
-	if response.StatusCode != 200 {
-		return out, errors.New("无法获取 GitHub main 分支，仓库不可访问或 API 请求受限")
+	if response.StatusCode != http.StatusOK {
+		return Info{}, errors.New("无法读取更新站点的 version.json，请确认版本文件已发布")
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
-		return out, errors.New("GitHub 版本响应无效")
+	const maxSize = 4096
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxSize+1))
+	if err != nil || len(data) > maxSize {
+		return Info{}, errors.New("站点版本文件读取失败或过大")
 	}
 	var raw struct {
-		Name   string `json:"name"`
-		Commit struct {
-			SHA    string `json:"sha"`
-			Commit struct {
-				Committer struct {
-					Date string `json:"date"`
-				} `json:"committer"`
-			} `json:"commit"`
-		} `json:"commit"`
+		Version     string `json:"version"`
+		PublishedAt string `json:"published_at"`
 	}
-	if json.Unmarshal(data, &raw) != nil || raw.Name != Branch || !ValidCommit(raw.Commit.SHA) {
-		return out, errors.New("GitHub main 分支返回了无效的提交")
+	if json.Unmarshal(data, &raw) != nil || !ValidCommit(raw.Version) {
+		return Info{}, errors.New("站点版本文件格式或提交号无效")
 	}
-	out = Info{Version: raw.Commit.SHA, URL: "https://github.com/" + Repository + "/commit/" + raw.Commit.SHA, PublishedAt: strings.TrimSpace(raw.Commit.Commit.Committer.Date)}
-	return out, nil
+	if raw.PublishedAt != "" {
+		if _, err := time.Parse(time.RFC3339, raw.PublishedAt); err != nil {
+			return Info{}, errors.New("站点版本文件中的发布时间无效")
+		}
+	}
+	return Info{Version: raw.Version, URL: c.URL, PublishedAt: raw.PublishedAt}, nil
 }

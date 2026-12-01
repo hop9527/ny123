@@ -1,6 +1,8 @@
 """Exercise source agent artifact validation without downloading or starting a service."""
 import hashlib
 import importlib.util
+import io
+import json
 import os
 import pathlib
 import sys
@@ -27,6 +29,26 @@ BASE = 'https://panel.example.test/downloads/ny123'
 
 
 class AgentDistributionTests(unittest.TestCase):
+    def test_published_version_file(self):
+        url = 'https://panel.example.test:8443/version.json'
+        metadata = json.dumps({'version': COMMIT, 'published_at': '2026-01-01T00:00:00Z'}).encode()
+        with mock.patch.object(updater.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.return_value = io.BytesIO(metadata)
+            self.assertEqual(updater.latest_commit(url), COMMIT)
+            request = opener.return_value.open.call_args.args[0]
+            self.assertEqual(request.full_url, url)
+            self.assertEqual(request.get_header('Accept'), 'application/json')
+            self.assertEqual(request.get_header('Cache-control'), 'no-cache')
+            redirect = opener.call_args.args[0]
+            with self.assertRaises(ValueError):
+                redirect.redirect_request(request, None, 302, '', {}, 'https://other.example.test/latest')
+
+            for value in (COMMIT.encode(), b'{}', b'[]', b'{"version":42}', b'{"version":"v0.20.4"}',
+                          json.dumps({'version': COMMIT.upper()}).encode(), metadata + b' ' * 4096):
+                with self.subTest(value=value[:80]), self.assertRaises(ValueError):
+                    opener.return_value.open.return_value = io.BytesIO(value)
+                    updater.latest_commit(url)
+
     def verify(self, *, machine=62, corrupt=False, duplicate=False, reported=COMMIT):
         with tempfile.TemporaryDirectory() as temp:
             directory = pathlib.Path(temp)

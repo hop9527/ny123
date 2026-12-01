@@ -19,8 +19,7 @@ func TestPanelUpdatesRequireAdminLatestVersionAndSingleTask(t *testing.T) {
 	previous := release.Version
 	release.Version = "1111111111111111111111111111111111111111"
 	defer func() { release.Version = previous }()
-	f.s.releaseChecked = time.Now()
-	f.s.releaseInfo = release.Info{Version: "2222222222222222222222222222222222222222"}
+	serveTestManifest(t, f.s, "2222222222222222222222222222222222222222")
 	path := "admin/updates/panel"
 	request := map[string]string{"version": "2222222222222222222222222222222222222222"}
 	securityStatus(t, f.request(0, path, "POST", request), 401)

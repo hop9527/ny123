@@ -47,11 +47,7 @@ type Server struct {
 	loginBucketKey  [32]byte
 	loginWorkers    chan struct{}
 	trustedProxies  []*net.IPNet
-	releaseMu       sync.Mutex
 	releaseClient   *release.Client
-	releaseChecked  time.Time
-	releaseInfo     release.Info
-	releaseError    error
 	panelUpdateMu   sync.Mutex
 	panelUpdateDir  string
 	settingsMu      sync.Mutex

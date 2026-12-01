@@ -95,7 +95,7 @@ func (s *Server) updatePanel(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "更新版本无效")
 		return
 	}
-	latest, e := s.latestRelease(r.Context())
+	latest, e := s.releaseClient.Latest(r.Context())
 	if e != nil {
 		fail(w, 502, e.Error())
 		return

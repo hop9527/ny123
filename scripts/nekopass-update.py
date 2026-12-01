@@ -215,13 +215,22 @@ def configured_source(service):
     return source_base(path.read_text().strip())
 
 
-def latest_commit():
-    req = urllib.request.Request('https://api.github.com/repos/hop9527/ny123/commits/main',
-                                 headers={'User-Agent': 'NY123-Agent-Updater', 'Accept': 'application/vnd.github.sha'})
-    with urllib.request.urlopen(req, timeout=15) as response:
-        commit = response.read(128).decode('ascii').strip()
-    if not COMMIT.fullmatch(commit):
-        raise ValueError('GitHub did not return a valid main commit')
+class NoVersionRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError('The configured site must serve its version file directly')
+
+
+def latest_commit(version_url):
+    req = urllib.request.Request(version_url, headers={'User-Agent': 'NY123-Agent-Updater',
+                                                        'Accept': 'application/json', 'Cache-Control': 'no-cache'})
+    with urllib.request.build_opener(NoVersionRedirect()).open(req, timeout=15) as response:
+        data = response.read(4097)
+    if len(data) > 4096:
+        raise ValueError('Version file exceeds size limit')
+    metadata = json.loads(data)
+    commit = metadata.get('version') if isinstance(metadata, dict) else None
+    if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+        raise ValueError('The site version file must contain a full commit')
     return commit
 
 
@@ -422,10 +431,12 @@ def main():
     # The dedicated binary name ensures missing/tampered source configuration
     # never sends a source-managed agent to the legacy release downloader.
     source = None
+    version_url = None
     if pathlib.Path(__file__).name == 'ny123-agent-update':
         if not args.service.startswith('nekopass-agent'):
             p.error('Source node updater requires an agent service')
         source = configured_source(args.service)
+        version_url = urllib.parse.urljoin(source, '/version.json')
     if args.setup_panel:
         setup_panel_update(args.service)
         return 0
@@ -466,14 +477,14 @@ def main():
                 write_result(directory, args.service, request, 'running')
                 version = request['version']
             else:
-                version = (latest_commit() if source else latest()) if args.version == 'latest' else args.version
+                version = (latest_commit(version_url) if source else latest()) if args.version == 'latest' else args.version
             if not (COMMIT if source else TAG).fullmatch(version):
                 raise ValueError('Invalid release version')
             if args.check:
                 agent = args.service.startswith('nekopass-agent')
                 base = '/opt/nekopass' if args.service in {'nekopass', 'nekopass-agent'} else '/opt/' + args.service
                 installed = current(pathlib.Path(base) / 'bin' / ('nekopass-agent' if agent else 'nekopass'), agent, args.service if source else None)
-                url = ('https://github.com/hop9527/ny123/commit/' if source else 'https://github.com/' + REPOSITORY + '/releases/tag/') + version
+                url = version_url if source else 'https://github.com/' + REPOSITORY + '/releases/tag/' + version
                 print('Current:', installed, '\nLatest:', version, '\nSource:', url)
                 return
             if source:
