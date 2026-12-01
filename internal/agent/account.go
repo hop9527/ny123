@@ -62,9 +62,10 @@ func (a *Account) configure(p *pb.UserPolicy) error {
 	a.limiter.SetLimit(limit)
 	// About 10 ms of burst capacity, bounded to avoid large short transfers bypassing the cap.
 	a.limiter.SetBurst(int(max(int64(BufferSize), min(p.SpeedBps/100, 1<<20))))
+	// The next checkpoint stores a raised allowance. Losing it in a crash is
+	// harmless: the panel sends it again, and spending persists it first.
 	if p.Issued > a.disk.Issued {
 		a.disk.Issued = p.Issued
-		return a.persist()
 	}
 	return nil
 }
@@ -172,7 +173,9 @@ func (a *Account) count(n int) {
 }
 
 // Caller holds mu through the atomic checkpoint so a reservation cannot be overwritten.
-func (a *Account) report() (*pb.Usage, bool, error) {
+// An idle finite account returns its allowance only when release is set: while
+// the panel is unreachable it could not be issued again when the user returns.
+func (a *Account) report(release bool) (*pb.Usage, bool, error) {
 	// Release only durable, unused allowance. Reserved blocks never re-enter the global pool.
 	active := a.active.Load()
 	if a.policy != nil && a.policy.MeteringConfigured {
@@ -180,7 +183,7 @@ func (a *Account) report() (*pb.Usage, bool, error) {
 	}
 	wanted := a.validLocked() && (active > 0 || time.Since(a.wanted) < 10*time.Second)
 	unlimited := a.policy != nil && a.policy.QuotaUnlimited
-	if unlimited || (!wanted && time.Since(a.wanted) > 30*time.Second) {
+	if unlimited || (release && !wanted && time.Since(a.wanted) > 30*time.Second) {
 		available := a.disk.Issued - a.disk.Spent - a.disk.Released
 		if available > 0 {
 			a.disk.Released += available

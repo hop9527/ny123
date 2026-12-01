@@ -12,6 +12,7 @@ import (
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	bolt "go.etcd.io/bbolt"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 type State struct {
@@ -77,16 +78,12 @@ func (s *State) Config() (*pb.ControlMessage, error) {
 	})
 	return c, e
 }
+
 // SaveConfig persists the configuration for restarts without the panel. It is
 // called after every exchange and skips the disk write when nothing changed.
 // Callers must not invoke it concurrently.
 func (s *State) SaveConfig(c *pb.ControlMessage) error {
-	saved := proto.Clone(c).(*pb.ControlMessage)
-	saved.StateRestore = nil
-	// Usage acknowledgements belong to the exchange that carried them; the
-	// panel repeats them on the next one.
-	saved.AcknowledgedUsage = nil
-	data, e := proto.MarshalOptions{Deterministic: true}.Marshal(saved)
+	data, e := storedConfig(c)
 	if e != nil {
 		return e
 	}
@@ -107,6 +104,35 @@ func (s *State) SaveConfig(c *pb.ControlMessage) error {
 	}
 	return e
 }
+
+// storedConfig encodes c as it is saved. The one-shot state restore and the
+// usage acknowledgements belong to the exchange that carried them, and the
+// users bucket already keeps each user's issued allowance, which the panel
+// raises whenever an active user uses up a block. Leaving them out keeps the
+// encoding stable while only allowance moves. c itself is not modified.
+func storedConfig(c *pb.ControlMessage) ([]byte, error) {
+	saved := &pb.ControlMessage{}
+	src, dst := c.ProtoReflect(), saved.ProtoReflect()
+	src.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		dst.Set(field, value)
+		return true
+	})
+	dst.SetUnknown(src.GetUnknown())
+	saved.StateRestore = nil
+	saved.AcknowledgedUsage = nil
+	if len(c.Users) > 0 {
+		saved.Users = make([]*pb.UserPolicy, len(c.Users))
+		for i, p := range c.Users {
+			if p.Issued != 0 {
+				p = proto.Clone(p).(*pb.UserPolicy)
+				p.Issued = 0
+			}
+			saved.Users[i] = p
+		}
+	}
+	return proto.MarshalOptions{Deterministic: true}.Marshal(saved)
+}
+
 func (s *State) LoadUsers() (map[int64]DiskUser, error) {
 	out := map[int64]DiskUser{}
 	e := s.db.View(func(tx *bolt.Tx) error {
@@ -212,34 +238,54 @@ func (s *State) SaveRules(values map[int64]int64) error {
 func (s *State) Checkpoint(users map[int64]DiskUser, rules map[int64]int64) error {
 	return s.checkpoint(users, rules, nil)
 }
+
+// checkpoint writes the values that differ from the stored ones and skips the
+// commit, with its two fdatasync calls, when none do. Every other writer of
+// these buckets holds the engine or account locks the caller holds, so nothing
+// changes between the comparison and the commit.
 func (s *State) checkpoint(users map[int64]DiskUser, rules map[int64]int64, retired map[string]DiskUser) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("users"))
+	type put struct{ bucket, key, value []byte }
+	var puts []put
+	e := s.db.View(func(tx *bolt.Tx) error {
+		changed := func(bucket []byte, key, value []byte) {
+			if !bytes.Equal(tx.Bucket(bucket).Get(key), value) {
+				puts = append(puts, put{bucket, key, value})
+			}
+		}
 		for id, d := range users {
 			data, e := json.Marshal(d)
 			if e != nil {
 				return e
 			}
-			if e = b.Put([]byte(strconv.FormatInt(id, 10)), data); e != nil {
-				return e
-			}
+			changed(usersBucket, []byte(strconv.FormatInt(id, 10)), data)
 		}
-		b = tx.Bucket([]byte("rules"))
 		for id, n := range rules {
-			if e := b.Put([]byte(strconv.FormatInt(id, 10)), []byte(strconv.FormatInt(n, 10))); e != nil {
-				return e
-			}
+			changed(rulesBucket, []byte(strconv.FormatInt(id, 10)), []byte(strconv.FormatInt(n, 10)))
 		}
-		b = tx.Bucket([]byte("retired_users"))
 		for key, d := range retired {
 			data, e := json.Marshal(d)
 			if e != nil {
 				return e
 			}
-			if e = b.Put([]byte(key), data); e != nil {
+			changed(retiredBucket, []byte(key), data)
+		}
+		return nil
+	})
+	if e != nil || len(puts) == 0 {
+		return e
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		for _, p := range puts {
+			if e := tx.Bucket(p.bucket).Put(p.key, p.value); e != nil {
 				return e
 			}
 		}
 		return nil
 	})
 }
+
+var (
+	usersBucket   = []byte("users")
+	rulesBucket   = []byte("rules")
+	retiredBucket = []byte("retired_users")
+)

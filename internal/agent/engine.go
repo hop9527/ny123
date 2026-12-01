@@ -87,6 +87,12 @@ type Engine struct {
 	ddnsClient       func() *ddns.Client
 	updateDirectory  string
 	updateStatus     *pb.UpdateStatus
+
+	// Inputs of the stored targetPolicy; recompiling replaces the pointer and
+	// invalidates every relay session's cached verdict.
+	targetPolicyCompiled   bool
+	targetPolicyConfigured bool
+	targetPolicyCIDRs      []string
 }
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, BufferSize); return &b }}
@@ -140,11 +146,30 @@ func NewEngine(s *State, maxConnections int64) (*Engine, error) {
 	e.egress = newEgressManager(e.h2, &e.udpQueued)
 	return e, nil
 }
+
+var errEngineClosed = errors.New("engine closed")
+
 func (e *Engine) Apply(c *pb.ControlMessage) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
-		return errors.New("engine closed")
+		return errEngineClosed
+	}
+	if err := e.apply(c); err != nil {
+		// What was already running stays in force. The next report carries the
+		// reason, so the panel shows it instead of an endless "pending".
+		e.syncError = "apply failed: " + err.Error()
+		return err
+	}
+	return nil
+}
+
+// apply runs with e.mu held.
+func (e *Engine) apply(c *pb.ControlMessage) error {
+	// An Agent too old for the rest of this configuration must still be able
+	// to update itself.
+	if err := e.configureUpdate(c.Update); err != nil {
+		return err
 	}
 	if err := validateMuxControl(c); err != nil {
 		return err
@@ -152,12 +177,13 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 	if err := validateBrutalControl(c); err != nil {
 		return err
 	}
-	if c.Node != nil {
+	if c.Node != nil && (!e.targetPolicyCompiled || e.targetPolicyConfigured != c.Node.SecurityConfigured || !slices.Equal(e.targetPolicyCIDRs, c.Node.TargetDenyCidrs)) {
 		policy, err := targetPolicy(c.Node.SecurityConfigured, c.Node.TargetDenyCidrs)
 		if err != nil {
 			return err
 		}
 		e.targetPolicy.Store(policy)
+		e.targetPolicyCompiled, e.targetPolicyConfigured, e.targetPolicyCIDRs = true, c.Node.SecurityConfigured, slices.Clone(c.Node.TargetDenyCidrs)
 	}
 	if err := e.restoreState(c); err != nil {
 		return err
@@ -185,9 +211,6 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 	if err := e.state.SaveConfig(c); err != nil {
 		return err
 	}
-	if err := e.configureUpdate(c.Update); err != nil {
-		return err
-	}
 	restartListeners := false
 	if c.Node != nil {
 		old := e.node.Load()
@@ -207,16 +230,20 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 		e.configurePublicIP(false)
 	}
 
+	var errs []string
 	wantedUsers := map[int64]bool{}
 	resetUsers := map[int64]bool{}
 	for _, p := range c.Users {
-		wantedUsers[p.Id] = true
 		a := e.users[p.Id]
 		if a != nil && a.disk.Epoch != p.QuotaEpoch {
 			a.mu.Lock()
 			if p.QuotaEpoch < a.disk.Epoch {
+				// The panel's ledger went back in time, e.g. after a database
+				// restore. Keep the newer local state and refuse only this user's
+				// traffic until the panel catches up.
 				a.mu.Unlock()
-				return errors.New("quota epoch regressed")
+				errs = append(errs, fmt.Sprintf("user %d: quota epoch regressed", p.Id))
+				continue
 			}
 			a.policy = nil
 			if err := a.persist(); err != nil {
@@ -238,6 +265,7 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 		if err := a.configure(p); err != nil {
 			return err
 		}
+		wantedUsers[p.Id] = true
 	}
 	for id, a := range e.users {
 		if !wantedUsers[id] {
@@ -260,7 +288,6 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 			delete(e.listeners, id)
 		}
 	}
-	var errs []string
 	activeGroupRules := make([]*pb.Rule, 0, len(c.Rules))
 	for _, r := range c.Rules {
 		if a := e.users[r.UserId]; a != nil && a.valid() && (c.Node == nil || c.Node.Enabled) {
@@ -305,10 +332,27 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 	errs = append(errs, e.configureTLSInbounds(c, restartListeners)...)
 	errs = append(errs, e.configureUDP(c)...)
 	e.syncError = strings.Join(errs, "; ")
-	if len(errs) == 0 {
+	// An error naming one rule or user leaves the rest of the revision applied;
+	// the panel marks only what the error names as failed.
+	if !slices.ContainsFunc(errs, func(message string) bool { return !scopedSyncError(message) }) {
 		e.revision = c.Revision
 	}
 	return nil
+}
+
+// scopedSyncError reports whether an Apply error concerns only the rule or
+// user it names ("rule 5: …", "UDP rule 5: …", "TLS rule 5: …", "user 7: …").
+func scopedSyncError(message string) bool {
+	for _, prefix := range []string{"rule ", "UDP rule ", "TLS rule ", "user "} {
+		if rest, ok := strings.CutPrefix(message, prefix); ok {
+			digits := 0
+			for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+				digits++
+			}
+			return digits > 0 && strings.HasPrefix(rest[digits:], ":")
+		}
+	}
+	return false
 }
 func (e *Engine) accept(l *listener, a *Account, count *atomic.Int64) {
 	defer e.wg.Done()
@@ -562,7 +606,13 @@ func closeForwardWrite(dst net.Conn) {
 		_ = tcp.CloseWrite()
 	}
 }
-func (e *Engine) Report() (*pb.AgentMessage, error) {
+func (e *Engine) Report() (*pb.AgentMessage, error) { return e.reportUsage(true) }
+
+// reportUsage checkpoints usage and builds the next report. releaseIdle lets idle
+// finite accounts hand their unused allowance back; pass it only while the
+// panel is answering, because a released allowance can only be issued again by
+// the panel.
+func (e *Engine) reportUsage(releaseIdle bool) (*pb.AgentMessage, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, a := range e.users {
@@ -586,7 +636,7 @@ func (e *Engine) Report() (*pb.AgentMessage, error) {
 	}
 	users := map[int64]DiskUser{}
 	for _, a := range e.users {
-		u, wanted, err := a.report()
+		u, wanted, err := a.report(releaseIdle)
 		if err != nil {
 			return nil, err
 		}
@@ -600,7 +650,7 @@ func (e *Engine) Report() (*pb.AgentMessage, error) {
 	}
 	retired := map[string]DiskUser{}
 	for key, a := range e.retired {
-		u, _, err := a.report()
+		u, _, err := a.report(releaseIdle)
 		if err != nil {
 			return nil, err
 		}
@@ -675,7 +725,8 @@ func (e *Engine) Close() {
 		server.Close()
 	}
 	e.wg.Wait()
-	if _, err := e.Report(); err != nil {
+	// Keep idle allowance: the next start may find the panel unreachable.
+	if _, err := e.reportUsage(false); err != nil {
 		slog.Error("final usage checkpoint", "error", err)
 	}
 }

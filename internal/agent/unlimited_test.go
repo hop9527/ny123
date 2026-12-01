@@ -40,7 +40,7 @@ func TestUnlimitedAccountingAndModeChanges(t *testing.T) {
 		t.Fatalf("unlimited fabricated finite grants: %+v", a.disk)
 	}
 	a.mu.Lock()
-	report, wanted, err := a.report()
+	report, wanted, err := a.report(true)
 	if err == nil {
 		err = a.persist()
 	}

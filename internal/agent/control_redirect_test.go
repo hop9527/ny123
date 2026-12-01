@@ -82,9 +82,11 @@ func TestAgentAutomaticallyReconnectsToAuthenticatedControlRedirect(t *testing.T
 	destination := "http://localhost:" + port
 	fixture.endpoint.Store(destination)
 	wait(func() bool { return fixture.connections.Load() == 2 })
-	if got, err := e.redirectedControlEndpoint(origin); err != nil || got != destination {
-		t.Fatal("reconnected endpoint not persisted", got, err)
-	}
+	// The new endpoint is remembered once a configuration arrives through it.
+	wait(func() bool {
+		got, err := e.redirectedControlEndpoint(origin)
+		return err == nil && got == destination
+	})
 }
 
 func TestControlRedirectPersistsWithoutReplacingManualConfiguration(t *testing.T) {
