@@ -9,6 +9,7 @@ import (
 
 	"github.com/nekopass/nekopass/internal/billing"
 	pb "github.com/nekopass/nekopass/internal/protocol"
+	"golang.org/x/time/rate"
 )
 
 type meteringKey struct{}
@@ -52,7 +53,16 @@ type trafficReservation struct {
 func (a *Account) reserveTraffic(n int, rate int64, out *trafficReservation, exact ...bool) (*trafficReservation, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.validLocked() || n < 0 || n > maxDatagram || rate < 0 || rate > 2*billing.MaxRate {
+	if !a.validLocked() {
+		return nil, ErrQuota
+	}
+	return a.reserveTrafficLocked(n, rate, out, len(exact) > 0 && exact[0], time.Time{})
+}
+
+// reserveTrafficLocked is reserveTraffic for a caller that holds a.mu and has
+// checked validity. A zero now is read from the clock only when needed.
+func (a *Account) reserveTrafficLocked(n int, rate int64, out *trafficReservation, exact bool, now time.Time) (*trafficReservation, error) {
+	if n < 0 || n > maxDatagram || rate < 0 || rate > 2*billing.MaxRate {
 		return nil, ErrQuota
 	}
 	unlimited := a.policy.QuotaUnlimited
@@ -63,14 +73,17 @@ func (a *Account) reserveTraffic(n int, rate int64, out *trafficReservation, exa
 	if a.policy.MeteringConfigured && a.policy.QuotaBlocked {
 		return nil, ErrQuota
 	}
-	a.wanted = time.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	a.wanted = now
 	cost := int64(n) * rate
 	credit := &a.credit
 	if unlimited {
 		credit = &a.unlimitedCredit
 	}
 	needed := max(int64(0), (cost-a.weightCredit+billing.Scale-1)/billing.Scale)
-	if len(exact) > 0 && exact[0] && !unlimited && *credit+a.disk.Issued-a.disk.Spent-a.disk.Released < needed {
+	if exact && !unlimited && *credit+a.disk.Issued-a.disk.Spent-a.disk.Released < needed {
 		return nil, nil
 	}
 	if *credit < needed {
@@ -136,9 +149,14 @@ func (r *trafficReservation) finish(written int) {
 	if r == nil || r.a == nil {
 		return
 	}
+	r.a.mu.Lock()
+	defer r.a.mu.Unlock()
+	r.finishLocked(written)
+}
+
+// finishLocked settles a reservation while its account's mutex is held.
+func (r *trafficReservation) finishLocked(written int) {
 	a := r.a
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if r.settled {
 		return
 	}
@@ -175,32 +193,62 @@ func (a *Account) beginMeter(rate int64) func() {
 	return func() { a.paidActive.Add(-1) }
 }
 
-func (a *Account) reserveUDP(n int, rate int64, out *trafficReservation) (*trafficReservation, error) {
+// reserveUDPBatch admits datagrams in order under one lock and one clock
+// reading. Each must pass the rule limiter when present, then the account
+// limiter, and then reserve its exact charge. ok[i] reports whether datagram i
+// may be sent; its reservation is out[i]. Datagrams refused by a limiter are
+// dropped. While the account is invalid every datagram is dropped, and the
+// association's periodic check ends it. Any other refusal ends the batch and
+// returns the error that ends the association.
+func (a *Account) reserveUDPBatch(sizes []int, trafficRate int64, rule *rate.Limiter, out []trafficReservation, ok []bool) error {
+	clear(ok)
 	a.mu.Lock()
-	if !a.validLocked() {
-		a.mu.Unlock()
-		return nil, ErrQuota
+	defer a.mu.Unlock()
+	now := time.Now()
+	if !a.validAtLocked(now) {
+		return nil
 	}
-	if a.limiter.Burst() < n {
-		a.limiter.SetBurst(n)
+	for i, n := range sizes {
+		if rule != nil {
+			if rule.Burst() < n {
+				rule.SetBurst(n)
+			}
+			if !rule.AllowN(now, n) {
+				continue
+			}
+		}
+		if a.limiter.Burst() < n {
+			a.limiter.SetBurst(n)
+		}
+		if !a.limiter.AllowN(now, n) {
+			continue
+		}
+		r, err := a.reserveTrafficLocked(n, trafficRate, &out[i], true, now)
+		if err != nil {
+			return err
+		}
+		if r == nil {
+			return ErrQuota
+		}
+		if r.n != n {
+			r.finishLocked(0)
+			return ErrQuota
+		}
+		ok[i] = true
 	}
-	allowed := a.limiter.AllowN(time.Now(), n)
-	a.mu.Unlock()
-	if !allowed {
-		return nil, errUDPRate
+	return nil
+}
+
+// finishUDPBatch settles reservations from reserveUDPBatch; written[i] is the
+// number of payload bytes of datagram i that were sent.
+func (a *Account) finishUDPBatch(out []trafficReservation, ok []bool, written []int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range out {
+		if ok[i] {
+			out[i].finishLocked(written[i])
+		}
 	}
-	r, err := a.reserveTraffic(n, rate, out, true)
-	if err != nil {
-		return nil, err
-	}
-	if r == nil {
-		return nil, ErrQuota
-	}
-	if r.n != n {
-		r.finish(0)
-		return nil, ErrQuota
-	}
-	return r, nil
 }
 
 func (a *Account) billingAllowed(rate int64) bool {

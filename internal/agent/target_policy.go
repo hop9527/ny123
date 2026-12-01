@@ -23,7 +23,10 @@ func (e *Engine) dialTarget(ctx context.Context, network, address string) (net.C
 }
 
 func (e *Engine) targetAllowed(c net.Conn) bool {
-	p := e.targetPolicy.Load()
+	return targetAllowedBy(e.targetPolicy.Load(), c)
+}
+
+func targetAllowedBy(p *networkpolicy.Policy, c net.Conn) bool {
 	if p == nil {
 		return true
 	}
@@ -41,6 +44,22 @@ func (e *Engine) targetAllowed(c net.Conn) bool {
 		}
 	}
 	return remote != nil && p.CheckResolved(remote.String()) == nil
+}
+
+// targetPolicyCache remembers the verdict for one established target. The
+// remote address of an established socket never changes, so the verdict only
+// needs recomputing when the administrator policy is replaced.
+type targetPolicyCache struct {
+	policy  *networkpolicy.Policy
+	allowed bool
+	valid   bool
+}
+
+func (c *targetPolicyCache) check(e *Engine, target net.Conn) bool {
+	if p := e.targetPolicy.Load(); !c.valid || p != c.policy {
+		c.policy, c.allowed, c.valid = p, targetAllowedBy(p, target), true
+	}
+	return c.allowed
 }
 
 // Compile before accepting configuration so malformed policies fail closed.

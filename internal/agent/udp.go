@@ -88,7 +88,15 @@ type udpAssociation struct {
 	queue    chan udpIngressPacket
 	ctx      context.Context
 	cancel   context.CancelFunc
-	last     atomic.Int64
+	// Set by each datagram queued or delivered. The association's ticker
+	// clears it and times idleness, so datagrams never read the clock.
+	active atomic.Bool
+}
+
+func (s *udpAssociation) markActive() {
+	if !s.active.Load() {
+		s.active.Store(true)
+	}
 }
 
 func (a *Account) takeDatagram(n int) error {
@@ -243,7 +251,6 @@ func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
 			}
 			ctx, cancel := context.WithCancel(l.ctx)
 			session = &udpAssociation{listener: l, source: source, queue: make(chan udpIngressPacket, udpIngressQueueDepth), ctx: ctx, cancel: cancel}
-			session.last.Store(time.Now().UnixNano())
 			l.sessions[source] = session
 			e.wg.Add(1)
 			go e.runUDP(session, a, count)
@@ -254,7 +261,7 @@ func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
 				packet := copyUDPIngressPacket(buffer[:n])
 				select {
 				case session.queue <- packet:
-					session.last.Store(time.Now().UnixNano())
+					session.markActive()
 				default:
 					packet.release()
 					e.udpQueued.Add(-charge)
@@ -341,72 +348,147 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 	go func() {
 		defer close(done)
 		defer s.cancel()
-		buf := make([]byte, maxDatagram)
+		read := datagramReader(target)
+		write := replyWriter(l.conn, s.source)
+		var batch udpBillingBatch
 		for {
-			n, err := target.Read(buf)
+			datagrams, err := read.readBatch()
 			if err != nil {
 				return
 			}
-			reservation, ok := e.reserveUDPPacket(s, a, n, new(trafficReservation))
-			if !ok {
-				continue
-			}
-			written, err := l.conn.WriteToUDPAddrPort(buf[:n], s.source)
-			reservation.finish(written)
+			delivered, err := batch.send(s, a, datagrams, write)
+			count.Add(delivered)
 			if err != nil {
 				return
 			}
-			count.Add(int64(written))
-			s.last.Store(time.Now().UnixNano())
 		}
 	}()
 	defer func() { s.cancel(); target.Close(); <-done }()
+	write := datagramBatchWriterFor(datagramStream(target))
+	if write == nil {
+		write = singleDatagramWriter(func(p []byte) (int, error) { return writeDatagramWithDeadline(target, p) })
+	}
+	var batch udpBillingBatch
+	queued := make([]udpIngressPacket, 0, datagramBatchSize)
+	payloads := make([][]byte, 0, datagramBatchSize)
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	// Datagrams queued while the target was dialed have set the flag.
+	lastActive := time.Now()
+	previous := lastActive
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-tick.C:
-			if !a.billingAllowed(s.rate) || time.Since(time.Unix(0, s.last.Load())) > timeout || l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target) {
+			// A long write delays this tick, so read the clock instead of using
+			// the tick's scheduled time. Activity flagged since the previous
+			// check is credited to that check, or to one period ago if the
+			// check is late, so a long write never makes the association idle.
+			now := time.Now()
+			if s.active.Swap(false) {
+				lastActive = previous
+				if recent := now.Add(-time.Second); recent.After(lastActive) {
+					lastActive = recent
+				}
+			}
+			previous = now
+			if !a.billingAllowed(s.rate) || now.Sub(lastActive) > timeout || l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target) {
 				return
 			}
 		case p := <-s.queue:
-			n := len(p.payload)
-			e.udpQueued.Add(-udpQueueCharge(n))
-			reservation, ok := e.reserveUDPPacket(s, a, n, new(trafficReservation))
-			if !ok {
-				p.release()
-				continue
+			// Whatever else is already queued goes out in the same write.
+			queued = append(queued[:0], p)
+		drain:
+			for len(queued) < cap(queued) {
+				select {
+				case p := <-s.queue:
+					queued = append(queued, p)
+				default:
+					break drain
+				}
 			}
-			_ = target.SetWriteDeadline(time.Now().Add(time.Second))
-			written, err := target.Write(p.payload)
-			p.release()
-			reservation.finish(written)
-			_ = target.SetWriteDeadline(time.Time{})
-			if err != nil || written != n {
+			payloads = payloads[:0]
+			for _, p := range queued {
+				payloads = append(payloads, p.payload)
+			}
+			delivered, err := batch.send(s, a, payloads, write)
+			count.Add(delivered)
+			clear(payloads)
+			// Queued datagrams count against the node budget until written.
+			charge := int64(0)
+			for i := range queued {
+				charge += udpQueueCharge(len(queued[i].payload))
+				queued[i].release()
+				queued[i] = udpIngressPacket{}
+			}
+			e.udpQueued.Add(-charge)
+			if err != nil {
 				return
 			}
-			count.Add(int64(written))
 		}
 	}
 }
 
-func (e *Engine) reserveUDPPacket(s *udpAssociation, a *Account, n int, out *trafficReservation) (*trafficReservation, bool) {
-	if s.ctx.Err() != nil || !a.valid() {
-		return nil, false
+// udpBillingBatch authorizes, sends and settles a batch of datagrams with the
+// per-datagram outcomes of reserving, writing and finishing each in turn.
+type udpBillingBatch struct {
+	sizes        []int
+	reservations []trafficReservation
+	ok           []bool
+	written      []int
+	sendable     [][]byte
+	index        []int // sendable position -> datagram position
+}
+
+// send writes the datagrams the account and rule admit, in order. It returns
+// the payload bytes of datagrams delivered completely and the write error. A
+// refusal that ends the association still sends the datagrams admitted before
+// it, as datagram-by-datagram forwarding would have.
+func (b *udpBillingBatch) send(s *udpAssociation, a *Account, datagrams [][]byte, w datagramBatchWriter) (int64, error) {
+	if s.ctx.Err() != nil {
+		return 0, nil
 	}
-	if limiter := s.listener.runtime.limiter; limiter != nil {
-		if limiter.Burst() < n {
-			limiter.SetBurst(n)
+	n := len(datagrams)
+	if cap(b.sizes) < n {
+		b.sizes = make([]int, n)
+		b.reservations = make([]trafficReservation, n)
+		b.ok = make([]bool, n)
+		b.written = make([]int, n)
+		b.sendable = make([][]byte, 0, n)
+		b.index = make([]int, 0, n)
+	}
+	b.sizes, b.reservations, b.ok, b.written = b.sizes[:n], b.reservations[:n], b.ok[:n], b.written[:n]
+	for i, p := range datagrams {
+		b.sizes[i] = len(p)
+	}
+	refused := a.reserveUDPBatch(b.sizes, s.rate, s.listener.runtime.limiter, b.reservations, b.ok)
+	if refused != nil {
+		defer s.cancel()
+	}
+	b.sendable, b.index = b.sendable[:0], b.index[:0]
+	for i, p := range datagrams {
+		b.written[i] = 0
+		if b.ok[i] {
+			b.sendable = append(b.sendable, p)
+			b.index = append(b.index, i)
 		}
-		if !limiter.AllowN(time.Now(), n) {
-			return nil, false
+	}
+	if len(b.sendable) == 0 {
+		return 0, nil
+	}
+	complete, partial, err := w.writeBatch(b.sendable, &s.active)
+	var delivered int64
+	for j, i := range b.index {
+		switch {
+		case j < complete:
+			b.written[i] = b.sizes[i]
+			delivered += int64(b.sizes[i])
+		case j == complete && err != nil:
+			b.written[i] = partial
 		}
 	}
-	reservation, err := a.reserveUDP(n, s.rate, out)
-	if err != nil && !errors.Is(err, errUDPRate) {
-		s.cancel()
-	}
-	return reservation, err == nil
+	a.finishUDPBatch(b.reservations, b.ok, b.written)
+	clear(b.sendable)
+	return delivered, err
 }

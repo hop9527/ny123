@@ -11,11 +11,13 @@ import (
 )
 
 func TestTunnelWallSeconds(t *testing.T) {
-	before := time.Now().Unix()
+	// After a second boundary, a clock that stopped refreshing stays behind it.
+	next := time.Now().Truncate(time.Second).Add(time.Second)
+	time.Sleep(time.Until(next) + 5*wallClockRefresh)
 	got := wallSeconds()
 	after := time.Now().Unix()
-	if got < before || got > after {
-		t.Fatalf("wall seconds %d outside [%d, %d]", got, before, after)
+	if got < next.Unix() || got > after {
+		t.Fatalf("wall seconds %d outside [%d, %d]", got, next.Unix(), after)
 	}
 }
 

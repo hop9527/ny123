@@ -78,6 +78,11 @@ func (a *Account) persist() error {
 func (a *Account) validLocked() bool {
 	return a.fatal == nil && a.policy != nil && a.policy.Enabled && (a.policy.ExpiresUnix == 0 || time.Now().Unix() < a.policy.ExpiresUnix)
 }
+
+// validAtLocked is validLocked for a caller that has already read the clock.
+func (a *Account) validAtLocked(now time.Time) bool {
+	return a.fatal == nil && a.policy != nil && a.policy.Enabled && (a.policy.ExpiresUnix == 0 || now.Unix() < a.policy.ExpiresUnix)
+}
 func (a *Account) valid() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.validLocked() }
 func (a *Account) acquire() bool {
 	a.mu.Lock()

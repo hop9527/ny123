@@ -101,11 +101,13 @@ func TestMeteredConcurrentSettlementRefundsOnce(t *testing.T) {
 
 func TestMeteredEmptyDatagramNeedsNoCredit(t *testing.T) {
 	a := meteredAccount(t, 0)
-	r, err := a.reserveUDP(0, 10000, new(trafficReservation))
-	if err != nil || r == nil || r.n != 0 {
+	var out [1]trafficReservation
+	var ok [1]bool
+	err := a.reserveUDPBatch([]int{0}, 10000, nil, out[:], ok[:])
+	if err != nil || !ok[0] || out[0].n != 0 {
 		t.Fatal("empty datagram was rejected", err)
 	}
-	r.finish(0)
+	a.finishUDPBatch(out[:], ok[:], []int{0})
 	if a.disk.Spent != 0 || a.disk.Charged != 0 || a.disk.Traffic != 0 {
 		t.Fatal("empty datagram consumed allowance")
 	}

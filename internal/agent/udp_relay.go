@@ -5,39 +5,37 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // A relay never meters at the exit: the ingress charges each payload once.
+// Every batch of datagrams is authorized before it is written.
 func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allowed func() bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { peer.Close(); target.Close() })
 	defer stop()
 	start := time.Now()
-	var lastActivity time.Duration
-	var mu sync.Mutex
+	// Writers raise this flag as datagrams complete; the ticker timestamps it.
+	var active atomic.Bool
 	finished := make(chan struct{}, 2)
 	copyPackets := func(dst, src net.Conn) {
 		defer func() { cancel(); finished <- struct{}{} }()
-		write := socketDatagramWriter(dst)
+		read := datagramReader(src)
+		write := datagramBatchWriterFor(dst)
 		if write == nil {
-			write = func(p []byte) (int, error) { return writeDatagramWithDeadline(dst, p) }
+			write = singleDatagramWriter(func(p []byte) (int, error) { return writeDatagramWithDeadline(dst, p) })
 		}
-		buf := make([]byte, maxDatagram)
+		var policy targetPolicyCache
 		for {
-			n, err := src.Read(buf)
-			if err != nil || ctx.Err() != nil || !allowed() || !e.targetAllowed(target) {
+			datagrams, err := read.readBatch()
+			if err != nil || ctx.Err() != nil || !allowed() || !policy.check(e, target) {
 				return
 			}
-			written, err := write(buf[:n])
-			if err != nil || written != n {
+			if _, _, err := write.writeBatch(datagrams, &active); err != nil {
 				return
 			}
-			mu.Lock()
-			lastActivity = time.Since(start)
-			mu.Unlock()
 		}
 	}
 	go copyPackets(target, peer)
@@ -48,6 +46,7 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	lastActive, previous := start, start
 	for {
 		select {
 		case <-ctx.Done():
@@ -56,11 +55,14 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 			<-finished
 			<-finished
 			return
-		case <-tick.C:
-			mu.Lock()
-			idle := time.Since(start)-lastActivity > timeout
-			mu.Unlock()
-			if idle || !allowed() || !e.targetAllowed(target) {
+		case now := <-tick.C:
+			// This goroutine only checks ticks, so tick times are current. A
+			// write flagged now happened after the previous tick.
+			if active.Swap(false) {
+				lastActive = previous
+			}
+			previous = now
+			if now.Sub(lastActive) > timeout || !allowed() || !e.targetAllowed(target) {
 				cancel()
 			}
 		}
