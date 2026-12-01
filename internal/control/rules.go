@@ -395,7 +395,8 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
  WHEN r.proxy_accept='auto' AND n.protocol_version<10 THEN 'upgrade_required'
 	 WHEN en.tunnel_protocol='tls_h2' AND (n.protocol_version<11 OR en.protocol_version<11) THEN 'upgrade_required'
  WHEN en.tunnel_protocol IN ('tls_tcp','plain_h2') AND (n.protocol_version<13 OR en.protocol_version<13) THEN 'upgrade_required'
-	 WHEN n.sync_error<>'' OR COALESCE(en.sync_error,'')<>'' THEN 'failed' WHEN n.applied_revision<r.config_revision OR (en.id IS NOT NULL AND en.applied_revision<r.config_revision) THEN 'pending' ELSE 'active' END AS status
+	 WHEN (n.sync_error<>'' OR COALESCE(en.sync_error,'')<>'') AND EXISTS(SELECT 1 FROM unnest(string_to_array(n.sync_error,'; ')||string_to_array(COALESCE(en.sync_error,''),'; ')) AS part
+	  WHERE part<>'' AND (part!~'^((UDP |TLS )?rule|user) [0-9]+:' OR part~('^(UDP |TLS )?rule '||r.id||':') OR part~('^user '||r.user_id||':'))) THEN 'failed' WHEN n.applied_revision<r.config_revision OR (en.id IS NOT NULL AND en.applied_revision<r.config_revision) THEN 'pending' ELSE 'active' END AS status
 	 FROM rules r JOIN user_entitlements u ON u.id=r.user_id JOIN nodes n ON n.id=r.node_id LEFT JOIN nodes en ON en.id=r.egress_node_id LEFT JOIN node_groups eg ON eg.id=r.egress_group_id LEFT JOIN node_tls_inbounds ti ON ti.id=r.tls_inbound_id LEFT JOIN rule_groups g ON g.id=r.group_id
  LEFT JOIN LATERAL (
   SELECT count(*) FILTER(WHERE c.compatible) AS compatible,

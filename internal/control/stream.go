@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	pb "github.com/nekopass/nekopass/internal/protocol"
@@ -26,6 +29,14 @@ const MaxControlMessageBytes = 16 << 20
 type StreamServer struct {
 	pb.UnimplementedControlServer
 	Server *Server
+	// connected holds the nodes whose streams this process serves, so a
+	// duplicate is refused before it opens a database connection. The
+	// advisory lock still decides across processes.
+	connected  sync.Map
+	rejections rejectionLog
+	// duplicates is separate because the connected stream's accepted reports
+	// clear rejections.
+	duplicates rejectionLog
 }
 
 func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
@@ -45,9 +56,14 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 		}
 		return controlStoreError(e)
 	}
+	if _, duplicate := s.connected.LoadOrStore(node.ID, struct{}{}); duplicate {
+		s.duplicates.record(node.ID, "node already connected", nil)
+		return status.Error(codes.AlreadyExists, "node already connected")
+	}
+	defer s.connected.Delete(node.ID)
 	// A node holds its advisory lock on a dedicated session, not an API pool slot.
 	// Long-lived streams must never exhaust the query pool and block login/config updates.
-	conn, e := pgx.ConnectConfig(ctx, s.Server.Pool.Config().ConnConfig.Copy())
+	conn, e := pgx.ConnectConfig(ctx, streamConnConfig(s.Server.Pool.Config().ConnConfig))
 	if e != nil {
 		return controlStoreError(e)
 	}
@@ -62,35 +78,45 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 		return controlStoreError(e)
 	}
 	if !locked {
+		s.duplicates.record(node.ID, "node already connected", nil)
 		return status.Error(codes.AlreadyExists, "node already connected")
 	}
+	// The Agent repeats its latest probe sample until the next one is taken.
+	// An identical sample changes nothing, so skip its row lock and decoding.
+	var lastProbe *pb.Probe
 	for {
 		report, e := stream.Recv()
 		if e != nil {
 			return e
 		}
 		if report.ProtocolVersion < 5 {
-			return status.Error(codes.FailedPrecondition, "upgrade Agent to protocol v5 or newer")
+			return s.rejectReport(ctx, conn, node.ID, codes.FailedPrecondition, "upgrade Agent to protocol v5 or newer", nil)
 		}
 		if len(report.InstanceId) < 16 || len(report.InstanceId) > 128 || len(report.Usage) > 10000 || len(report.RuleUsage) > 100000 || len(report.RequestUsers) > 10000 {
-			return status.Error(codes.InvalidArgument, "invalid report")
+			return s.rejectReport(ctx, conn, node.ID, codes.InvalidArgument, "invalid report", nil)
+		}
+		probe := report.Probe
+		if lastProbe != nil && proto.Equal(probe, lastProbe) {
+			report.Probe = nil
 		}
 		result, e := s.exchangeWithCredential(ctx, conn, node.ID, report, Hash(presentedToken))
 		if e != nil {
-			if databaseUnavailable(e) {
+			if transientExchangeError(e) {
 				return controlStoreError(e)
 			}
-			return status.Error(codes.FailedPrecondition, publicOperationError(e))
+			return s.rejectReport(ctx, conn, node.ID, codes.FailedPrecondition, publicOperationError(e), e)
 		}
+		lastProbe = probe
 		if report.ProtocolVersion >= 12 {
 			result.ControlEndpoint = s.Server.controlEndpoint()
 		}
 		// gRPC checks its send limit after marshaling. Reject an oversized
 		// snapshot here rather than allocating that entire wire buffer on each
 		// reconnect before gRPC returns the same size-limit error.
-		if proto.Size(result) > MaxControlMessageBytes {
-			return status.Error(codes.ResourceExhausted, "node configuration exceeds 16 MiB; reduce rules or egress group size")
+		if size := proto.Size(result); size > MaxControlMessageBytes {
+			return s.rejectReport(ctx, conn, node.ID, codes.ResourceExhausted, fmt.Sprintf("node configuration is %d bytes, above the 16 MiB limit; reduce rules or egress group size", size), nil)
 		}
+		s.rejections.clear(node.ID)
 		if e = stream.Send(result); e != nil {
 			return e
 		}
@@ -190,14 +216,22 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		var issued, spent, released, traffic, unlimitedSpent, previousCharged int64
 		var unlimitedOpen bool
 		e = tx.QueryRow(ctx, "SELECT issued,spent,released,traffic,unlimited_spent,unlimited_open,charged_bytes FROM grants WHERE node_id=$1 AND user_id=$2 AND quota_epoch=$3 FOR UPDATE", nodeID, u.UserId, u.QuotaEpoch).Scan(&issued, &spent, &released, &traffic, &unlimitedSpent, &unlimitedOpen, &previousCharged)
-		if errors.Is(e, pgx.ErrNoRows) && u.Spent == 0 && u.Released == 0 && u.Traffic == 0 && u.UnlimitedSpent == 0 {
-			continue
+		if errors.Is(e, pgx.ErrNoRows) {
+			if u.Spent == 0 && u.Released == 0 && u.Traffic == 0 && u.UnlimitedSpent == 0 {
+				continue
+			}
+			return nil, fmt.Errorf("usage for user %d in quota period %d has no grant on this node; the panel database may have been restored to an earlier state", u.UserId, u.QuotaEpoch)
 		}
 		if e != nil {
 			return nil, e
 		}
 		if u.UnlimitedSpent < unlimitedSpent || (u.UnlimitedSpent > unlimitedSpent && !unlimitedOpen) || u.Spent < spent || u.Released < released || u.Traffic < traffic || charged < previousCharged || u.Spent > issued || u.Released > issued-u.Spent {
-			return nil, errors.New("usage counters regressed or exceeded grant; retain the original agent state")
+			return nil, fmt.Errorf("usage counters for user %d regressed or exceeded grant; retain the original agent state", u.UserId)
+		}
+		// Most reports repeat the stored counters; rewriting them would leave a
+		// dead row version and WAL for every user every second.
+		if u.Spent == spent && u.Released == released && u.Traffic == traffic && u.UnlimitedSpent == unlimitedSpent && charged == previousCharged && (!unlimitedOpen || u.QuotaUnlimited) {
+			continue
 		}
 		_, e = tx.Exec(ctx, "UPDATE grants SET spent=$3,released=$4,traffic=$5,unlimited_spent=$6,unlimited_open=unlimited_open AND $7,charged_bytes=$9 WHERE node_id=$1 AND user_id=$2 AND quota_epoch=$8", nodeID, u.UserId, u.Spent, u.Released, u.Traffic, u.UnlimitedSpent, u.QuotaUnlimited, u.QuotaEpoch, charged)
 		if e != nil {
@@ -575,9 +609,15 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	}
 	return out, nil
 }
+
+// truncate shortens s to at most n bytes without splitting a UTF-8 sequence,
+// which PostgreSQL would reject.
 func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+	if len(s) <= n {
+		return s
 	}
-	return s
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
