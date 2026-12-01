@@ -10,6 +10,7 @@ import platform
 import pwd
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -33,20 +34,40 @@ class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download(url, target, limit=120 * 1024 * 1024):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError('The configured site must serve the file directly')
+
+
+def source_opener(cafile, redirect):
+    if cafile is None:
+        return urllib.request.build_opener(redirect)
+    context = ssl.create_default_context(cafile=cafile)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                       urllib.request.HTTPSHandler(context=context))
+
+
+def download(url, target, limit=120 * 1024 * 1024, cafile=None):
     assert url.startswith('https://')
     if shutil.which('curl'):
         # Match the installer download path: retry transient GitHub/CDN stalls,
         # bound each attempt, and keep redirects restricted to HTTPS.
-        run(['curl', '--fail', '--silent', '--show-error', '--location',
+        args = ['curl', '--disable', '--fail', '--silent', '--show-error', '--location',
              '--proto', '=https', '--proto-redir', '=https', '--http1.1',
              '--connect-timeout', '15', '--max-time', '120', '--retry', '2',
              '--retry-all-errors', '--max-filesize', str(limit),
-             '--output', str(target), '--url', url], stderr=subprocess.DEVNULL)
+             '--output', str(target), '--url', url]
+        if cafile is not None:
+            # Override curl's default CApath as well as its CAfile.
+            with tempfile.TemporaryDirectory() as empty_capath:
+                run(args + ['--noproxy', '*', '--cacert', str(cafile), '--capath', empty_capath,
+                            '--max-redirs', '0'], stderr=subprocess.DEVNULL)
+        else:
+            run(args, stderr=subprocess.DEVNULL)
         if not target.is_file() or target.stat().st_size > limit:
             raise ValueError('Download exceeds size limit')
         return
-    opener = urllib.request.build_opener(HTTPSRedirect())
+    opener = source_opener(cafile, HTTPSRedirect())
     req = urllib.request.Request(url, headers={'User-Agent': 'Nekopass-Updater'})
     started = time.monotonic()
     with opener.open(req, timeout=30) as response, target.open('wb') as output:
@@ -197,33 +218,60 @@ WantedBy=multi-user.target
 
 
 def source_base(value):
+    if not isinstance(value, str):
+        raise ValueError('HTTPS source URL must be a string')
     url = urllib.parse.urlsplit(value)
-    if (url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment
+    if (url.scheme != 'https' or not url.hostname or url.username is not None or url.password is not None or url.query or url.fragment
             or any(c.isspace() or ord(c) < 32 for c in value) or '\\' in value):
         raise ValueError('A trusted HTTPS source distribution is required')
     return value.rstrip('/')
 
 
+def config_dir(service):
+    return pathlib.Path('/etc/nekopass' if service == 'nekopass-agent' else '/etc/' + service)
+
+
+def check_config(path, size_limit):
+    for directory in path.parents:
+        entry = directory.lstat()
+        if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != 0 or entry.st_mode & 0o022:
+            raise ValueError('Source configuration directory must be controlled by root')
+    entry = path.lstat()
+    if not stat.S_ISREG(entry.st_mode) or entry.st_uid != 0 or entry.st_mode & 0o022 or entry.st_size > size_limit:
+        raise ValueError('Source configuration file must be controlled by root')
+
+
 def configured_source(service):
-    directory = pathlib.Path('/etc/nekopass' if service == 'nekopass-agent' else '/etc/' + service)
-    path = directory / 'ny123-agent-source'
-    if directory.resolve() != directory:
-        raise ValueError('Invalid source configuration path')
-    s = path.lstat()
-    if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022 or s.st_size > 4096:
-        raise ValueError('Source distribution must be configured by root')
+    path = config_dir(service) / 'ny123-agent-source'
+    check_config(path, 4096)
     return source_base(path.read_text().strip())
 
 
-class NoVersionRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ValueError('The configured site must serve its version file directly')
+def source_transport(service, source):
+    source = source_base(source)
+    directory = config_dir(service)
+    path = directory / 'ny123-agent-mirror.json'
+    if not os.path.lexists(path):
+        return source, None
+    check_config(path, 4096)
+    config = json.loads(path.read_bytes())
+    if not isinstance(config, dict) or set(config) != {'origin', 'mirror'}:
+        raise ValueError('Mirror configuration requires origin and mirror')
+    origin, mirror = [urllib.parse.urlsplit(source_base(config[key])) for key in ('origin', 'mirror')]
+    if origin.path or mirror.path or origin.port == 0 or mirror.port == 0:
+        raise ValueError('Mirror configuration URLs must be HTTPS origins')
+    logical = urllib.parse.urlsplit(source)
+    if (origin.hostname, origin.port or 443) != (logical.hostname, logical.port or 443):
+        return source, None
+    cafile = directory / 'ny123-agent-mirror.crt'
+    check_config(cafile, 65536)
+    return urllib.parse.urlunsplit(mirror._replace(path=logical.path)), cafile
 
 
-def latest_commit(version_url):
+def latest_commit(version_url, cafile=None):
     req = urllib.request.Request(version_url, headers={'User-Agent': 'NY123-Agent-Updater',
                                                         'Accept': 'application/json', 'Cache-Control': 'no-cache'})
-    with urllib.request.build_opener(NoVersionRedirect()).open(req, timeout=15) as response:
+    with source_opener(cafile, NoRedirect()).open(req, timeout=15) as response:
         data = response.read(4097)
     if len(data) > 4096:
         raise ValueError('Version file exceeds size limit')
@@ -234,18 +282,18 @@ def latest_commit(version_url):
     return commit
 
 
-def prepare_agent(base, version, arch, destination, check_dir, account):
+def prepare_agent(base, version, arch, destination, check_dir, account, cafile=None):
     if not COMMIT.fullmatch(version) or arch not in ('amd64', 'arm64'):
         raise ValueError('Invalid node source version or architecture')
     url = source_base(base) + '/' + version + '/'
     checksum_file = check_dir / 'SHA256SUMS'
-    download(url + 'SHA256SUMS', checksum_file, 4096)
+    download(url + 'SHA256SUMS', checksum_file, 4096, cafile=cafile)
     filename = 'nekopass-agent-linux-' + arch
     matches = re.findall(r'^([0-9a-f]{64})  ' + re.escape(filename) + '$', checksum_file.read_text(), re.M)
     if len(matches) != 1:
         raise ValueError('Missing or ambiguous binary checksum')
     candidate = check_dir / filename
-    download(url + filename, candidate)
+    download(url + filename, candidate, cafile=cafile)
     digest = hashlib.sha256()
     with candidate.open('rb') as file:
         header = file.read(20)
@@ -264,7 +312,7 @@ def prepare_agent(base, version, arch, destination, check_dir, account):
     shutil.copy2(candidate, destination)
 
 
-def update_source_agent(service, version, source, requested):
+def update_source_agent(service, version, source, requested, cafile=None):
     base = pathlib.Path('/opt/nekopass' if service == 'nekopass-agent' else '/opt/' + service)
     binary = base / 'bin/nekopass-agent'
     if binary.resolve() != binary or not binary.is_file():
@@ -278,7 +326,7 @@ def update_source_agent(service, version, source, requested):
         stage.chmod(0o711)
         if installed != version:
             replacement = stage / 'next'
-            prepare_agent(source, version, arch, replacement, stage, service)
+            prepare_agent(source, version, arch, replacement, stage, service, cafile)
             shutil.copy2(binary, stage / 'previous')
             os.replace(stage / 'previous', backup)
             # The serving process keeps the old inode until systemd restarts it.
@@ -426,17 +474,20 @@ def main():
         with tempfile.TemporaryDirectory(prefix='ny123-agent-check-', dir='/var/tmp') as tmp:
             stage = pathlib.Path(tmp)
             stage.chmod(0o711)
-            prepare_agent(args.base_url, args.version, arch, args.prepare_agent, stage, 'nobody')
+            source, cafile = source_transport(args.service, args.base_url)
+            prepare_agent(source, args.version, arch, args.prepare_agent, stage, 'nobody', cafile)
         return 0
     # The dedicated binary name ensures missing/tampered source configuration
     # never sends a source-managed agent to the legacy release downloader.
     source = None
+    cafile = None
     version_url = None
     if pathlib.Path(__file__).name == 'ny123-agent-update':
         if not args.service.startswith('nekopass-agent'):
             p.error('Source node updater requires an agent service')
-        source = configured_source(args.service)
-        version_url = urllib.parse.urljoin(source, '/version.json')
+        logical = configured_source(args.service)
+        version_url = urllib.parse.urljoin(logical, '/version.json')
+        source, cafile = source_transport(args.service, logical)
     if args.setup_panel:
         setup_panel_update(args.service)
         return 0
@@ -477,7 +528,9 @@ def main():
                 write_result(directory, args.service, request, 'running')
                 version = request['version']
             else:
-                version = (latest_commit(version_url) if source else latest()) if args.version == 'latest' else args.version
+                version = args.version
+                if version == 'latest':
+                    version = latest_commit(urllib.parse.urljoin(source, '/version.json'), cafile) if source else latest()
             if not (COMMIT if source else TAG).fullmatch(version):
                 raise ValueError('Invalid release version')
             if args.check:
@@ -488,7 +541,7 @@ def main():
                 print('Current:', installed, '\nLatest:', version, '\nSource:', url)
                 return
             if source:
-                update_source_agent(args.service, version, source, args.request)
+                update_source_agent(args.service, version, source, args.request, cafile)
             else:
                 update(args.service, version)
             if request:

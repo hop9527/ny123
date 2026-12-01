@@ -44,6 +44,8 @@ sudo nekopassctl agent update
 
 源码节点从配置的 HTTPS 更新站点读取根路径 `/version.json`，再从同一站点下载指定提交的程序并校验 SHA-256。
 
+只能经内网访问更新站点时，可在节点的 `agent.env` 同级放置由 root 管理的 `ny123-agent-mirror.json` 和 `ny123-agent-mirror.crt`。JSON 的 `origin` 填发布站 HTTPS 地址，`mirror` 填内网镜像的 HTTPS 地址，两者均只含协议、主机和可选端口。证书文件只供节点更新器验证镜像。手动检查和后台任务都会保留原站路径，从镜像读取同一份版本文件和程序。
+
 使用旧版 GitHub Releases 更新器的节点，在节点页复制迁移命令，到对应主机执行一次。该操作保留节点身份、配置及计费状态。迁移后，节点可接收面板的在线更新任务并回报实际运行的提交。
 
 目标 IP 限制使用 v0.15.2 或以上节点；raw(udp) 中转使用 v0.17.1 或以上的面板及节点。
