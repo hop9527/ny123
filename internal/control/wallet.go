@@ -45,7 +45,7 @@ func (s *Server) wallet(w http.ResponseWriter, r *http.Request) {
 	}
 	methods, e := s.publicPaymentMethods(r.Context())
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"balance_cents": balance, "currency": "CNY", "entries": entries, "minimum_recharge_cents": 1000, "payment_channels": methods})

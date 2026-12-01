@@ -4,6 +4,9 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -137,8 +140,18 @@ const CurrentSchemaVersion = 42
 
 func CheckSchema(ctx context.Context, p *pgxpool.Pool) error {
 	var version int
-	if err := p.QueryRow(ctx, "SELECT max(version) FROM schema_version").Scan(&version); err != nil || version != CurrentSchemaVersion {
-		return errors.New("database schema missing or unsupported; run -mode migrate")
+	err := p.QueryRow(ctx, "SELECT COALESCE(max(version),0) FROM schema_version").Scan(&version)
+	var sqlError *pgconn.PgError
+	if errors.As(err, &sqlError) && sqlError.Code == "42P01" { // undefined_table: never migrated
+		err = nil
+	}
+	if err != nil {
+		// A database that cannot answer (recovering, out of disk) is not a
+		// missing schema; migrating would not help.
+		return fmt.Errorf("cannot read database schema version: %w", err)
+	}
+	if version != CurrentSchemaVersion {
+		return fmt.Errorf("database schema missing or unsupported (version %d, this build requires %d); run -mode migrate", version, CurrentSchemaVersion)
 	}
 	return nil
 }
@@ -151,9 +164,28 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	if err = p.Ping(ctx); err != nil {
 		p.Close()
+		if cause := connectFailure(err); cause != "" {
+			return nil, fmt.Errorf("cannot connect to PostgreSQL: %s; check database availability and connection configuration", cause)
+		}
 		return nil, errors.New("cannot connect to PostgreSQL; check database availability and connection configuration")
 	}
 	return p, nil
+}
+
+// connectFailure returns why a connection failed without exposing the DSN:
+// the server's SQLSTATE and message (57P03 recovering, 53100 disk full, 28P01
+// password rejected), else pgconn's connect error, which names the user,
+// database and address but never the password. Other errors yield "".
+func connectFailure(err error) string {
+	var sqlError *pgconn.PgError
+	if errors.As(err, &sqlError) {
+		return sqlError.Message + " (SQLSTATE " + sqlError.Code + ")"
+	}
+	var connectError *pgconn.ConnectError
+	if errors.As(err, &connectError) {
+		return connectError.Error()
+	}
+	return ""
 }
 
 func Migrate(ctx context.Context, p *pgxpool.Pool) error {

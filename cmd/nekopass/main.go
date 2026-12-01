@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -19,8 +21,9 @@ import (
 	"github.com/nekopass/nekopass/internal/release"
 	"github.com/nekopass/nekopass/internal/store"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
-	"runtime"
+	"google.golang.org/grpc/status"
 )
 
 func main() {
@@ -121,21 +124,18 @@ func run() error {
 		updateDir = "/var/lib/nekopass"
 	}
 	server.SetPanelUpdateDirectory(updateDir)
-	go server.RunSubscriptionClock(ctx)
-	go server.RunCertificateClock(ctx)
-	go server.RunTelegramBot(ctx)
-	go server.RunPanelProbe(ctx)
-	go server.RunRuleTrafficMaintenance(ctx)
+	go supervise(ctx, "subscription clock", server.RunSubscriptionClock)
+	go supervise(ctx, "certificate clock", server.RunCertificateClock)
+	go supervise(ctx, "telegram bot", server.RunTelegramBot)
+	go supervise(ctx, "panel probe", server.RunPanelProbe)
+	go supervise(ctx, "rule traffic maintenance", server.RunRuleTrafficMaintenance)
 	if trusted, exists := os.LookupEnv("NEKOPASS_TRUSTED_PROXIES"); exists {
 		if err = server.SetTrustedProxies(trusted); err != nil {
 			return err
 		}
 	}
 	httpServer := &http.Server{Addr: *httpAddr, Handler: server.Handler(http.FileServer(http.Dir(*web))), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
-	// Agents report every second, so keepalive pings only start once a stream
-	// has gone quiet. A dead stream then releases its node's advisory lock in
-	// about 15 s instead of 40 s, and the reconnect is no longer refused.
-	grpcOptions := []grpc.ServerOption{grpc.MaxRecvMsgSize(control.MaxControlMessageBytes), grpc.MaxSendMsgSize(control.MaxControlMessageBytes), grpc.KeepaliveParams(keepalive.ServerParameters{Time: 10 * time.Second, Timeout: 5 * time.Second})}
+	grpcOptions := controlServerOptions()
 	// Legacy certificate variables apply only to the separate Agent listener.
 	// New installations may terminate gRPC TLS at Nginx as well.
 	certFile, keyFile := os.Getenv("NEKOPASS_GRPC_TLS_CERT"), os.Getenv("NEKOPASS_GRPC_TLS_KEY")
@@ -166,4 +166,74 @@ func run() error {
 		return nil
 	}
 	return err
+}
+
+func controlServerOptions() []grpc.ServerOption {
+	return []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(control.MaxControlMessageBytes),
+		grpc.MaxSendMsgSize(control.MaxControlMessageBytes),
+		// A node keeps its advisory lock until its stream ends, so after a silent
+		// disconnect (a new node IP, say) its agent is refused "node already
+		// connected" until keepalive drops the dead connection. Agents report
+		// every second, so these pings only go to a connection already silent.
+		// Agents set no client keepalive, so the default enforcement policy
+		// never rejects them.
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 10 * time.Second, Timeout: 5 * time.Second}),
+		// grpc-go does not recover handler panics; one would end the process
+		// and drop every node stream.
+		grpc.ChainUnaryInterceptor(recoverUnary),
+		grpc.ChainStreamInterceptor(recoverStream),
+	}
+}
+
+func recoverUnary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = handlerPanic(info.FullMethod, r)
+		}
+	}()
+	return handler(ctx, req)
+}
+
+func recoverStream(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = handlerPanic(info.FullMethod, r)
+		}
+	}()
+	return handler(srv, stream)
+}
+
+// handlerPanic runs in the deferred recover, before the stack unwinds, so the
+// logged stack still shows where the panic happened.
+func handlerPanic(method string, r any) error {
+	slog.Error("gRPC handler panicked", "method", method, "panic", r, "stack", string(debug.Stack()))
+	return status.Error(codes.Internal, "internal error")
+}
+
+var loopRestartDelay = 10 * time.Second
+
+// supervise runs a background loop until it returns or ctx ends. A panic is
+// logged with its stack and the loop restarts after loopRestartDelay, so one
+// bad iteration neither stops the panel nor silently ends that duty.
+func supervise(ctx context.Context, name string, loop func(context.Context)) {
+	for runRecovered(ctx, name, loop) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(loopRestartDelay):
+		}
+	}
+}
+
+// runRecovered reports whether loop panicked.
+func runRecovered(ctx context.Context, name string, loop func(context.Context)) (panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("background loop panicked; restarting", "loop", name, "panic", r, "stack", string(debug.Stack()), "restart_in", loopRestartDelay)
+			panicked = true
+		}
+	}()
+	loop(ctx)
+	return false
 }

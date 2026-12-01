@@ -52,6 +52,8 @@ type Server struct {
 	panelUpdateDir  string
 	settingsMu      sync.Mutex
 	agentListener   *agentListener
+	databaseLog     outageLog
+	alertSettings   atomic.Pointer[panelAlertSettings]
 }
 type loginBucket struct {
 	limiter *rate.Limiter
@@ -116,9 +118,76 @@ func admin(w http.ResponseWriter, r *http.Request) bool {
 	}
 	return true
 }
+
+// dbError answers a failed database call. An outage is not the request's
+// fault: it gets 503 and a retry hint instead of the advice for rejected writes.
 func (s *Server) dbError(w http.ResponseWriter, e error) {
-	slog.Error("database operation", "error", e)
+	s.logDatabaseError("database operation", e)
+	if databaseUnavailable(e) {
+		fail(w, 503, "数据库暂时不可用（连接中断、恢复中或磁盘/连接资源不足），请稍后重试")
+		return
+	}
 	fail(w, 409, "操作失败：请检查唯一约束、资源权限及额度限制")
+}
+
+// logDatabaseError logs a database failure seen by a request. An outage fails
+// every request alike, so those share one throttled log.
+func (s *Server) logDatabaseError(operation string, e error) {
+	if databaseUnavailable(e) {
+		s.databaseLog.failure(time.Now(), fmt.Errorf("%s: %w", operation, e))
+		return
+	}
+	slog.Error(operation+" failed", "error", e)
+}
+
+const outageLogInterval = time.Minute
+
+// outageLog reports database outages seen by concurrent requests: the first
+// failure at once, then at most one line per outageLogInterval with the number
+// withheld. Reads can keep working while writes fail (a full disk), so
+// recovery is logged only at a success a full interval after the last failure.
+type outageLog struct {
+	mu         sync.Mutex
+	failing    atomic.Bool
+	logged     time.Time
+	lastFailed time.Time
+	suppressed int
+}
+
+func (l *outageLog) failure(now time.Time, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failing.Store(true)
+	l.lastFailed = now
+	if !l.logged.IsZero() && now.Sub(l.logged) < outageLogInterval {
+		l.suppressed++
+		return
+	}
+	if l.suppressed > 0 {
+		slog.Error("database unavailable", "error", err, "suppressed", l.suppressed)
+	} else {
+		slog.Error("database unavailable", "error", err)
+	}
+	l.logged, l.suppressed = now, 0
+}
+
+// success notes a database call that worked. It costs one atomic load unless
+// an outage is being reported.
+func (l *outageLog) success() {
+	if l.failing.Load() {
+		l.succeeded(time.Now())
+	}
+}
+
+func (l *outageLog) succeeded(now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.failing.Load() || now.Sub(l.lastFailed) < outageLogInterval {
+		return
+	}
+	slog.Info("database available again", "suppressed", l.suppressed)
+	l.failing.Store(false)
+	l.logged, l.suppressed = time.Time{}, 0
 }
 
 func (s *Server) Handler(static http.Handler) http.Handler {
@@ -307,10 +376,11 @@ func (s *Server) auth(next http.Handler) http.Handler {
 		if c, e := r.Cookie(s.sessionCookieName(r)); e == nil {
 			session, err := s.query.FindSession(r.Context(), Hash(c.Value))
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				slog.Error("session lookup unavailable", "error", err)
+				s.logDatabaseError("session lookup", err)
 				fail(w, 503, "暂时无法验证登录状态，请稍后重试")
 				return
 			}
+			s.databaseLog.success()
 			u := session.User
 			if err == nil && u.Enabled {
 				if strings.HasPrefix(r.URL.Path, "/api/v1/admin/") && !u.IsAdmin {
@@ -319,7 +389,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 				}
 				if !strings.HasSuffix(r.URL.Path, "/logout") {
 					if err = s.renewSessionCookie(w, r, c.Value, session.CookieRenewedAt); err != nil {
-						slog.Error("session renewal unavailable", "error", err)
+						s.logDatabaseError("session renewal", err)
 						fail(w, 503, "暂时无法续期登录状态，请稍后重试")
 						return
 					}

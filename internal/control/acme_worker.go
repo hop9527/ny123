@@ -16,8 +16,10 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/go-acme/lego/v4/acme"
 	"github.com/go-acme/lego/v4/certcrypto"
 	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/challenge"
@@ -87,8 +89,8 @@ func (s *Server) RunCertificateClock(ctx context.Context) {
 					}
 					delays[j.id] = delay
 					next[j.id] = time.Now().Add(delay)
-					_, _ = s.Pool.Exec(ctx, "UPDATE nodes SET tls_status='error',tls_error='自动申请失败，请检查域名、验证端口或 DNS 凭据' WHERE id=$1 AND tls_generation=$2", j.id, j.generation)
-					slog.Warn("node certificate issuance failed", "node_id", j.id, "error_type", fmt.Sprintf("%T", err))
+					reason := certificateFailure(j.id, err)
+					_, _ = s.Pool.Exec(ctx, "UPDATE nodes SET tls_status='error',tls_error=$3 WHERE id=$1 AND tls_generation=$2", j.id, j.generation, reason)
 				} else {
 					delete(next, j.id)
 					delete(delays, j.id)
@@ -103,6 +105,53 @@ func (s *Server) RunCertificateClock(ctx context.Context) {
 	}
 }
 
+// Issuance failures raised by this package name no credentials, unlike DNS
+// provider SDK errors, so they are logged verbatim.
+var (
+	errCertificateJobActive   = errors.New("certificate job already active")
+	errInvalidACMETrustRoot   = errors.New("invalid ACME trust root")
+	errInvalidACMEAccountKey  = errors.New("invalid ACME account key")
+	errUnsupportedDNSProvider = errors.New("unsupported DNS provider")
+	errCertificateChanged     = errors.New("certificate configuration changed")
+	errChallengeNotAuthorized = errors.New("certificate challenge not authorized")
+	errHTTP01PortNotExposed   = errors.New("exit node did not expose HTTP-01 validation port")
+	certificateJobErrors      = []error{errCertificateJobActive, errInvalidACMETrustRoot, errInvalidACMEAccountKey, errUnsupportedDNSProvider, errCertificateChanged, errChallengeNotAuthorized, errHTTP01PortNotExposed}
+)
+
+const certificateIssueFailed = "自动申请失败，请检查域名、验证端口或 DNS 凭据"
+
+// certificateFailure logs a failed issuance and returns the tls_error shown to
+// administrators. The CA's problem document says why (rate limit, CAA, DNS,
+// HTTP-01 reachability); other errors may come from a DNS provider SDK and
+// carry credentials, so only their type is logged.
+func certificateFailure(node int64, err error) string {
+	var problem *acme.ProblemDetails
+	if errors.As(err, &problem) {
+		slog.Warn("node certificate issuance failed", "node_id", node, "acme_type", problem.Type, "acme_status", problem.HTTPStatus, "acme_detail", truncate(problem.Detail, 300))
+		switch strings.TrimPrefix(problem.Type, "urn:ietf:params:acme:error:") {
+		case "rateLimited":
+			return "已触发 CA 签发频率限制，将稍后自动重试"
+		case "caa":
+			return "域名 CAA 记录不允许该 CA 签发证书，请检查 CAA 记录"
+		case "dns":
+			return "CA 查询域名 DNS 记录失败，请检查域名解析"
+		case "connection":
+			return "CA 无法连接域名完成验证，请检查域名解析、防火墙和 80 端口"
+		case "unauthorized":
+			return "域名验证未通过，请确认域名解析到该出口节点，或 DNS 凭据可管理该域名"
+		}
+		return certificateIssueFailed
+	}
+	for _, own := range certificateJobErrors {
+		if errors.Is(err, own) {
+			slog.Warn("node certificate issuance failed", "node_id", node, "error", own.Error())
+			return certificateIssueFailed
+		}
+	}
+	slog.Warn("node certificate issuance failed", "node_id", node, "error_type", fmt.Sprintf("%T", err))
+	return certificateIssueFailed
+}
+
 func (s *Server) issueNodeCertificate(ctx context.Context, node, generation int64, cfg TunnelTLSConfig) error {
 	conn, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig.Copy())
 	if err != nil {
@@ -111,8 +160,11 @@ func (s *Server) issueNodeCertificate(ctx context.Context, node, generation int6
 	defer conn.Close(context.Background())
 	lockID := int64(2100000000) + node
 	var locked bool
-	if err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockID).Scan(&locked); err != nil || !locked {
-		return errors.New("certificate job already active")
+	if err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockID).Scan(&locked); err != nil {
+		return err
+	}
+	if !locked {
+		return errCertificateJobActive
 	}
 	user, err := s.acmeAccount(ctx, node, cfg)
 	if err != nil {
@@ -128,7 +180,7 @@ func (s *Server) issueNodeCertificate(ctx context.Context, node, generation int6
 			roots = x509.NewCertPool()
 		}
 		if !roots.AppendCertsFromPEM([]byte(cfg.ACMERootCA)) {
-			return errors.New("invalid ACME trust root")
+			return errInvalidACMETrustRoot
 		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
@@ -183,7 +235,7 @@ func (s *Server) issueNodeCertificate(ctx context.Context, node, generation int6
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return errors.New("certificate configuration changed")
+		return errCertificateChanged
 	}
 	return finishRules(ctx, tx)
 }
@@ -196,7 +248,7 @@ func (s *Server) acmeAccount(ctx context.Context, node int64, cfg TunnelTLSConfi
 	if err == nil && directory == cfg.ACMEDirectory && email == cfg.ACMEEmail {
 		block, _ := pem.Decode([]byte(key))
 		if block == nil {
-			return nil, errors.New("invalid ACME account key")
+			return nil, errInvalidACMEAccountKey
 		}
 		u.key, err = x509.ParsePKCS8PrivateKey(block.Bytes)
 		if err != nil {
@@ -244,7 +296,7 @@ func dnsChallengeProvider(cfg TunnelTLSConfig) (challenge.Provider, error) {
 		c.LoginToken = values["login_token"]
 		return dnspod.NewDNSProviderConfig(c)
 	default:
-		return nil, errors.New("unsupported DNS provider")
+		return nil, errUnsupportedDNSProvider
 	}
 }
 
@@ -268,7 +320,7 @@ func (p *nodeHTTPChallenge) Present(domain, token, keyAuthorization string) erro
 		return err
 	}
 	if current != p.generation || domain != configured {
-		return errors.New("certificate challenge not authorized")
+		return errChallengeNotAuthorized
 	}
 	var revision int64
 	if err = tx.QueryRow(ctx, "SELECT value+1 FROM revision WHERE id=1").Scan(&revision); err != nil {
@@ -290,7 +342,7 @@ func (p *nodeHTTPChallenge) Present(domain, token, keyAuthorization string) erro
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
-			return errors.New("exit node did not expose HTTP-01 validation port")
+			return errHTTP01PortNotExposed
 		case <-ticker.C:
 			var ack int64
 			if err = p.server.Pool.QueryRow(ctx, "SELECT acme_ack FROM nodes WHERE id=$1", p.node).Scan(&ack); err == nil && ack >= revision {
