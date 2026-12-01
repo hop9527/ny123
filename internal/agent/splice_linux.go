@@ -8,6 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const spliceBatchSize = 128 << 10
+
 type splicePipe [2]int
 
 type splicePipePool struct {
@@ -37,6 +39,9 @@ func (p *splicePipePool) get() (splicePipe, bool) {
 		<-p.allocated
 		return splicePipe{}, false
 	}
+	// The kernel may deny growth under its per-user pipe limits. Smaller
+	// pipes still work: splice returns the number of bytes it could move.
+	_, _ = unix.FcntlInt(uintptr(pipe[0]), unix.F_SETPIPE_SZ, spliceBatchSize)
 	return pipe, true
 }
 
@@ -150,7 +155,7 @@ func (p *splicePipePool) copy(dst, src net.Conn, send sendStreamChunk) (bool, er
 			fallback = true
 			return true
 		}
-		drained, readErr = spliceBytes(int(fd), pipe[1], BufferSize)
+		drained, readErr = spliceBytes(int(fd), pipe[1], spliceBatchSize)
 		if drained == 0 {
 			// Release the pipe before netpoll waits for an idle socket.
 			p.put(pipe, true)
