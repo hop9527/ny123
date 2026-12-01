@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,8 +17,8 @@ import (
 	"github.com/nekopass/nekopass/internal/payment"
 )
 
-func paymentDBError(w http.ResponseWriter) {
-	slog.Error("payment database operation failed")
+func paymentDBError(w http.ResponseWriter, err error) {
+	slog.Error("payment database operation failed", "error", err)
 	fail(w, 503, "支付服务暂时不可用，请稍后重试")
 }
 func paymentCallbackPath(r *http.Request) bool {
@@ -55,17 +56,17 @@ func (s *Server) paymentMethods(w http.ResponseWriter, r *http.Request) {
 	}
 	var total int64
 	if e := s.Pool.QueryRow(r.Context(), "SELECT count(*) FROM payment_methods").Scan(&total); e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	rows, e := s.Pool.Query(r.Context(), "SELECT id,name,interface,config,enabled,sort_order FROM payment_methods ORDER BY sort_order,id LIMIT 50 OFFSET $1", (page-1)*50)
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	methods, e := pgx.CollectRows(rows, pgx.RowToMap)
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	if methods == nil {
@@ -118,7 +119,7 @@ func (s *Server) savePaymentMethod(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"id": id})
@@ -133,7 +134,7 @@ func (s *Server) deletePaymentMethod(w http.ResponseWriter, r *http.Request) {
 	}
 	tag, e := s.Pool.Exec(r.Context(), "DELETE FROM payment_methods WHERE id=$1", id)
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	if tag.RowsAffected() == 0 {
@@ -171,7 +172,7 @@ func (s *Server) createRecharge(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tx, e := s.Pool.Begin(ctx)
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -183,7 +184,7 @@ func (s *Server) createRecharge(w http.ResponseWriter, r *http.Request) {
 	}
 	balance, e := walletBalanceLocked(ctx, tx, uid)
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	var id, oldAmount, oldMethod int64
@@ -200,7 +201,7 @@ func (s *Server) createRecharge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e = tx.Commit(ctx); e != nil {
-			paymentDBError(w)
+			paymentDBError(w, e)
 			return
 		}
 		checkout, status, e := s.resolvePaymentCheckout(ctx, id)
@@ -212,7 +213,7 @@ func (s *Server) createRecharge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !errors.Is(e, pgx.ErrNoRows) {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	if cents > maxMoneyCents-balance {
@@ -221,7 +222,7 @@ func (s *Server) createRecharge(w http.ResponseWriter, r *http.Request) {
 	}
 	var pending int
 	if e = tx.QueryRow(ctx, "SELECT count(*) FROM shop_orders WHERE user_id=$1 AND kind='recharge' AND status='pending' AND created_at>now()-interval '1 hour'", uid).Scan(&pending); e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	if pending >= 20 {
@@ -242,12 +243,13 @@ func (s *Server) createRecharge(w http.ResponseWriter, r *http.Request) {
 	}
 	var config payment.Config
 	if json.Unmarshal(configData, &config) != nil || driver.Validate(config) != nil {
-		paymentDBError(w)
+		// Name the method only: its configuration holds the merchant key.
+		paymentDBError(w, fmt.Errorf("stored configuration of payment method %d is invalid", input.MethodID))
 		return
 	}
 	settings, e := readSystemSettings(ctx, tx)
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	if settings.PanelURL == "" || !panelURL(settings.PanelURL) {
@@ -260,15 +262,15 @@ func (s *Server) createRecharge(w http.ResponseWriter, r *http.Request) {
 	snapshot, _ := json.Marshal(map[string]string{"source": "payment", "note": name, "payment_interface": driverID, "currency": "CNY"})
 	e = tx.QueryRow(ctx, `INSERT INTO shop_orders(order_no,user_id,kind,amount_cents,status,request_key,snapshot,payment_method_id,payment_method_name) VALUES($1,$2,'recharge',$3,'pending',$4,$5,$6,$7) RETURNING id`, orderNo, uid, cents, input.RequestKey, snapshot, input.MethodID, name).Scan(&id)
 	if e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	if _, e = tx.Exec(ctx, "INSERT INTO payment_attempts(order_id,method_id,interface,config,account_scope,create_context) VALUES($1,$2,$3,$4,$5,$6)", id, input.MethodID, driverID, configData, Hash(driver.AccountScope(config)), createContext); e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	if e = tx.Commit(ctx); e != nil {
-		paymentDBError(w)
+		paymentDBError(w, e)
 		return
 	}
 	checkout, status, e := s.resolvePaymentCheckout(ctx, id)
@@ -345,7 +347,7 @@ func (s *Server) payRechargeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		paymentDBError(w)
+		paymentDBError(w, err)
 		return
 	}
 	if status != "pending" {
@@ -424,14 +426,25 @@ func (s *Server) paymentNotify(w http.ResponseWriter, r *http.Request) {
 		reject()
 		return
 	}
+	// The gateway has signed for this payment, so every refusal below leaves
+	// money uncredited until a retry succeeds. Log enough to reconcile it by
+	// hand, but never the method configuration: it holds the merchant key.
+	uncredited := func(reason string, err error) {
+		attrs := []any{"reason", reason, "order", reference, "method_id", methodID, "user_id", uid, "trade_no", receipt.TradeNumber, "amount", receipt.Amount}
+		if err != nil {
+			attrs = append(attrs, "error", err)
+		}
+		slog.Error("verified payment not credited", attrs...)
+		reject()
+	}
 	paid, e := parseMoney(receipt.Amount)
 	if e != nil || paid != amount || receipt.Currency != "CNY" || receipt.OrderNumber != reference || receipt.TradeNumber == "" || len(receipt.TradeNumber) > 128 || strings.ContainsAny(receipt.TradeNumber, "\r\n\x00") {
-		reject()
+		uncredited("receipt does not match the order", nil)
 		return
 	}
 	tx, e := s.Pool.Begin(r.Context())
 	if e != nil {
-		reject()
+		uncredited("begin transaction", e)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -439,54 +452,62 @@ func (s *Server) paymentNotify(w http.ResponseWriter, r *http.Request) {
 	// serializes credits/debits and avoids a webhook/purchase deadlock.
 	var exists int64
 	if e = tx.QueryRow(r.Context(), "SELECT id FROM users WHERE id=$1 FOR UPDATE", uid).Scan(&exists); e != nil {
-		reject()
+		uncredited("lock user", e)
 		return
 	}
 	balance, e := walletBalanceLocked(r.Context(), tx, uid)
 	if e != nil {
-		reject()
+		uncredited("read wallet balance", e)
 		return
 	}
 	var status, methodName string
 	var trade *string
 	e = tx.QueryRow(r.Context(), "SELECT o.status,o.payment_method_name,a.gateway_trade_no FROM shop_orders o JOIN payment_attempts a ON a.order_id=o.id WHERE o.id=$1 FOR UPDATE OF o,a", id).Scan(&status, &methodName, &trade)
 	if e != nil {
-		reject()
+		uncredited("lock order", e)
 		return
 	}
 	if status == "paid" {
 		if trade == nil || *trade != receipt.TradeNumber {
-			reject()
+			uncredited("order already paid by another trade", nil)
 			return
 		}
 		paymentReply(w, driver, true)
 		return
 	}
-	if status != "pending" || paid > maxMoneyCents-balance {
-		reject()
+	if status != "pending" {
+		uncredited("order is "+status, nil)
+		return
+	}
+	if paid > maxMoneyCents-balance {
+		uncredited("balance would exceed the limit", nil)
 		return
 	}
 	// Unique merchant-scope transaction IDs prevent reuse across multiple methods.
 	claim, e := tx.Exec(r.Context(), "UPDATE payment_attempts SET gateway_trade_no=$2 WHERE order_id=$1 AND account_scope=$3", id, receipt.TradeNumber, scope)
-	if e != nil || claim.RowsAffected() != 1 {
-		reject()
+	if e != nil {
+		uncredited("claim trade number", e)
+		return
+	}
+	if claim.RowsAffected() != 1 {
+		uncredited("payment attempt changed", nil)
 		return
 	}
 	balance += paid
 	if _, e = tx.Exec(r.Context(), "UPDATE wallet_accounts SET balance_cents=$2,updated_at=now() WHERE user_id=$1", uid, balance); e != nil {
-		reject()
+		uncredited("credit wallet", e)
 		return
 	}
 	if _, e = tx.Exec(r.Context(), "UPDATE shop_orders SET status='paid',paid_at=now() WHERE id=$1", id); e != nil {
-		reject()
+		uncredited("mark order paid", e)
 		return
 	}
 	if _, e = tx.Exec(r.Context(), "INSERT INTO wallet_entries(user_id,order_id,amount_cents,balance_after_cents,kind,note) VALUES($1,$2,$3,$4,'recharge',$5)", uid, id, paid, balance, "在线充值 · "+methodName); e != nil {
-		reject()
+		uncredited("record wallet entry", e)
 		return
 	}
 	if e = tx.Commit(r.Context()); e != nil {
-		reject()
+		uncredited("commit", e)
 		return
 	}
 	paymentReply(w, driver, true)
