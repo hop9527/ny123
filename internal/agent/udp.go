@@ -17,11 +17,51 @@ import (
 const maxDatagram = 65535
 const maxQueuedUDPBytes = 32 << 20
 
+// Allow one association to absorb a short ingress burst while its writer is
+// busy. All queued packets still draw from the engine's shared 32 MiB budget.
+// Each association allocates channel slots; payload storage is acquired on use.
+const udpIngressQueueDepth = 32
+
 // Account for the queue entry and slice header even when a datagram has no
 // payload. Otherwise empty datagrams bypass the shared memory budget.
 const minQueuedUDPItemBytes = 64
 
 func udpQueueCharge(n int) int64 { return int64(max(n, minQueuedUDPItemBytes)) }
+
+// Each queued packet needs private storage until its write completes. Bound
+// reusable storage across all listeners, including buffers currently in use.
+const udpIngressBufferSize = 2048
+
+var udpIngressBuffers = func() chan []byte {
+	buffers := make(chan []byte, 64)
+	for range cap(buffers) {
+		buffers <- make([]byte, udpIngressBufferSize)
+	}
+	return buffers
+}()
+
+type udpIngressPacket struct {
+	payload []byte
+	pooled  bool
+}
+
+func copyUDPIngressPacket(src []byte) udpIngressPacket {
+	if len(src) > 0 && len(src) <= udpIngressBufferSize {
+		select {
+		case buf := <-udpIngressBuffers:
+			copy(buf, src)
+			return udpIngressPacket{payload: buf[:len(src)], pooled: true}
+		default:
+		}
+	}
+	return udpIngressPacket{payload: append([]byte{}, src...)}
+}
+
+func (p udpIngressPacket) release() {
+	if p.pooled {
+		udpIngressBuffers <- p.payload[:udpIngressBufferSize]
+	}
+}
 
 var errUDPRate = errors.New("UDP packet rate limited")
 
@@ -45,7 +85,7 @@ type udpAssociation struct {
 	rate     int64
 	listener *udpListener
 	source   netip.AddrPort
-	queue    chan []byte
+	queue    chan udpIngressPacket
 	ctx      context.Context
 	cancel   context.CancelFunc
 	last     atomic.Int64
@@ -202,7 +242,7 @@ func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
 				continue
 			}
 			ctx, cancel := context.WithCancel(l.ctx)
-			session = &udpAssociation{listener: l, source: source, queue: make(chan []byte, 8), ctx: ctx, cancel: cancel}
+			session = &udpAssociation{listener: l, source: source, queue: make(chan udpIngressPacket, udpIngressQueueDepth), ctx: ctx, cancel: cancel}
 			session.last.Store(time.Now().UnixNano())
 			l.sessions[source] = session
 			e.wg.Add(1)
@@ -211,11 +251,12 @@ func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
 		if session != nil {
 			charge := udpQueueCharge(n)
 			if e.udpQueued.Add(charge) <= maxQueuedUDPBytes {
-				packet := append([]byte{}, buffer[:n]...)
+				packet := copyUDPIngressPacket(buffer[:n])
 				select {
 				case session.queue <- packet:
 					session.last.Store(time.Now().UnixNano())
 				default:
+					packet.release()
 					e.udpQueued.Add(-charge)
 				}
 			} else {
@@ -269,7 +310,8 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 		for {
 			select {
 			case p := <-s.queue:
-				e.udpQueued.Add(-udpQueueCharge(len(p)))
+				e.udpQueued.Add(-udpQueueCharge(len(p.payload)))
+				p.release()
 			default:
 				l.mu.Unlock()
 				a.removeIP(s.source.Addr().String())
@@ -330,16 +372,19 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 				return
 			}
 		case p := <-s.queue:
-			e.udpQueued.Add(-udpQueueCharge(len(p)))
-			reservation, ok := e.reserveUDPPacket(s, a, len(p), new(trafficReservation))
+			n := len(p.payload)
+			e.udpQueued.Add(-udpQueueCharge(n))
+			reservation, ok := e.reserveUDPPacket(s, a, n, new(trafficReservation))
 			if !ok {
+				p.release()
 				continue
 			}
 			_ = target.SetWriteDeadline(time.Now().Add(time.Second))
-			written, err := target.Write(p)
+			written, err := target.Write(p.payload)
+			p.release()
 			reservation.finish(written)
 			_ = target.SetWriteDeadline(time.Time{})
-			if err != nil || written != len(p) {
+			if err != nil || written != n {
 				return
 			}
 			count.Add(int64(written))

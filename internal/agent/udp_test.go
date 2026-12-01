@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,11 @@ import (
 )
 
 func TestUDPDirectPreservesDatagramsAndMetersPayloadOnly(t *testing.T) {
+	t.Cleanup(func() {
+		if got := len(udpIngressBuffers); got != cap(udpIngressBuffers) {
+			t.Errorf("UDP shutdown left %d ingress buffers outstanding", cap(udpIngressBuffers)-got)
+		}
+	})
 	echo, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +85,134 @@ func TestUDPDirectPreservesDatagramsAndMetersPayloadOnly(t *testing.T) {
 	}
 	if engine.udpListeners[1] != nil {
 		t.Fatal("paused UDP listener still present")
+	}
+}
+
+func TestUDPIngressPacketOwnershipAndFallback(t *testing.T) {
+	packets := make([]udpIngressPacket, 0, cap(udpIngressBuffers)+1)
+	defer func() {
+		for _, p := range packets {
+			p.release()
+		}
+	}()
+
+	// Different sizes share the listener's read scratch. Queued payloads,
+	// including the fallback after the last loan, must remain independent.
+	scratch := make([]byte, udpIngressBufferSize)
+	for i := 0; i <= cap(udpIngressBuffers); i++ {
+		size := 1 + i%len(scratch)
+		scratch[0] = byte(i)
+		p := copyUDPIngressPacket(scratch[:size])
+		packets = append(packets, p)
+		if p.pooled != (i < cap(udpIngressBuffers)) {
+			t.Fatalf("packet %d: pooled=%t", i, p.pooled)
+		}
+	}
+	clear(scratch)
+	for i, p := range packets {
+		if len(p.payload) != i+1 || p.payload[0] != byte(i) {
+			t.Fatalf("packet %d changed before its write", i)
+		}
+	}
+	packets[0].release()
+	packets = packets[1:]
+	for _, n := range []int{0, maxDatagram, udpIngressBufferSize} {
+		data := bytes.Repeat([]byte{0x5a}, n)
+		p := copyUDPIngressPacket(data)
+		packets = append(packets, p)
+		if p.pooled != (n == udpIngressBufferSize) || !bytes.Equal(p.payload, data) {
+			t.Fatalf("size %d: invalid payload or pool selection", n)
+		}
+	}
+}
+
+func TestUDPIngressFullQueueAndShutdown(t *testing.T) {
+	const size = 1200
+	t.Run("32 packet burst", func(t *testing.T) {
+		testUDPIngressBurst(t, size, 0, 32, 1)
+	})
+	t.Run("shared budget", func(t *testing.T) {
+		// Other queues have already reserved all but two packets' worth.
+		testUDPIngressBurst(t, size, maxQueuedUDPBytes-2*size, 2, 0)
+	})
+}
+
+func testUDPIngressBurst(t *testing.T, size int, precharged int64, wantFirst, wantSecond int) {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadBuffer(256 << 10); err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	rule := &pb.Rule{Protocol: "udp", Targets: []string{"127.0.0.1:1"}}
+	r := newRuleRuntime(rule)
+	r.dialTimeout = time.Minute
+	started := make(chan struct{}, 2)
+	r.dialTarget = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	l := &udpListener{rule: rule, runtime: r, conn: conn, ctx: ctx, sessions: map[netip.AddrPort]*udpAssociation{}}
+	a := &Account{policy: &pb.UserPolicy{Enabled: true}}
+	e := &Engine{}
+	e.udpQueued.Store(precharged)
+	e.wg.Add(1)
+	go e.readUDP(l, a, new(atomic.Int64))
+	t.Cleanup(func() {
+		cancel()
+		conn.Close()
+		e.wg.Wait()
+		if e.udpQueued.Load() != precharged || len(udpIngressBuffers) != cap(udpIngressBuffers) {
+			t.Errorf("shutdown left charge=%d, available buffers=%d", e.udpQueued.Load(), len(udpIngressBuffers))
+		}
+	})
+
+	// The writer is still dialing. A second source confirms that the listener
+	// continued reading beyond the first burst and its four overflow packets.
+	var sources []netip.AddrPort
+	for _, count := range []int{36, 1} {
+		client, err := net.DialUDP("udp4", nil, conn.LocalAddr().(*net.UDPAddr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { client.Close() })
+		ip := client.LocalAddr().(*net.UDPAddr).AddrPort()
+		sources = append(sources, netip.AddrPortFrom(ip.Addr().Unmap(), ip.Port()))
+		for i := range count {
+			if _, err := client.Write(bytes.Repeat([]byte{byte(i)}, size)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("UDP dial did not start")
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	accepted := wantFirst + wantSecond
+	if got := e.udpQueued.Load(); got != precharged+int64(accepted)*udpQueueCharge(size) || len(udpIngressBuffers) != cap(udpIngressBuffers)-accepted {
+		t.Fatalf("full queue retained charge=%d, available buffers=%d", got, len(udpIngressBuffers))
+	}
+	for i, want := range []int{wantFirst, wantSecond} {
+		q := l.sessions[sources[i]].queue
+		if len(q) != want {
+			t.Fatalf("source %d queued %d datagrams, want %d", i, len(q), want)
+		}
+		// Rotate through the queue to leave the normal shutdown path all loans.
+		for seq := range want {
+			p := <-q
+			q <- p
+			if !bytes.Equal(p.payload, bytes.Repeat([]byte{byte(seq)}, size)) {
+				t.Fatalf("source %d packet %d lost its order or payload", i, seq)
+			}
+		}
 	}
 }
 
