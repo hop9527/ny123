@@ -483,7 +483,8 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count *atomic.
 			activity.Store(time.Now().UnixNano())
 		}
 		for remaining := n; remaining > 0; {
-			reservation, err := a.takeTraffic(ctx, remaining, rate, new(trafficReservation))
+			// A splice read may exceed the minimum account or rule burst.
+			reservation, err := a.takeTraffic(ctx, min(remaining, BufferSize), rate, new(trafficReservation))
 			if err != nil {
 				return err
 			}

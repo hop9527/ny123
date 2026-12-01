@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 func spliceSocketPair(t testing.TB) (left, right *net.TCPConn) {
@@ -113,6 +115,50 @@ func TestSpliceSettlesPartialWriteAndDiscardsPipe(t *testing.T) {
 	}
 	if len(pool.allocated) != 0 || len(pool.idle) != 0 {
 		t.Fatal("dirty pipe was retained")
+	}
+}
+
+func TestSpliceLargeTransferWithLimitedBurst(t *testing.T) {
+	payload := make([]byte, 2*spliceBatchSize+17)
+	for i := range payload {
+		payload[i] = byte(i%251 + i/BufferSize)
+	}
+	_, account := testAccount(t, int64(len(payload)), 1<<30)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, activityKey{}, &atomic.Int64{})
+	sender, input := spliceSocketPair(t)
+	output, receiver := spliceSocketPair(t)
+	deadline, _ := ctx.Deadline()
+	for _, c := range []*net.TCPConn{sender, input, output, receiver} {
+		if err := c.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count atomic.Int64
+	forwarded := make(chan error, 1)
+	go func() {
+		err := copyData(ctx, output, input, account, &count, rate.NewLimiter(2<<20, BufferSize))
+		output.Close()
+		forwarded <- err
+	}()
+	written := make(chan error, 1)
+	go func() {
+		_, err := sender.Write(payload)
+		written <- errors.Join(err, sender.CloseWrite())
+	}()
+	got, err := io.ReadAll(receiver)
+	if writeErr := <-written; writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if copyErr := <-forwarded; copyErr != nil {
+		t.Fatal(copyErr)
+	}
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("received %d of %d bytes, err=%v", len(got), len(payload), err)
+	}
+	if count.Load() != int64(len(payload)) || account.disk.Charged != int64(len(payload)) {
+		t.Fatalf("forwarded %d bytes, counted %d, charged %d", len(payload), count.Load(), account.disk.Charged)
 	}
 }
 
