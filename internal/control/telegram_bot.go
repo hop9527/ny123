@@ -62,6 +62,7 @@ func (s *Server) RunTelegramBot(ctx context.Context) {
 		if cfg.Normalize() != nil {
 			cfg.Token = ""
 		}
+		s.alertSettings.Store(&panelAlertSettings{telegram: cfg, siteName: settings.SiteName})
 		if stop != nil && !reflect.DeepEqual(cfg, running) {
 			stop()
 			<-done

@@ -53,6 +53,7 @@ type Server struct {
 	settingsMu      sync.Mutex
 	agentListener   *agentListener
 	databaseLog     outageLog
+	alertSettings   atomic.Pointer[panelAlertSettings]
 }
 type loginBucket struct {
 	limiter *rate.Limiter
