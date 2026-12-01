@@ -33,6 +33,16 @@ func (c *framedDatagram) Read(p []byte) (int, error) {
 	}
 	return io.ReadFull(c.Conn, p[:n])
 }
+func (c *framedDatagram) plainTCPWriter() (*net.TCPConn, bool) {
+	writer := c.Conn
+	// The handshake reader buffers reads only; its writes go directly to Conn.
+	if b, ok := writer.(*bufferedConn); ok {
+		writer = b.Conn
+	}
+	tcp, ok := writer.(*net.TCPConn)
+	return tcp, ok
+}
+
 func (c *framedDatagram) Write(p []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -40,12 +50,7 @@ func (c *framedDatagram) Write(p []byte) (int, error) {
 		return 0, errors.New("datagram too large")
 	}
 	binary.BigEndian.PutUint32(c.writeHeader[:], uint32(len(p)))
-	writer := c.Conn
-	// The handshake reader buffers reads only; its writes go directly to Conn.
-	if buffered, ok := writer.(*bufferedConn); ok {
-		writer = buffered.Conn
-	}
-	if tcp, ok := writer.(*net.TCPConn); ok {
+	if tcp, ok := c.plainTCPWriter(); ok {
 		if c.writev == nil {
 			c.writev = make(net.Buffers, 2)
 		}

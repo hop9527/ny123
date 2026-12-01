@@ -40,7 +40,7 @@ func tunnelRuleAllowed(policy *tunnelPolicy, ruleID, ingress, userID, epoch int6
 		return false
 	}
 	allowed := policy.rules[ruleID]
-	if allowed == nil || allowed.IngressNodeId != ingress || allowed.UserId != userID || allowed.QuotaEpoch != epoch || allowed.ExpiresUnix != 0 && time.Now().Unix() >= allowed.ExpiresUnix {
+	if allowed == nil || allowed.IngressNodeId != ingress || allowed.UserId != userID || allowed.QuotaEpoch != epoch || allowed.ExpiresUnix != 0 && wallSeconds() >= allowed.ExpiresUnix {
 		return false
 	}
 	if target == tunnelHealthTarget {

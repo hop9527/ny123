@@ -15,25 +15,28 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { peer.Close(); target.Close() })
 	defer stop()
-	last := time.Now()
+	start := time.Now()
+	var lastActivity time.Duration
 	var mu sync.Mutex
 	finished := make(chan struct{}, 2)
 	copyPackets := func(dst, src net.Conn) {
 		defer func() { cancel(); finished <- struct{}{} }()
+		write := socketDatagramWriter(dst)
+		if write == nil {
+			write = func(p []byte) (int, error) { return writeDatagramWithDeadline(dst, p) }
+		}
 		buf := make([]byte, maxDatagram)
 		for {
 			n, err := src.Read(buf)
 			if err != nil || ctx.Err() != nil || !allowed() || !e.targetAllowed(target) {
 				return
 			}
-			_ = dst.SetWriteDeadline(time.Now().Add(time.Second))
-			written, err := dst.Write(buf[:n])
-			_ = dst.SetWriteDeadline(time.Time{})
+			written, err := write(buf[:n])
 			if err != nil || written != n {
 				return
 			}
 			mu.Lock()
-			last = time.Now()
+			lastActivity = time.Since(start)
 			mu.Unlock()
 		}
 	}
@@ -55,13 +58,20 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 			return
 		case <-tick.C:
 			mu.Lock()
-			idle := time.Since(last) > timeout
+			idle := time.Since(start)-lastActivity > timeout
 			mu.Unlock()
 			if idle || !allowed() || !e.targetAllowed(target) {
 				cancel()
 			}
 		}
 	}
+}
+
+func writeDatagramWithDeadline(dst net.Conn, p []byte) (int, error) {
+	_ = dst.SetWriteDeadline(time.Now().Add(time.Second))
+	n, err := dst.Write(p)
+	_ = dst.SetWriteDeadline(time.Time{})
+	return n, err
 }
 
 type httpDatagramConn struct {
