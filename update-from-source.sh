@@ -1,0 +1,380 @@
+#!/usr/bin/env bash
+# Pull and deploy the NY123 panel from source on the original systemd installation.
+set -Eeuo pipefail
+umask 077
+die() { printf '错误：%s\n' "$*" >&2; exit 1; }
+help_text() {
+  cat <<'HELP'
+用法：sudo bash update-from-source.sh [--check | --build-only] [--repo-dir DIR]
+默认检出为脚本同级的 ny123/，跟踪 hop9527/ny123 的 main 分支。
+--check       获取远端提交，检查工作树，显示当前部署状态。
+--build-only  构建并校验二进制及前端，保存在 /var/lib/ny123-source/builds/，不切换服务。
+默认操作会快进检出并更新 nekopass 服务。数据库备份保存在 /var/backups/ny123-source/。
+HELP
+}
+dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+original_args=("$@")
+repo=$dir/ny123
+if [[ ! -d "$repo/.git" && -d "$dir/.git" ]]; then repo=$dir; fi
+mode=deploy
+while (($#)); do
+  case "$1" in
+    --check|--build-only) [[ $mode == deploy ]] || die '只能选择一种模式'; mode=${1#--}; shift ;;
+    --repo-dir) [[ $# -ge 2 && -n $2 ]] || die '--repo-dir 缺少目录'; repo=$2; shift 2 ;;
+    -h|--help) help_text; exit 0 ;;
+    *) die '未知参数，使用 --help 查看用法' ;;
+  esac
+done
+(( EUID == 0 )) || die '请使用 sudo 或 root 运行'
+[[ -d "$repo/.git" ]] || die '没有找到 ny123 Git 检出，请使用 --repo-dir 指定'
+repo=$(cd -P -- "$repo" && pwd)
+state=/var/lib/ny123-source
+# Git can run checkout filters and credential helpers configured by the checkout owner.
+# Run it as that owner, and reject directories replaceable by a less trusted account.
+owner=$(stat -c %u "$repo/.git")
+python3 - "$repo" "$owner" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]) / '.git' / 'config'
+allowed = {0, int(sys.argv[2])}
+for f in (p, *p.parents):
+    s = f.lstat()
+    if f.is_symlink() or s.st_uid not in allowed or s.st_mode & 0o022:
+        sys.exit('Git 路径可被其他账户改写：' + str(f))
+PY
+git_user=()
+if [[ "$owner" != 0 ]]; then git_user=(runuser -u "$(id -nu "$owner")" --); fi
+git_cmd() { "${git_user[@]}" env GIT_TERMINAL_PROMPT=0 git -C "$repo" -c core.hooksPath=/dev/null "$@"; }
+# The upstream Python updater flocks the same inode. Pass an O_NOFOLLOW descriptor
+# into bash so neither the shell nor a privileged open follows a shared-directory link.
+if [[ ${NY123_SOURCE_LOCK_FD:-} != 8 ]]; then
+  exec python3 - "${BASH_SOURCE[0]}" "${original_args[@]}" <<'PY'
+import os, stat, sys
+path = '/run/lock/nekopass-update.lock'
+fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CREAT | os.O_NONBLOCK, 0o600)
+s = os.fstat(fd)
+if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_nlink != 1:
+    sys.exit('更新锁必须是 root 所有的普通文件')
+os.dup2(fd, 8)
+os.set_inheritable(8, True)
+os.environ['NY123_SOURCE_LOCK_FD'] = '8'
+os.execv('/bin/bash', ['/bin/bash', *sys.argv[1:]])
+PY
+fi
+python3 - <<'PY'
+import os, stat, sys
+s = os.fstat(8)
+entry = os.lstat('/run/lock/nekopass-update.lock')
+if (not stat.S_ISREG(entry.st_mode) or s.st_uid != 0 or s.st_nlink != 1
+        or (s.st_dev, s.st_ino) != (entry.st_dev, entry.st_ino)):
+    sys.exit('更新锁文件与已打开的描述符不匹配')
+PY
+flock -n 8 || die '另一次面板更新正在运行'
+origin=$(git_cmd remote get-url origin)
+case "$origin" in
+  https://github.com/hop9527/ny123|https://github.com/hop9527/ny123.git|git@github.com:hop9527/ny123.git|ssh://git@github.com/hop9527/ny123.git) ;;
+  *) die 'origin 不是 hop9527/ny123 的标准 HTTPS 或 SSH 地址' ;;
+esac
+[[ $(git_cmd symbolic-ref --short HEAD) == main ]] || die '当前分支不是 main'
+[[ -z $(git_cmd status --porcelain --untracked-files=no) ]] || die '检出中有未提交的跟踪文件修改，请先处理'
+git_cmd fetch --quiet --no-tags --no-recurse-submodules origin refs/heads/main:refs/remotes/origin/main
+commit=$(git_cmd rev-parse --verify 'refs/remotes/origin/main^{commit}')
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || die '无法确定远端提交'
+git_cmd merge-base --is-ancestor HEAD "$commit" || die '本地有额外提交或远端历史已改写，无法快进'
+printf '本地提交 %s\n远端提交 %s\n' "$(git_cmd rev-parse HEAD)" "$commit"
+deployed=''
+if [[ -f $state/deployed.commit ]]; then read -r deployed < "$state/deployed.commit"; fi
+printf '已部署提交 %s\n' "${deployed:-尚无源码更新记录}"
+[[ $mode != check ]] || exit 0
+install -d -m 0700 "$state" "$state/builds"
+if [[ $mode == deploy ]]; then git_cmd merge --ff-only --quiet "$commit"; fi
+release=$state/builds/$commit
+if [[ ! -f "$release/SHA256SUMS" ]]; then
+  if ! id ny123-build >/dev/null 2>&1; then
+    useradd --system --user-group --home-dir /var/cache/ny123-build --no-create-home --shell /usr/sbin/nologin ny123-build
+  fi
+  [[ $(id -u ny123-build) != 0 ]] || die '构建用户配置无效'
+  cache=/var/cache/ny123-build
+  install -d -m 0700 -o ny123-build -g "$(id -gn ny123-build)" "$cache"
+  work=$(mktemp -d /var/tmp/ny123-build.XXXXXXXX)
+  staged=$(mktemp -d "$state/builds/.new.XXXXXXXX")
+  cleanup() { rm -rf -- "$work" "$staged"; }
+  trap cleanup EXIT
+  chmod 0711 "$work"
+  install -d -m 0750 -o ny123-build -g "$(id -gn ny123-build)" "$work/src" "$work/out" "$work/tmp"
+  git_cmd archive "$commit" -- go.mod go.sum api cmd internal third_party web scripts tests LICENSE |
+    runuser -u ny123-build -- tar -x -C "$work/src" --no-same-owner --no-same-permissions
+  helper=$work/src/scripts/build-source-panel.sh
+  if [[ ! -f $helper ]]; then
+    helper=/usr/local/lib/ny123/build-source-panel.sh
+    [[ -f $helper ]] || helper=$dir/scripts/build-source-panel.sh
+  fi
+  [[ -f $helper ]] || die '缺少 scripts/build-source-panel.sh 构建工具'
+  systemd-run --quiet --wait --pipe --collect -p User=ny123-build \
+    -p NoNewPrivileges=yes -p PrivateTmp=no -p ProtectHome=yes -p ProtectSystem=strict \
+    -p "ReadWritePaths=$work $cache" -p KillMode=control-group \
+    --setenv="HOME=$cache" --setenv="XDG_CACHE_HOME=$cache/.cache" --setenv="TMPDIR=$work/tmp" \
+    --setenv="NY123_COMMIT=$commit" -- /bin/bash "$helper" "$work/src" "$work/out"
+  # Execute the ELF's version mode with the same unprivileged identity as the build.
+  systemd-run --quiet --wait --pipe --collect -p User=ny123-build -p NoNewPrivileges=yes \
+    -p ProtectSystem=strict -p ProtectHome=yes -- "$work/out/bin/nekopass" -version
+  # Only admit regular build products; no symlink may be followed with root privileges.
+  python3 - "$work/out" "$staged" <<'PY'
+import os, pathlib, shutil, stat, sys
+src, dst = map(pathlib.Path, sys.argv[1:])
+for p in (src, src/'bin', src/'web'):
+    if not stat.S_ISDIR(p.lstat().st_mode): sys.exit('构建产物目录无效')
+paths = [src/'bin/nekopass', *(src/'web').rglob('*')]
+for p in paths:
+    s = p.lstat()
+    target = dst / p.relative_to(src)
+    if stat.S_ISDIR(s.st_mode):
+        target.mkdir(mode=0o755, parents=True, exist_ok=True)
+    elif stat.S_ISREG(s.st_mode) and s.st_nlink == 1:
+        target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        shutil.copyfile(p, target)
+        target.chmod(0o755 if p == paths[0] else 0o644)
+    else: sys.exit('构建产物含特殊文件')
+with (dst/'bin/nekopass').open('rb') as f: header = f.read(4)
+if header != b'\x7fELF' or not all(
+    (dst/'web/pages'/name).is_file() for name in ('login.html', 'admin.html')
+): sys.exit('二进制或前端页面缺失')
+PY
+  (cd "$staged" && find bin web -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+  mv -T -- "$staged" "$release"
+  cleanup
+  trap - EXIT
+fi
+(cd "$release" && sha256sum -c --quiet SHA256SUMS)
+printf '已验证源码构建产物 %s\n' "$release"
+[[ $mode != build-only ]] || exit 0
+
+# Installation layout and addresses come from the live unit. Keep DSNs out of argv.
+exec python3 - "$release" "$state" "$commit" <<'PY'
+import ctypes
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+
+release, state = map(pathlib.Path, sys.argv[1:3])
+commit = sys.argv[3]
+base = pathlib.Path('/opt/nekopass')
+binary, web = base/'bin/nekopass', base/'web'
+backups = pathlib.Path('/var/backups/ny123-source')
+pending = state/'pending.json'
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, **kwargs)
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+def save(path, value):
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as f:
+        f.write(value)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+
+def exchange(a, b):
+    # Both directories stay accessible across the switch, including on power loss.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(a), -100, os.fsencode(b), 2):
+        raise OSError(ctypes.get_errno(), '无法原子交换前端目录')
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''): h.update(chunk)
+    return h.hexdigest()
+
+def active():
+    return subprocess.call(['systemctl','is-active','--quiet','nekopass']) == 0
+
+def healthy(port, expected):
+    if not active(): return False
+    pid = output('systemctl','show','nekopass','-p','MainPID','--value')
+    exe = pathlib.Path('/proc')/pid/'exe'
+    try:
+        if exe.stat().st_ino != binary.stat().st_ino or digest(binary) != expected: return False
+    except FileNotFoundError: return False
+    for endpoint in ('/healthz', '/login', '/api/v1/registration'):
+        r = subprocess.run(['curl','--noproxy','*','--silent','--fail','--max-time','4',
+                            'http://127.0.0.1:'+str(port)+endpoint], stdout=subprocess.DEVNULL)
+        if r.returncode: return False
+    return True
+
+def await_health(port, expected):
+    for _ in range(20):
+        if healthy(port, expected): return True
+        time.sleep(1)
+    return False
+
+def restore_files(backup):
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        stage = pathlib.Path(tmp)
+        shutil.copy2(backup/'nekopass', stage/'nekopass')
+        shutil.copytree(backup/'web', stage/'web', symlinks=True)
+        os.replace(stage/'nekopass', binary)
+        exchange(stage/'web', web)
+
+def pg_command(settings, name, *args, **kwargs):
+    # The source installer uses a local peer-authenticated PostgreSQL cluster.
+    return run('runuser','-u','nekopass','--',name,'-h',settings['socket'],
+               '-p',str(settings['pgport']),'-U','nekopass','-d','nekopass',*args,**kwargs)
+
+def schema(settings):
+    r = pg_command(settings,'psql','-XAt','-v','ON_ERROR_STOP=1','-c',
+                   'SELECT max(version) FROM schema_version',stdout=subprocess.PIPE,text=True)
+    return int(r.stdout.strip())
+
+def resolve_pending():
+    m = json.loads(pending.read_text())
+    backup = pathlib.Path(m['backup'])
+    if backup.parent != backups or not backup.is_dir():
+        raise RuntimeError('无法定位中断更新的备份')
+    # A migration can already have committed. Never overwrite business records automatically.
+    if schema(m) != m['schema']:
+        started = subprocess.call(['systemctl','start','nekopass'])
+        if started or not await_health(m['http'], m['new_hash']):
+            raise RuntimeError(f'数据库版本已变化，保留迁移后的程序和数据。恢复资料在 {backup}')
+        save(state/'deployed.commit', m['commit']+'\n')
+    else:
+        run('systemctl','stop','nekopass')
+        restore_files(backup)
+        run('systemctl','start','nekopass')
+        if not await_health(m['http'],m['old_hash']):
+            raise RuntimeError(f'原服务健康检查失败，请检查 {backup}')
+    pending.unlink()
+
+if pending.exists():
+    print('正在恢复上次中断的切换。', flush=True)
+    resolve_pending()
+if (binary.with_name(binary.name+'.update-pending').exists()
+        or os.path.lexists('/var/lib/nekopass/update-request.json')):
+    sys.exit('已有面板发布更新请求或未完成的迁移，请先核对其状态')
+if not active() or output('systemctl','show','nekopass','-p','User','--value') != 'nekopass':
+    sys.exit('请先确认现有 nekopass 面板服务正在以 nekopass 用户运行')
+pid = int(output('systemctl','show','nekopass','-p','MainPID','--value'))
+proc = pathlib.Path('/proc')/str(pid)
+if binary.resolve() != binary or web.resolve() != web or not os.path.samefile(proc/'exe',binary):
+    sys.exit('面板进程或安装路径与预期不一致')
+argv = (proc/'cmdline').read_bytes().decode().strip('\0').split('\0')
+def option(name, default):
+    for i, arg in enumerate(argv):
+        if arg == name: return argv[i+1]
+        if arg.startswith(name+'='): return arg[len(name)+1:]
+    return default
+if option('-web',str(web)) != str(web): sys.exit('服务使用了其他前端目录')
+http = int(option('-http',':8080').rsplit(':',1)[1])
+env = dict(x.split(b'=',1) for x in (proc/'environ').read_bytes().split(b'\0') if b'=' in x)
+dsn = urllib.parse.urlsplit(env[b'NEKOPASS_DATABASE_URL'].decode())
+params = urllib.parse.parse_qs(dsn.query)
+socket = params.get('host',['/var/run/postgresql'])[0]
+pgport = int(params.get('port',['5432'])[0])
+if (dsn.scheme not in ('postgres','postgresql') or dsn.username != 'nekopass' or
+    dsn.password is not None or dsn.hostname or dsn.path != '/nekopass' or
+    socket not in ('/run/postgresql','/var/run/postgresql') or not 0 < pgport < 65536):
+    sys.exit('数据库与本机安装器的 peer 连接配置不匹配，已在切换前停止')
+settings = {'http':http, 'socket':socket, 'pgport':pgport}
+new_hash = digest(release/'bin/nekopass')
+def hashed_asset(rel):
+    return len(rel.parts) == 2 and rel.parts[0] == 'assets' and bool(
+        re.fullmatch(r'.+-[A-Za-z0-9_-]{8}(?:\.[A-Za-z0-9]+)+',rel.name))
+
+def files_match():
+    if new_hash != digest(binary): return False
+    wanted = {p.relative_to(release/'web') for p in (release/'web').rglob('*') if p.is_file()}
+    for p in web.rglob('*'):
+        if p.is_symlink(): return False
+        if p.is_dir(): continue
+        rel = p.relative_to(web)
+        if not p.is_file() or (rel not in wanted and not hashed_asset(rel)): return False
+    return all((web/p).is_file() and digest(web/p)==digest(release/'web'/p) for p in wanted)
+if files_match() and healthy(http, new_hash):
+    save(state/'deployed.commit', commit+'\n')
+    print('线上程序、前端和健康检查均已核对，已同步提交记录。')
+    sys.exit(0)
+if not healthy(http,digest(binary)): sys.exit('切换前的线上健康检查未通过')
+backups.mkdir(mode=0o700, parents=True, exist_ok=True)
+db_bytes = int(pg_command(settings,'psql','-XAt','-v','ON_ERROR_STOP=1','-c',
+    'SELECT pg_database_size(current_database())',stdout=subprocess.PIPE,text=True).stdout)
+web_bytes = sum(p.lstat().st_size for p in web.rglob('*') if not p.is_symlink() and p.is_file())
+if shutil.disk_usage(backups).free < db_bytes + web_bytes + binary.stat().st_size + 64 * 1024**2:
+    sys.exit('备份卷空间不足，已在停服前终止')
+backup = pathlib.Path(tempfile.mkdtemp(prefix=time.strftime('%Y%m%d-%H%M%S-'), dir=backups))
+shutil.copy2(binary, backup/'nekopass')
+shutil.copytree(web,backup/'web',symlinks=True)
+shutil.copyfile('/etc/nekopass/control.env',backup/'control.env')
+save(backup/'service.txt',output('systemctl','cat','nekopass')+'\n')
+previous_schema = schema(settings)
+record = dict(settings, backup=str(backup), schema=previous_schema, commit=commit,
+              old_hash=digest(backup/'nekopass'), new_hash=new_hash)
+with tempfile.TemporaryDirectory(dir=base, prefix='.ny123-') as tmp:
+    stage = pathlib.Path(tmp)
+    shutil.copy2(release/'bin/nekopass', stage/'nekopass')
+    # Previously loaded HTML may still request old content-hashed chunks.
+    (stage/'web').mkdir(mode=0o755)
+    old_marker = state/'deployed.commit'
+    old_id = old_marker.read_text().strip() if old_marker.is_file() else ''
+    previous = state/'builds'/old_id/'web/assets' if re.fullmatch(r'[0-9a-f]{40}', old_id) else None
+    assets = web/'assets'
+    if not assets.is_symlink() and assets.is_dir():
+        for asset in assets.iterdir():
+            if (stat.S_ISREG(asset.lstat().st_mode) and hashed_asset(asset.relative_to(web))
+                    and (previous is None or not previous.is_dir() or (previous/asset.name).is_file())):
+                (stage/'web/assets').mkdir(exist_ok=True)
+                shutil.copy2(asset,stage/'web/assets'/asset.name)
+    shutil.copytree(release/'web',stage/'web',dirs_exist_ok=True)
+    for d, dirs, files in os.walk(stage/'web'):
+        os.chmod(d,0o755)
+        for f in files: os.chmod(os.path.join(d,f),0o644)
+    if shutil.disk_usage(backup).free < db_bytes + 64 * 1024**2:
+        sys.exit('构建和暂存后备份卷空间不足，已在停服前终止')
+    save(backup/'deployment.json',json.dumps(record)+'\n')
+    save(pending,json.dumps(record)+'\n')
+    partial = backup/'database.dump.partial'
+    switching = False
+    try:
+        run('systemctl','stop','nekopass')
+        # Take the final snapshot after the sole panel writer has stopped.
+        with partial.open('xb') as dump:
+            pg_command(settings,'pg_dump','--format=custom',stdout=dump)
+            dump.flush()
+            os.fsync(dump.fileno())
+        run('pg_restore','--file=/dev/null',partial)
+        os.replace(partial,backup/'database.dump')
+        switching = True
+        exchange(stage/'web',web)
+        os.replace(stage/'nekopass',binary)
+        run('systemd-run','--quiet','--wait','--pipe','--collect',
+            '-p','User=nekopass','-p','EnvironmentFile=/etc/nekopass/control.env',
+            '-p','NoNewPrivileges=yes','-p','ProtectSystem=strict','-p','ProtectHome=yes',
+            '--',binary,'-mode','migrate')
+        run('systemctl','start','nekopass')
+        if not await_health(http,new_hash): raise RuntimeError('新服务健康检查未通过')
+    except BaseException:
+        if switching:
+            resolve_pending()
+        else:
+            partial.unlink(missing_ok=True)
+            run('systemctl','start','nekopass')
+            if not await_health(http,record['old_hash']):
+                raise RuntimeError(f'原服务健康检查失败，请检查 {backup}')
+            pending.unlink()
+        raise
+    save(state/'deployed.commit', commit+'\n')
+    pending.unlink()
+print(f'更新完成，提交 {commit}，运行程序 SHA-256 {new_hash}，回滚备份 {backup}')
+PY

@@ -140,6 +140,12 @@ run_action() {
   edit-service) systemctl edit "$SERVICE.service" && systemctl daemon-reload;;
   check-update|update)
    local base updater
+   if [[ "$SERVICE" == nekopass && -f /etc/nekopass/source-updates ]]; then
+    updater=/opt/ny123-source/update-from-source.sh
+    [[ -f "$updater" ]] || { fail "缺少源码更新脚本 $updater"; return 1; }
+    if [[ "$1" == check-update ]]; then bash "$updater" --check; else bash "$updater"; fi
+    return $?
+   fi
    case "$SERVICE" in nekopass|nekopass-agent) base=/opt/nekopass;; *) base="/opt/$SERVICE";; esac
    updater="$base/bin/nekopass-update"
    [[ -x "$updater" ]] || { fail '请先使用新版安装脚本安装更新服务。'; return 1; }

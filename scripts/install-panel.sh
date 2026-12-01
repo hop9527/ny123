@@ -10,6 +10,7 @@ DEFAULT_DOWNLOAD_BASE='https://github.com/hajidishu/nekopass/releases/download'
 RELEASE_VERSION='v0.20.4'; DOWNLOAD_BASE=$DEFAULT_DOWNLOAD_BASE; PACKAGE_URL=''; PACKAGE=''; SOURCE_DIR=''
 SERVICE='nekopass'; HOST=''; AGENT_HOST=''; AGENT_PORT=''; HTTP_PORT=8080; GRPC_PORT=9443; DB_PORT=''; PG_VERSION=''
 PG_SOURCE=system; ADMIN=admin; SITE=Nekopass; TLS_MODE=plain; TLS_CERT=''; TLS_KEY=''
+SOURCE_UPDATES=0
 AGENT_INSTALLER='https://github.com/hajidishu/nekopass/releases/latest/download/install-agent.sh'; AGENT_RELEASES='https://github.com/hajidishu/nekopass/releases/download'; FIREWALL=auto; YES=0; SKIP_DEPS=0; DRY_RUN=0; REINSTALL=0; WORK=''
 die() { printf '[nekopass] %s\n' "$*" >&2; exit 1; }
 log() { printf '[nekopass] %s\n' "$*"; }
@@ -26,6 +27,7 @@ Nekopass 面板一键安装（Debian/Ubuntu，原生 systemd，以 root 执行�
   --package-url URL        直接下载 HTTPS 发布包
   --download-base URL      HTTPS 版本下载根地址
   --source-dir PATH        已编译的源码目录（dist/bin + web/dist）
+  --source-updates         配合源码一键安装，使用 /opt/ny123-source/update-from-source.sh 更新面板
   --version VERSION        默认 v0.20.4
   --host HOST              用户/节点能访问的域名或 IP，不含协议
   --http-port PORT         网页 HTTP 端口，默认 8080
@@ -63,6 +65,7 @@ while (($#)); do
   --package-url) value "$@"; PACKAGE_URL=$2; shift 2;;
   --download-base) value "$@"; DOWNLOAD_BASE=${2%/}; shift 2;;
   --source-dir) value "$@"; SOURCE_DIR=$2; shift 2;;
+  --source-updates) SOURCE_UPDATES=1; shift;;
   --version) value "$@"; RELEASE_VERSION=$2; shift 2;;
   --host) value "$@"; HOST=$2; shift 2;;
   --http-port) value "$@"; HTTP_PORT=$2; shift 2;;
@@ -89,6 +92,9 @@ while (($#)); do
  esac
 done
 [[ "$SERVICE" == nekopass || "$SERVICE" =~ ^nekopass-panel-[a-z0-9]{1,16}$ ]] || die '服务名不正确'
+if ((SOURCE_UPDATES)); then
+ [[ "$SERVICE" == nekopass && -n "$SOURCE_DIR" && $REINSTALL == 0 ]] || die '--source-updates 仅用于默认服务的源码首次安装'
+fi
 [[ "$RELEASE_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$RELEASE_VERSION" != *..* ]] || die '版本格式不正确'
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) die '只支持 amd64 / arm64';; esac
 [[ "$(uname -s)" == Linux ]] || die '需要 Linux'
@@ -104,6 +110,9 @@ port_ok "$HTTP_PORT" && port_ok "$GRPC_PORT" || die '端口须为 1–65535'
 if ((DRY_RUN)); then log "计划：linux/$ARCH，服务 $SERVICE，网页 $HTTP_PORT，节点 $GRPC_PORT，数据库 $PG_SOURCE/${PG_VERSION:-默认}，版本 $RELEASE_VERSION，清空重装 $REINSTALL"; exit 0; fi
 [[ $(id -u) -eq 0 ]] || die '请以 root 执行'
 [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null || die '需要正在运行的 systemd'
+if ((SOURCE_UPDATES)); then
+ [[ -f /opt/ny123-source/update-from-source.sh && -O /opt/ny123-source/update-from-source.sh ]] || die '缺少由 root 安装的源码更新入口，请运行 install-from-source.sh'
+fi
 . /etc/os-release
 [[ "$ID" == debian || "$ID" == ubuntu ]] || die '当前安装器支持 Debian / Ubuntu'
 BASE="/opt/$SERVICE"; CONFIG="/etc/$SERVICE"; [[ "$SERVICE" != nekopass ]] || CONFIG=/etc/nekopass
@@ -210,7 +219,9 @@ PY
 fi
 [[ -f "$WORK/release/bin/nekopass" && -d "$WORK/release/web/pages" && -d "$WORK/release/web/assets" ]] || die '安装包缺少面板程序或完整网页'
 chmod 700 "$WORK/release/bin/nekopass"
-"$WORK/release/bin/nekopass" -h >/dev/null 2>&1 || die '面板程序无法在当前机器运行'
+if ((!SOURCE_UPDATES)); then
+ "$WORK/release/bin/nekopass" -h >/dev/null 2>&1 || die '面板程序无法在当前机器运行'
+fi
 if ! write_manager_payload > "$WORK/nekopassctl"; then
  if [[ -f "$WORK/release/bin/nekopassctl" ]]; then cp "$WORK/release/bin/nekopassctl" "$WORK/nekopassctl"
  else companion="$(dirname -- "${BASH_SOURCE[0]}")/nekopassctl.sh"; [[ -f "$companion" ]] || die '缺少服务管理工具，请使用完整发布安装脚本'; tr -d '\r' < "$companion" > "$WORK/nekopassctl"; fi
@@ -377,7 +388,11 @@ install -m 644 "$WORK/panel.service" "$UNIT"
 install -d -m 755 /usr/local/bin
 install -m 755 "$WORK/nekopassctl" /usr/local/bin/nekopassctl
 install -m 755 "$WORK/nekopass-update" "$BASE/bin/nekopass-update"
-"$BASE/bin/nekopass-update" --service "$SERVICE" --setup-panel
+if ((SOURCE_UPDATES)); then
+ install -m 600 /dev/null "$CONFIG/source-updates"
+else
+ "$BASE/bin/nekopass-update" --service "$SERVICE" --setup-panel
+fi
 run_panel() { systemd-run --quiet --wait --pipe --collect -p "User=$SERVICE" -p "EnvironmentFile=$CONFIG/control.env" -- "$BASE/bin/nekopass" "$@"; }
 run_panel -mode migrate
 run_panel -mode init-settings < "$WORK/settings.json"

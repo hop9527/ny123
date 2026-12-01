@@ -45,15 +45,25 @@ Nekopass是一个开源免费的转发面板，设计参考了nyanpass，但是�
 
 ## 安装面板
 
-Debian / Ubuntu，amd64 / arm64：
+在使用 systemd 的 Debian 或 Ubuntu 上首次安装，支持 amd64 和 arm64。脚本从 `hop9527/ny123` 的 `main` 分支获取源码，在本机编译面板和前端。首次构建需要能访问 GitHub、Go、Node.js 及 npm 的下载服务。
 
 ```bash
-wget https://github.com/hajidishu/nekopass/releases/latest/download/install-panel.sh -O install-panel.sh && sudo bash install-panel.sh
+wget -O install-from-source.sh https://raw.githubusercontent.com/hop9527/ny123/main/install-from-source.sh && sudo bash install-from-source.sh
 ```
 
 安装完成显示管理员账号和随机密码。网页默认 `8080`，节点控制端口 `9443`；网页 HTTPS 自行配置 Nginx。
 
-清空数据重新安装：`sudo bash install-panel.sh --reinstall`。会删除全部面板数据并生成新的管理员密码，执行前自行备份；加 `--yes` 不再确认。
+### 从源码更新面板
+
+通过上述脚本安装后，执行 `sudo bash /opt/ny123-source/update-from-source.sh` 即可拉取并部署最新提交。若宝塔站点目录下已有 `ny123/` 检出，可将仓库根目录的 `update-from-source.sh` 放到 `ny123/` 的同级，在该目录执行：
+
+```bash
+sudo bash ./update-from-source.sh --check       # 查看远端和已部署的提交
+sudo bash ./update-from-source.sh --build-only  # 构建并校验，服务继续运行
+sudo bash ./update-from-source.sh               # 部署更新
+```
+
+更新沿用现有端口、配置和管理员账号。需要切换版本时，脚本备份数据库和当前程序，并在服务重启后验证健康状态。备份目录为 `/var/backups/ny123-source/`。运行一次脚本完成一次更新，适合按需发布。
 
 ## 安装节点
 
