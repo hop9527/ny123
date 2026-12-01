@@ -13,6 +13,8 @@ help_text() {
 HELP
 }
 dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+entry=$dir/$(basename -- "${BASH_SOURCE[0]}")
+entry_sha=$(sha256sum -- "$entry" | cut -d' ' -f1)
 original_args=("$@")
 repo=$dir/ny123
 if [[ ! -d "$repo/.git" && -d "$dir/.git" ]]; then repo=$dir; fi
@@ -79,6 +81,7 @@ esac
 git_cmd fetch --quiet --no-tags --no-recurse-submodules origin refs/heads/main:refs/remotes/origin/main
 commit=$(git_cmd rev-parse --verify 'refs/remotes/origin/main^{commit}')
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die '无法确定远端提交'
+[[ -z ${NY123_EXPECT_COMMIT:-} || $NY123_EXPECT_COMMIT == "$commit" ]] || die 'main 已变化，请在面板重新检查最新提交'
 git_cmd merge-base --is-ancestor HEAD "$commit" || die '本地有额外提交或远端历史已改写，无法快进'
 printf '本地提交 %s\n远端提交 %s\n' "$(git_cmd rev-parse HEAD)" "$commit"
 deployed=''
@@ -86,7 +89,30 @@ if [[ -f $state/deployed.commit ]]; then read -r deployed < "$state/deployed.com
 printf '已部署提交 %s\n' "${deployed:-尚无源码更新记录}"
 [[ $mode != check ]] || exit 0
 install -d -m 0700 "$state" "$state/builds"
-if [[ $mode == deploy ]]; then git_cmd merge --ff-only --quiet "$commit"; fi
+if [[ $mode == deploy ]]; then
+  # systemd will execute this entry as root. Never import deployment tools from a user-owned checkout.
+  [[ $owner == 0 && ! -L $entry && -f $entry && -O $entry ]] || die '网页部署入口和源码检出必须由 root 管理'
+  python3 - "$entry" "$repo" <<'PY'
+import pathlib, sys
+for arg in sys.argv[1:]:
+    p = pathlib.Path(arg)
+    if any(q.is_symlink() or q.lstat().st_uid != 0 or q.stat().st_mode & 0o022 for q in (p, *p.parents)):
+        sys.exit('部署入口和检出的目录不能由其他账号写入')
+PY
+  git_cmd merge --ff-only --quiet "$commit"
+  published_sha=$(git_cmd show "$commit:update-from-source.sh" | sha256sum | cut -d' ' -f1)
+  if [[ $entry_sha != "$published_sha" ]]; then
+    # Refresh the stable Baota/fresh-install entry along with the repository on upgrades.
+    replacement=$(mktemp "$dir/.ny123-update.XXXXXXXX")
+    trap 'rm -f -- "$replacement"' EXIT
+    git_cmd show "$commit:update-from-source.sh" > "$replacement"
+    bash -n "$replacement"
+    chmod 0700 "$replacement"
+    mv -T -- "$replacement" "$entry"
+    trap - EXIT
+    exec /bin/bash "$entry" "${original_args[@]}"
+  fi
+fi
 release=$state/builds/$commit
 if [[ ! -f "$release/SHA256SUMS" ]]; then
   if ! id ny123-build >/dev/null 2>&1; then
@@ -115,8 +141,10 @@ if [[ ! -f "$release/SHA256SUMS" ]]; then
     --setenv="HOME=$cache" --setenv="XDG_CACHE_HOME=$cache/.cache" --setenv="TMPDIR=$work/tmp" \
     --setenv="NY123_COMMIT=$commit" -- /bin/bash "$helper" "$work/src" "$work/out"
   # Execute the ELF's version mode with the same unprivileged identity as the build.
-  systemd-run --quiet --wait --pipe --collect -p User=ny123-build -p NoNewPrivileges=yes \
-    -p ProtectSystem=strict -p ProtectHome=yes -- "$work/out/bin/nekopass" -version
+  built_version=$(systemd-run --quiet --wait --pipe --collect -p User=ny123-build -p NoNewPrivileges=yes \
+    -p ProtectSystem=strict -p ProtectHome=yes -- "$work/out/bin/nekopass" -version)
+  [[ $built_version == "nekopass $commit linux/"* ]] || die '候选面板版本与源码提交不匹配'
+  runuser -u ny123-build -- python3 -I "$work/src/scripts/source-panel-update.py" --verify-assets "$work/out/web" "$commit"
   # Only admit regular build products; no symlink may be followed with root privileges.
   python3 - "$work/out" "$staged" <<'PY'
 import os, pathlib, shutil, stat, sys
@@ -148,8 +176,22 @@ fi
 printf '已验证源码构建产物 %s\n' "$release"
 [[ $mode != build-only ]] || exit 0
 
+# Publish root-managed tools from these exact Git objects, never from the builder's output.
+install -d -m 0755 /usr/local/lib/ny123
+install_git_file() {
+  local target=$1 object=$2 perm=$3 temporary
+  temporary=$(mktemp "$(dirname -- "$target")/.ny123-install.XXXXXXXX")
+  if git_cmd show "$commit:$object" > "$temporary" && chmod "$perm" "$temporary" && mv -T "$temporary" "$target"; then return; fi
+  rm -f -- "$temporary"
+  die "无法安装 $object"
+}
+bridge=/usr/local/lib/ny123/source-panel-update.py
+install_git_file "$bridge" scripts/source-panel-update.py 0755
+python3 -I "$bridge" --verify-assets "$release/web" "$commit"
+python3 -I "$bridge" --prepare
+
 # Installation layout and addresses come from the live unit. Keep DSNs out of argv.
-exec python3 - "$release" "$state" "$commit" <<'PY'
+python3 - "$release" "$state" "$commit" <<'PY'
 import ctypes
 import hashlib
 import json
@@ -289,6 +331,11 @@ if (dsn.scheme not in ('postgres','postgresql') or dsn.username != 'nekopass' or
     sys.exit('数据库与本机安装器的 peer 连接配置不匹配，已在切换前停止')
 settings = {'http':http, 'socket':socket, 'pgport':pgport}
 new_hash = digest(release/'bin/nekopass')
+node_files = {'install-agent.sh','nekopass-agent-linux-amd64','nekopass-agent-linux-arm64','SHA256SUMS'}
+
+def node_asset(rel):
+    return (len(rel.parts) == 4 and rel.parts[:2] == ('downloads','ny123') and
+            re.fullmatch(r'[a-f0-9]{40}',rel.parts[2]) and rel.parts[2] != commit and rel.name in node_files)
 def hashed_asset(rel):
     return len(rel.parts) == 2 and rel.parts[0] == 'assets' and bool(
         re.fullmatch(r'.+-[A-Za-z0-9_-]{8}(?:\.[A-Za-z0-9]+)+',rel.name))
@@ -300,7 +347,7 @@ def files_match():
         if p.is_symlink(): return False
         if p.is_dir(): continue
         rel = p.relative_to(web)
-        if not p.is_file() or (rel not in wanted and not hashed_asset(rel)): return False
+        if not p.is_file() or (rel not in wanted and not hashed_asset(rel) and not node_asset(rel)): return False
     return all((web/p).is_file() and digest(web/p)==digest(release/'web'/p) for p in wanted)
 if files_match() and healthy(http, new_hash):
     save(state/'deployed.commit', commit+'\n')
@@ -337,6 +384,15 @@ with tempfile.TemporaryDirectory(dir=base, prefix='.ny123-') as tmp:
                 (stage/'web/assets').mkdir(exist_ok=True)
                 shutil.copy2(asset,stage/'web/assets'/asset.name)
     shutil.copytree(release/'web',stage/'web',dirs_exist_ok=True)
+    if re.fullmatch(r'[0-9a-f]{40}',old_id) and old_id != commit:
+        old_bundle = web/'downloads/ny123'/old_id
+        if old_bundle.resolve() == old_bundle and old_bundle.is_dir():
+            retained = stage/'web/downloads/ny123'/old_id
+            retained.mkdir(exist_ok=True)
+            for name in node_files:
+                asset = old_bundle/name
+                if not asset.is_symlink() and asset.is_file():
+                    shutil.copy2(asset,retained/name)
     for d, dirs, files in os.walk(stage/'web'):
         os.chmod(d,0o755)
         for f in files: os.chmod(os.path.join(d,f),0o644)
@@ -378,3 +434,9 @@ with tempfile.TemporaryDirectory(dir=base, prefix='.ny123-') as tmp:
     pending.unlink()
 print(f'更新完成，提交 {commit}，运行程序 SHA-256 {new_hash}，回滚备份 {backup}')
 PY
+# Switch channels and queue compatible nodes after the deployment is durable.
+# Rerun the script to finish a previous activation or enqueue failure.
+python3 -I "$bridge" --install "$entry" "$repo"
+install_git_file /usr/local/bin/nekopassctl scripts/nekopassctl.sh 0755
+systemd-run --quiet --wait --pipe --collect -p User=nekopass -p EnvironmentFile=/etc/nekopass/control.env \
+  -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -- /opt/nekopass/bin/nekopass -mode queue-node-updates

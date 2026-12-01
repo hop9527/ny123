@@ -1,7 +1,8 @@
 #!/usr/bin/python3
-"""Native service updates from hajidishu/nekopass GitHub Releases."""
+"""Native service updates. Source agents use their root-configured HTTPS distribution."""
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import pathlib
@@ -9,6 +10,7 @@ import platform
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -20,6 +22,7 @@ import urllib.request
 REPOSITORY = 'hajidishu/nekopass'
 BASE = 'https://github.com/' + REPOSITORY + '/releases/download'
 TAG = re.compile(r'^v([0-9]{1,8})\.([0-9]{1,8})\.([0-9]{1,8})$')
+COMMIT = re.compile(r'[0-9a-f]{40}')
 SERVICE = re.compile(r'^nekopass(?:-agent(?:-[a-z0-9]{1,16})?|-panel-[a-z0-9]{1,16})?$')
 
 
@@ -79,14 +82,17 @@ def run(args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
-def current(binary, agent):
-    output = subprocess.check_output([str(binary), '-version'], text=True, timeout=15).strip().split()
+def current(binary, agent, account=None):
+    args = [str(binary), '-version']
+    if account:
+        args = ['runuser', '-u', account, '--', *args]
+    output = subprocess.check_output(args, text=True, timeout=15).strip().split()
     if len(output) != 3 or output[0] != ('nekopass-agent' if agent else 'nekopass'):
         raise ValueError('Invalid service binary')
     return output[1]
 
 
-def read_request(path):
+def read_request(path, pattern=TAG):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as file:
         import stat
@@ -96,7 +102,9 @@ def read_request(path):
     if len(data) > 4096:
         raise ValueError('Update request too large')
     request = json.loads(data)
-    if set(request) != {'generation', 'version'} or type(request['generation']) is not int or not 1 <= request['generation'] <= 2**63-1 or not TAG.fullmatch(request['version']):
+    if (not isinstance(request, dict) or set(request) != {'generation', 'version'} or type(request['generation']) is not int
+            or not 1 <= request['generation'] <= 2**63-1 or not isinstance(request['version'], str)
+            or not pattern.fullmatch(request['version'])):
         raise ValueError('Invalid update request')
     return request
 
@@ -109,9 +117,9 @@ def write_result(directory, service, request, state, error=''):
         with os.fdopen(fd, 'w') as file:
             json.dump({**request, 'state': state, 'error': error[:500]}, file)
             file.flush()
+            os.fchown(file.fileno(), owner.pw_uid, owner.pw_gid)
+            os.fchmod(file.fileno(), 0o600)
             os.fsync(file.fileno())
-        os.chown(name, owner.pw_uid, owner.pw_gid)
-        os.chmod(name, 0o600)
         os.replace(name, directory / 'update-result.json')
     finally:
         pathlib.Path(name).unlink(missing_ok=True)
@@ -186,6 +194,105 @@ WantedBy=multi-user.target
     marker = directory / 'panel-update-ready'
     marker.write_text('systemd\n')
     marker.chmod(0o644)
+
+
+def source_base(value):
+    url = urllib.parse.urlsplit(value)
+    if (url.scheme != 'https' or not url.hostname or url.username or url.password or url.query or url.fragment
+            or any(c.isspace() or ord(c) < 32 for c in value) or '\\' in value):
+        raise ValueError('A trusted HTTPS source distribution is required')
+    return value.rstrip('/')
+
+
+def configured_source(service):
+    directory = pathlib.Path('/etc/nekopass' if service == 'nekopass-agent' else '/etc/' + service)
+    path = directory / 'ny123-agent-source'
+    if directory.resolve() != directory:
+        raise ValueError('Invalid source configuration path')
+    s = path.lstat()
+    if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022 or s.st_size > 4096:
+        raise ValueError('Source distribution must be configured by root')
+    return source_base(path.read_text().strip())
+
+
+def latest_commit():
+    req = urllib.request.Request('https://api.github.com/repos/hop9527/ny123/commits/main',
+                                 headers={'User-Agent': 'NY123-Agent-Updater', 'Accept': 'application/vnd.github.sha'})
+    with urllib.request.urlopen(req, timeout=15) as response:
+        commit = response.read(128).decode('ascii').strip()
+    if not COMMIT.fullmatch(commit):
+        raise ValueError('GitHub did not return a valid main commit')
+    return commit
+
+
+def prepare_agent(base, version, arch, destination, check_dir, account):
+    if not COMMIT.fullmatch(version) or arch not in ('amd64', 'arm64'):
+        raise ValueError('Invalid node source version or architecture')
+    url = source_base(base) + '/' + version + '/'
+    checksum_file = check_dir / 'SHA256SUMS'
+    download(url + 'SHA256SUMS', checksum_file, 4096)
+    filename = 'nekopass-agent-linux-' + arch
+    matches = re.findall(r'^([0-9a-f]{64})  ' + re.escape(filename) + '$', checksum_file.read_text(), re.M)
+    if len(matches) != 1:
+        raise ValueError('Missing or ambiguous binary checksum')
+    candidate = check_dir / filename
+    download(url + filename, candidate)
+    digest = hashlib.sha256()
+    with candidate.open('rb') as file:
+        header = file.read(20)
+        if (len(header) != 20 or header[:6] != b'\x7fELF\x02\x01'
+                or int.from_bytes(header[18:20], 'little') != {'amd64': 62, 'arm64': 183}[arch]):
+            raise ValueError('Invalid Linux binary architecture')
+        digest.update(header)
+        for chunk in iter(lambda: file.read(1024 * 1024), b''):
+            digest.update(chunk)
+    if digest.hexdigest() != matches[0]:
+        raise ValueError('Binary checksum mismatch')
+    candidate.chmod(0o755)
+    if current(candidate, True, account) != version:
+        raise ValueError('Agent does not report the requested commit')
+    # The installer may place its private workspace on a different filesystem.
+    shutil.copy2(candidate, destination)
+
+
+def update_source_agent(service, version, source, requested):
+    base = pathlib.Path('/opt/nekopass' if service == 'nekopass-agent' else '/opt/' + service)
+    binary = base / 'bin/nekopass-agent'
+    if binary.resolve() != binary or not binary.is_file():
+        raise ValueError('Invalid agent executable')
+    arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
+    backup = binary.with_name('nekopass-agent.previous')
+    active = subprocess.run(['systemctl', 'is-active', '--quiet', service]).returncode == 0
+    installed = current(binary, True, service)
+    with tempfile.TemporaryDirectory(prefix='.source-agent-', dir=base) as tmp:
+        stage = pathlib.Path(tmp)
+        stage.chmod(0o711)
+        if installed != version:
+            replacement = stage / 'next'
+            prepare_agent(source, version, arch, replacement, stage, service)
+            shutil.copy2(binary, stage / 'previous')
+            os.replace(stage / 'previous', backup)
+            # The serving process keeps the old inode until systemd restarts it.
+            os.replace(replacement, binary)
+        elif active:
+            pid = subprocess.check_output(['systemctl', 'show', service, '-p', 'MainPID', '--value'], text=True).strip()
+            if pid.isdigit() and binary.samefile('/proc/' + pid + '/exe'):
+                return
+        if not (active or requested):
+            return
+        try:
+            run(['systemctl', 'restart', service])
+            time.sleep(3)
+            run(['systemctl', 'is-active', '--quiet', service])
+            pid = subprocess.check_output(['systemctl', 'show', service, '-p', 'MainPID', '--value'], text=True).strip()
+            if not pid.isdigit() or not binary.samefile('/proc/' + pid + '/exe'):
+                raise ValueError('Agent service did not start the installed binary')
+        except Exception:
+            if backup.is_file() and not backup.is_symlink():
+                shutil.copy2(backup, stage / 'restore')
+                os.replace(stage / 'restore', binary)
+                run(['systemctl', 'restart', service])
+            raise
 
 
 def update(service, version):
@@ -298,9 +405,27 @@ def main():
     p.add_argument('--check', action='store_true')
     p.add_argument('--request', action='store_true')
     p.add_argument('--setup-panel', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--prepare-agent', type=pathlib.Path, help=argparse.SUPPRESS)
+    p.add_argument('--base-url', help=argparse.SUPPRESS)
     args = p.parse_args()
     if not SERVICE.fullmatch(args.service) or os.geteuid() != 0:
         p.error('Run as root with a valid Nekopass service')
+    if args.prepare_agent:
+        if not args.service.startswith('nekopass-agent') or not args.base_url or not COMMIT.fullmatch(args.version):
+            p.error('Preparing a source agent requires a pinned source commit and HTTPS distribution')
+        arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
+        with tempfile.TemporaryDirectory(prefix='ny123-agent-check-', dir='/var/tmp') as tmp:
+            stage = pathlib.Path(tmp)
+            stage.chmod(0o711)
+            prepare_agent(args.base_url, args.version, arch, args.prepare_agent, stage, 'nobody')
+        return 0
+    # The dedicated binary name ensures missing/tampered source configuration
+    # never sends a source-managed agent to the legacy release downloader.
+    source = None
+    if pathlib.Path(__file__).name == 'ny123-agent-update':
+        if not args.service.startswith('nekopass-agent'):
+            p.error('Source node updater requires an agent service')
+        source = configured_source(args.service)
     if args.setup_panel:
         setup_panel_update(args.service)
         return 0
@@ -309,32 +434,52 @@ def main():
     if not args.service.startswith('nekopass-agent') and not args.check and not args.request:
         setup_panel_update(args.service)
     lock = pathlib.Path('/run/lock') / (args.service + '-update.lock')
-    with lock.open('w') as locked:
+    lock_fd = os.open(lock, os.O_CREAT | os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, 'rb') as locked:
+        lock_stat = os.fstat(locked.fileno())
+        if not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_uid != 0 or lock_stat.st_nlink != 1:
+            raise ValueError('Invalid update lock')
         fcntl.flock(locked, fcntl.LOCK_EX)
         directory = pathlib.Path('/var/lib') / args.service
         request = None
+        claimed = None
         try:
             if args.request:
                 if directory.resolve() != directory:
                     raise ValueError('Invalid update state directory')
                 name = directory / 'update-request.json'
-                if not name.exists():
-                    return
-                request = read_request(name)
-                name.unlink()
+                if source:
+                    # A newer generation can arrive while a release is being installed.
+                    # Leave its request at the watched path; an interrupted claim is retried.
+                    claimed = directory / 'update-request.active'
+                    if not os.path.lexists(claimed):
+                        try:
+                            name.rename(claimed)
+                        except FileNotFoundError:
+                            return
+                    request = read_request(claimed, COMMIT)
+                else:
+                    if not name.exists():
+                        return
+                    request = read_request(name)
+                    name.unlink()
                 write_result(directory, args.service, request, 'running')
                 version = request['version']
             else:
-                version = latest() if args.version == 'latest' else args.version
-            if not TAG.fullmatch(version):
+                version = (latest_commit() if source else latest()) if args.version == 'latest' else args.version
+            if not (COMMIT if source else TAG).fullmatch(version):
                 raise ValueError('Invalid release version')
             if args.check:
                 agent = args.service.startswith('nekopass-agent')
                 base = '/opt/nekopass' if args.service in {'nekopass', 'nekopass-agent'} else '/opt/' + args.service
-                installed = current(pathlib.Path(base) / 'bin' / ('nekopass-agent' if agent else 'nekopass'), agent)
-                print('Current:', installed, '\nLatest:', version, '\nRelease: https://github.com/' + REPOSITORY + '/releases/tag/' + version)
+                installed = current(pathlib.Path(base) / 'bin' / ('nekopass-agent' if agent else 'nekopass'), agent, args.service if source else None)
+                url = ('https://github.com/hop9527/ny123/commit/' if source else 'https://github.com/' + REPOSITORY + '/releases/tag/') + version
+                print('Current:', installed, '\nLatest:', version, '\nSource:', url)
                 return
-            update(args.service, version)
+            if source:
+                update_source_agent(args.service, version, source, args.request)
+            else:
+                update(args.service, version)
             if request:
                 write_result(directory, args.service, request, 'completed')
         except Exception as error:
@@ -343,6 +488,9 @@ def main():
             if request:
                 write_result(directory, args.service, request, 'failed', '更新失败，请查看更新服务日志和网络连接')
             return 1
+        finally:
+            if claimed:
+                claimed.unlink(missing_ok=True)
     return 0
 
 

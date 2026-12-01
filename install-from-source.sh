@@ -166,11 +166,12 @@ chown ny123-build:"$(id -gn ny123-build)" "$output"
 systemd-run --quiet --wait --pipe --collect \
  -p User=ny123-build -p NoNewPrivileges=yes -p ProtectSystem=strict -p "ReadWritePaths=$cache" \
  -p PrivateTmp=yes -p ProtectHome=yes -p "BindReadOnlyPaths=$src:/run/ny123-src $work/tools:/run/ny123-tools" \
- -E "HOME=$cache" -E "XDG_CACHE_HOME=$cache/.cache" -E TMPDIR=/var/tmp \
+ -E "HOME=$cache" -E "XDG_CACHE_HOME=$cache/.cache" -E TMPDIR=/var/tmp -E "NY123_COMMIT=$commit" \
  /bin/bash /run/ny123-tools/build.sh /run/ny123-src "$output"
 [[ -f $output/bin/nekopass && -d $output/web/assets && -d $output/web/pages ]] || die '构建结果不完整'
 [[ ! -L $output && ! -L $output/bin && ! -L $output/bin/nekopass && ! -L $output/web ]] || die '构建结果出现无效路径'
 [[ -z $(find "$output/web" ! -type f ! -type d -print -quit) ]] || die '网页构建结果包含非常规文件'
+python3 -I "$src/scripts/source-panel-update.py" --verify-assets "$output/web" "$commit"
 mkdir -p "$work/layout/dist/bin" "$work/layout/web"
 ln -s "$output/bin/nekopass" "$work/layout/dist/bin/nekopass"
 ln -s "$output/web" "$work/layout/web/dist"
@@ -183,4 +184,6 @@ install -d -m 0700 "$state"
 receipt=$(mktemp "$state/.commit.XXXXXXXX")
 printf '%s\n' "$commit" >"$receipt"
 mv -T "$receipt" "$state/deployed.commit"
+systemd-run --quiet --wait --pipe --collect -p User=nekopass -p EnvironmentFile=/etc/nekopass/control.env \
+ -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -- /opt/nekopass/bin/nekopass -mode queue-node-updates
 printf '已部署源码提交 %s。更新命令：sudo bash %s/update-from-source.sh\n' "$commit" "$base"

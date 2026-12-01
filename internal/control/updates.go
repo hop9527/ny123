@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/release"
 )
@@ -50,7 +51,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if !release.ValidVersion(in.Version) {
+	if !release.ValidCommit(in.Version) {
 		fail(w, 400, "更新版本无效")
 		return
 	}
@@ -60,7 +61,11 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if latest.Version != in.Version {
-		fail(w, 409, "请检查更新并选择 GitHub 最新正式版本")
+		fail(w, 409, "仓库最新提交已变化，请重新检查更新")
+		return
+	}
+	if release.Version != in.Version {
+		fail(w, 409, "请先在系统设置更新面板，以发布同一提交的节点程序")
 		return
 	}
 	tx, err := s.Pool.Begin(r.Context())
@@ -85,8 +90,8 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "节点离线，请上线后更新")
 		return
 	}
-	if !supported || protocol < 9 {
-		fail(w, 409, "此节点尚未安装更新服务，请先重新运行新版节点安装命令")
+	if !supported || protocol < int(pb.SourceUpdateProtocol) || !release.ValidCommit(version) {
+		fail(w, 409, "此节点需先在节点服务器执行一次接入源码更新命令")
 		return
 	}
 	if !release.Newer(in.Version, version) {
@@ -94,7 +99,7 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var generation int64
-	err = tx.QueryRow(r.Context(), `INSERT INTO node_updates(node_id,version) VALUES($1,$2) ON CONFLICT(node_id) DO UPDATE SET generation=node_updates.generation+1,version=$2,state='queued',error='',requested_at=now(),updated_at=now() WHERE node_updates.state NOT IN ('queued','running') OR node_updates.requested_at<now()-interval '15 minutes' RETURNING generation`, id, in.Version).Scan(&generation)
+	err = tx.QueryRow(r.Context(), `INSERT INTO node_updates(node_id,version) VALUES($1,$2) ON CONFLICT(node_id) DO UPDATE SET generation=node_updates.generation+1,version=$2,state='queued',error='',requested_at=now(),updated_at=now() WHERE node_updates.state NOT IN ('queued','running') OR (node_updates.state='running' AND node_updates.updated_at<now()-interval '15 minutes') RETURNING generation`, id, in.Version).Scan(&generation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, 409, "节点已有更新任务，请等待完成")
 		return
@@ -109,11 +114,28 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"generation": generation, "version": in.Version, "state": "queued"})
 }
+
+// QueueNodeUpdates runs after a healthy deployment has published the agent binaries.
+// Offline nodes keep their task until their next authenticated heartbeat. Re-running
+// the same deployment does not restart an agent or overwrite its result.
+func QueueNodeUpdates(ctx context.Context, db *pgxpool.Pool) (int64, error) {
+	if !release.ValidCommit(release.Version) {
+		return 0, errors.New("源码构建缺少提交版本，无法下发节点更新")
+	}
+	tag, err := db.Exec(ctx, `INSERT INTO node_updates(node_id,version)
+		SELECT id,$1 FROM nodes WHERE enabled AND update_supported AND protocol_version >= $2
+		  AND agent_version ~ '^[0-9a-f]{40}$' AND agent_version <> $1
+		ON CONFLICT(node_id) DO UPDATE SET generation=node_updates.generation+1,
+		  version=EXCLUDED.version,state='queued',error='',requested_at=now(),updated_at=now()
+		WHERE node_updates.version <> EXCLUDED.version`, release.Version, pb.SourceUpdateProtocol)
+	return tag.RowsAffected(), err
+}
 func updateControl(ctx context.Context, tx pgx.Tx, node int64, report *pb.AgentMessage, out *pb.ControlMessage) error {
 	if len(report.AgentVersion) > 64 || (report.AgentVersion != "" && report.AgentVersion != "dev" && !release.ValidVersion(report.AgentVersion)) {
 		return errors.New("invalid Agent version")
 	}
-	if _, err := tx.Exec(ctx, "UPDATE nodes SET agent_version=$2,update_supported=$3 WHERE id=$1", node, report.AgentVersion, report.ProtocolVersion >= 9 && report.UpdateSupported); err != nil {
+	supported := report.ProtocolVersion >= pb.SourceUpdateProtocol && release.ValidCommit(report.AgentVersion) && report.UpdateSupported
+	if _, err := tx.Exec(ctx, "UPDATE nodes SET agent_version=$2,update_supported=$3 WHERE id=$1", node, report.AgentVersion, supported); err != nil {
 		return err
 	}
 	if r := report.UpdateStatus; r != nil {
@@ -138,6 +160,8 @@ func updateControl(ctx context.Context, tx pgx.Tx, node int64, report *pb.AgentM
 	if err != nil {
 		return err
 	}
-	out.Update = &pb.UpdateRequest{Generation: generation, Version: version}
+	if supported && release.ValidCommit(version) {
+		out.Update = &pb.UpdateRequest{Generation: generation, Version: version}
+	}
 	return nil
 }

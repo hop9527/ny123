@@ -74,3 +74,59 @@ func TestUpdateGenerationSurvivesRestartWithoutReplay(t *testing.T) {
 		t.Fatal("new update not queued")
 	}
 }
+
+func TestSourceAgentAcceptsOnlyPinnedCommits(t *testing.T) {
+	old := release.Version
+	release.Version = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	defer func() { release.Version = old }()
+	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	e, err := NewEngine(state, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	dir := t.TempDir()
+	if err = e.SetUpdateDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.configureUpdate(&pb.UpdateRequest{Generation: 1, Version: "v0.20.4"}); err == nil {
+		t.Fatal("source-managed node accepted an upstream tag")
+	}
+	target := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	task := &pb.UpdateRequest{Generation: 2, Version: target}
+	if err = e.configureUpdate(task); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "update-request.json"))
+	var request struct {
+		Version    string
+		Generation int64
+	}
+	if err != nil || json.Unmarshal(data, &request) != nil || request.Version != target || request.Generation != 2 {
+		t.Fatal("node did not persist the requested Git commit")
+	}
+	queued := filepath.Join(dir, "update-request.json")
+	claimed := filepath.Join(dir, "update-request.active")
+	if err = os.Rename(queued, claimed); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.configureUpdate(task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(queued); !os.IsNotExist(err) {
+		t.Fatal("in-flight source update replayed")
+	}
+	if err = os.Remove(claimed); err != nil {
+		t.Fatal(err)
+	}
+	if err = e.configureUpdate(task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(queued); err != nil {
+		t.Fatal("missing source request not recovered")
+	}
+}

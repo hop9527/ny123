@@ -48,7 +48,7 @@ type SystemSettings struct {
 }
 
 func defaultSettings() SystemSettings {
-	return SystemSettings{Telegram: telegram.DefaultConfig(), RegistrationEmailVerification: true, CaptchaMode: "image", SMTP: registration.SMTP{Port: 587, Security: "starttls"}, ReferralMode: "first", ReferralRate: "15", ProxyTrustedCIDRs: []string{}, TargetDenyCIDRs: networkpolicy.Defaults(), SiteName: "Nekopass", AgentPort: 9443, AgentTransport: "tls", AgentVersion: "latest", InstallerURL: release.LatestBase + "/install-agent.sh", ReleaseBaseURL: release.DownloadBase, InstallTokenMinutes: 30}
+	return SystemSettings{Telegram: telegram.DefaultConfig(), RegistrationEmailVerification: true, CaptchaMode: "image", SMTP: registration.SMTP{Port: 587, Security: "starttls"}, ReferralMode: "first", ReferralRate: "15", ProxyTrustedCIDRs: []string{}, TargetDenyCIDRs: networkpolicy.Defaults(), SiteName: "Nekopass", AgentPort: 9443, AgentTransport: "tls", AgentVersion: "latest", InstallerURL: "auto", ReleaseBaseURL: "auto", InstallTokenMinutes: 30}
 }
 func (s *Server) readSettings(ctx context.Context) (SystemSettings, error) {
 	return readSystemSettings(ctx, s.Pool)
@@ -63,7 +63,18 @@ func readSystemSettings(ctx context.Context, query interface {
 		return v, e
 	}
 	e = json.Unmarshal(data, &v)
+	useSourceDownloadDefaults(&v)
 	return v, e
+}
+
+// Migrate only the two former built-in defaults. User-hosted mirrors keep their URLs.
+func useSourceDownloadDefaults(v *SystemSettings) {
+	if v.InstallerURL == release.LegacyInstallerURL {
+		v.InstallerURL = "auto"
+	}
+	if strings.TrimSuffix(v.ReleaseBaseURL, "/") == release.LegacyDownloadBase {
+		v.ReleaseBaseURL = "auto"
+	}
 }
 func hashOK(v string) bool {
 	if len(v) != 64 {
@@ -125,7 +136,7 @@ func validateSettings(v SystemSettings) error {
 		return errors.New("端口或安装凭证有效期超出范围")
 	}
 	for _, raw := range []string{v.InstallerURL, v.ReleaseBaseURL} {
-		if raw != "" && (!httpsURL(raw, false) || len(raw) > 2048) {
+		if raw != "" && raw != "auto" && (!httpsURL(raw, false) || len(raw) > 2048) {
 			return errors.New("下载地址须为有效 HTTPS 地址")
 		}
 	}
@@ -137,6 +148,39 @@ func validateSettings(v SystemSettings) error {
 	}
 	if !releaseVersion.MatchString(v.AgentVersion) || strings.Contains(v.AgentVersion, "..") {
 		return errors.New("版本号格式无效")
+	}
+	return nil
+}
+
+// Resolve automatic URLs when issuing the command, so a saved settings form
+// never pins future installations to the commit that happened to be running.
+func (s *Server) resolveNodeDownloads(v *SystemSettings, r *http.Request) error {
+	useSourceDownloadDefaults(v)
+	if v.InstallerURL != "auto" && v.ReleaseBaseURL != "auto" {
+		return nil
+	}
+	if !release.ValidCommit(release.Version) {
+		return errors.New("请先从 hop9527/ny123 部署面板和节点下载文件")
+	}
+	origin := strings.TrimRight(v.PanelURL, "/")
+	if !httpsURL(origin, true) && s.requestHTTPS(r) {
+		origin = "https://" + r.Host
+	}
+	if !httpsURL(origin, true) {
+		return errors.New("请在系统设置中填写节点可以访问的 HTTPS 面板地址")
+	}
+	base := origin + "/downloads/ny123"
+	if v.AgentVersion == "latest" {
+		v.AgentVersion = release.Version
+	}
+	if !release.ValidCommit(v.AgentVersion) {
+		return errors.New("使用面板下载源时，节点版本须为 latest 或完整提交 SHA")
+	}
+	if v.InstallerURL == "auto" {
+		v.InstallerURL = base + "/" + v.AgentVersion + "/install-agent.sh"
+	}
+	if v.ReleaseBaseURL == "auto" {
+		v.ReleaseBaseURL = base
 	}
 	return nil
 }
@@ -394,6 +438,10 @@ func (s *Server) nodeInstallCommand(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, e.Error())
 		return
 	}
+	if e = s.resolveNodeDownloads(&v, r); e != nil {
+		fail(w, 409, e.Error())
+		return
+	}
 	var bound bool
 	var token string
 	if e = s.Pool.QueryRow(r.Context(), "SELECT instance_id<>'',token FROM nodes WHERE id=$1", id).Scan(&bound, &token); e != nil {
@@ -405,6 +453,44 @@ func (s *Server) nodeInstallCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"command": installCommand(v, token, bound), "expires_at": nil, "existing_node": bound})
+}
+
+func (s *Server) nodeUpgradeCommand(w http.ResponseWriter, r *http.Request) {
+	if !admin(w, r) {
+		return
+	}
+	id, ok := resourceID(w, r)
+	if !ok {
+		return
+	}
+	var bound bool
+	err := s.Pool.QueryRow(r.Context(), "SELECT instance_id <> '' FROM nodes WHERE id=$1", id).Scan(&bound)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, 404, "节点不存在")
+		return
+	}
+	if err != nil {
+		s.dbError(w, err)
+		return
+	}
+	if !bound {
+		fail(w, 409, "节点尚未接入，请使用安装命令")
+		return
+	}
+	v, err := s.readSettings(r.Context())
+	if err != nil {
+		s.dbError(w, err)
+		return
+	}
+	// Migration uses the known fork installer and preserves the existing node
+	// identity and connection settings. It never needs the stored node token.
+	v.InstallerURL, v.ReleaseBaseURL, v.AgentVersion = "auto", "auto", "latest"
+	if err = s.resolveNodeDownloads(&v, r); err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	command := "wget " + shellQuote(v.InstallerURL) + " -O nekopass-install-agent.sh && sudo bash nekopass-install-agent.sh --upgrade-existing --download-base " + shellQuote(v.ReleaseBaseURL) + " --version " + shellQuote(v.AgentVersion)
+	writeJSON(w, 200, map[string]string{"command": command, "version": v.AgentVersion})
 }
 func (s *Server) redeemInstall(w http.ResponseWriter, r *http.Request) {
 	auth := r.Header.Get("Authorization")
@@ -467,6 +553,10 @@ func (s *Server) redeemInstall(w http.ResponseWriter, r *http.Request) {
 	var v SystemSettings
 	if e = json.Unmarshal(data, &v); e != nil {
 		s.dbError(w, e)
+		return
+	}
+	if e = s.resolveNodeDownloads(&v, r); e != nil {
+		fail(w, 409, e.Error())
 		return
 	}
 	if _, e = tx.Exec(ctx, "UPDATE node_install_tickets SET used_at=now() WHERE token_hash=$1", Hash(token)); e != nil {

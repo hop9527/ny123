@@ -14,14 +14,27 @@ import (
 
 var Version = "dev"
 
-const Repository = "hajidishu/nekopass"
-const DownloadBase = "https://github.com/" + Repository + "/releases/download"
-const LatestBase = "https://github.com/" + Repository + "/releases/latest/download"
+const Repository = "hop9527/ny123"
+const Branch = "main"
+
+// These URLs identify defaults saved by existing installations.
+const LegacyDownloadBase = "https://github.com/hajidishu/nekopass/releases/download"
+const LegacyInstallerURL = "https://github.com/hajidishu/nekopass/releases/latest/download/install-agent.sh"
 
 var tag = regexp.MustCompile(`^v([0-9]{1,8})\.([0-9]{1,8})\.([0-9]{1,8})$`)
+var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-func ValidVersion(v string) bool { return tag.MatchString(v) }
+func ValidCommit(v string) bool  { return commitID.MatchString(v) }
+func ValidVersion(v string) bool { return ValidCommit(v) || tag.MatchString(v) }
 func Newer(target, current string) bool {
+	// Source installations compare the trusted branch head to the built commit.
+	// The deployment script separately requires a fast-forward before installation.
+	if ValidCommit(target) {
+		return current != target
+	}
+	if ValidCommit(current) {
+		return false
+	}
 	a, b := tag.FindStringSubmatch(target), tag.FindStringSubmatch(current)
 	if a == nil {
 		return false
@@ -50,7 +63,7 @@ type Client struct {
 }
 
 func NewClient() *Client {
-	return &Client{HTTP: &http.Client{Timeout: 15 * time.Second}, API: "https://api.github.com/repos/" + Repository + "/releases/latest"}
+	return &Client{HTTP: &http.Client{Timeout: 15 * time.Second}, API: "https://api.github.com/repos/" + Repository + "/branches/" + Branch}
 }
 func (c *Client) Latest(ctx context.Context) (Info, error) {
 	var out Info
@@ -66,36 +79,26 @@ func (c *Client) Latest(ctx context.Context) (Info, error) {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return out, errors.New("GitHub 未提供正式版本，或 API 请求受限")
+		return out, errors.New("无法获取 GitHub main 分支，仓库不可访问或 API 请求受限")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
 	if err != nil || len(data) > 1<<20 {
 		return out, errors.New("GitHub 版本响应无效")
 	}
 	var raw struct {
-		Tag         string `json:"tag_name"`
-		Draft       bool   `json:"draft"`
-		Prerelease  bool   `json:"prerelease"`
-		PublishedAt string `json:"published_at"`
-		Assets      []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		} `json:"assets"`
+		Name   string `json:"name"`
+		Commit struct {
+			SHA    string `json:"sha"`
+			Commit struct {
+				Committer struct {
+					Date string `json:"date"`
+				} `json:"committer"`
+			} `json:"commit"`
+		} `json:"commit"`
 	}
-	if json.Unmarshal(data, &raw) != nil || raw.Draft || raw.Prerelease || !ValidVersion(raw.Tag) {
-		return out, errors.New("GitHub 正式版本无效")
+	if json.Unmarshal(data, &raw) != nil || raw.Name != Branch || !ValidCommit(raw.Commit.SHA) {
+		return out, errors.New("GitHub main 分支返回了无效的提交")
 	}
-	expected := map[string]bool{"nekopass-agent-linux-amd64": false, "nekopass-agent-linux-arm64": false, "nekopass-panel-linux-amd64.tar.gz": false, "nekopass-panel-linux-arm64.tar.gz": false, "install-agent.sh": false, "install-panel.sh": false}
-	for _, asset := range raw.Assets {
-		if _, ok := expected[asset.Name]; ok && asset.URL == DownloadBase+"/"+raw.Tag+"/"+asset.Name {
-			expected[asset.Name] = true
-		}
-	}
-	for _, found := range expected {
-		if !found {
-			return out, errors.New("GitHub 发布文件尚未齐备")
-		}
-	}
-	out = Info{Version: raw.Tag, URL: "https://github.com/" + Repository + "/releases/tag/" + raw.Tag, PublishedAt: strings.TrimSpace(raw.PublishedAt)}
+	out = Info{Version: raw.Commit.SHA, URL: "https://github.com/" + Repository + "/commit/" + raw.Commit.SHA, PublishedAt: strings.TrimSpace(raw.Commit.Commit.Committer.Date)}
 	return out, nil
 }

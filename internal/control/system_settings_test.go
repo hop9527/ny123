@@ -9,7 +9,31 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/nekopass/nekopass/internal/release"
 )
+
+func TestSourceInstallURLDefaults(t *testing.T) {
+	previous := release.Version
+	release.Version = testUpdateCommit
+	t.Cleanup(func() { release.Version = previous })
+	server := New(nil)
+	v := defaultSettings()
+	v.PanelURL = "https://panel.example.test"
+	v.InstallerURL, v.ReleaseBaseURL = release.LegacyInstallerURL, release.LegacyDownloadBase
+	req := httptest.NewRequest("GET", "https://admin.example.test/api/v1/admin/nodes/5/install-command", nil)
+	if err := server.resolveNodeDownloads(&v, req); err != nil {
+		t.Fatal(err)
+	}
+	base := "https://panel.example.test/downloads/ny123"
+	if v.ReleaseBaseURL != base || v.InstallerURL != base+"/"+testUpdateCommit+"/install-agent.sh" || v.AgentVersion != testUpdateCommit {
+		t.Fatalf("source installer not pinned to the deployed commit: %v", v.InstallerURL)
+	}
+	v.InstallerURL, v.ReleaseBaseURL, v.AgentVersion = "https://mirror.example.test/install.sh", "https://mirror.example.test/downloads", "v1.2.3"
+	if err := server.resolveNodeDownloads(&v, req); err != nil || v.InstallerURL != "https://mirror.example.test/install.sh" || v.ReleaseBaseURL != "https://mirror.example.test/downloads" || v.AgentVersion != "v1.2.3" {
+		t.Fatal("custom mirror or version changed", err)
+	}
+}
 
 func TestInstallSettingsValidation(t *testing.T) {
 	v := defaultSettings()

@@ -3,6 +3,7 @@ package control
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nekopass/nekopass/internal/release"
 	"github.com/nekopass/nekopass/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -175,6 +177,8 @@ func TestSecurityAdminEndpointsAndCredentialConfusion(t *testing.T) {
 		{"GET", "admin/users"}, {"POST", "admin/users"}, {"PUT", fmt.Sprintf("admin/users/%d", f.admin)},
 		{"GET", fmt.Sprintf("admin/users/%d", f.other)}, {"POST", fmt.Sprintf("admin/users/%d/recharge", f.user)},
 		{"GET", "admin/settings"}, {"PUT", "admin/settings"}, {"POST", "admin/settings/api-key"}, {"DELETE", "admin/settings/api-key"},
+		{"GET", "admin/updates"}, {"GET", "admin/updates/panel"}, {"POST", "admin/updates/panel"},
+		{"POST", "admin/nodes/1/update"}, {"GET", "admin/nodes/1/upgrade-command"},
 		{"GET", "admin/announcement"}, {"PUT", "admin/announcement"}, {"PUT", "announcement"},
 		{"GET", "admin/plans"}, {"POST", "admin/plans"}, {"PUT", fmt.Sprintf("admin/plans/%d", f.plan)}, {"DELETE", fmt.Sprintf("admin/plans/%d", f.plan)},
 		{"GET", "admin/nodes"}, {"POST", "admin/nodes"}, {"PUT", "admin/nodes/1"}, {"DELETE", "admin/nodes/1"}, {"POST", "admin/nodes/1/install-command"},
@@ -211,6 +215,39 @@ func TestSecurityAdminEndpointsAndCredentialConfusion(t *testing.T) {
 	}
 	securityStatus(t, f.raw(f.admin, "admin/users", "POST", `{"username":"fixture","password":"fixture-password-only","enabled":true,"is_admin":true}`), 400)
 	securityStatus(t, f.raw(f.user, "shop/purchase", "POST", fmt.Sprintf(`{"plan_id":%d,"cycle":"monthly","balance_cents":999999,"is_admin":true}`, f.plan)), 400)
+}
+
+func TestSecuritySourceMigrationCommand(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	previous := release.Version
+	release.Version = testUpdateCommit
+	t.Cleanup(func() { release.Version = previous })
+	nodeToken := Secret()
+	var id int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,token) VALUES($1,$2,$3) RETURNING id", Secret(), Hash(nodeToken), nodeToken).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", id) })
+	path := fmt.Sprintf("admin/nodes/%d/upgrade-command", id)
+	securityStatus(t, f.request(f.admin, path, "GET", nil), 409)
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET instance_id=$2 WHERE id=$1", id, Secret()); err != nil {
+		t.Fatal(err)
+	}
+	securityStatus(t, f.request(0, path, "GET", nil), 401)
+	securityStatus(t, f.request(f.user, path, "GET", nil), 403)
+	got := f.raw(f.admin, path, "GET", "", func(r *http.Request) {
+		r.TLS = &tls.ConnectionState{}
+		r.AddCookie(&http.Cookie{Name: f.s.sessionCookieName(r), Value: f.tokens[f.admin]})
+	})
+	securityStatus(t, got, 200)
+	var result struct{ Command, Version string }
+	if err := json.Unmarshal(got.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Version != testUpdateCommit || !strings.Contains(result.Command, "/downloads/ny123/"+testUpdateCommit+"/install-agent.sh") || !strings.Contains(result.Command, "--upgrade-existing") || strings.Contains(result.Command, "--token") || strings.Contains(result.Command, nodeToken) {
+		t.Fatal("migration command did not preserve the existing node credentials")
+	}
 }
 
 func TestSecurityPurchaseTamperingCannotCreateEntitlementOrMoney(t *testing.T) {

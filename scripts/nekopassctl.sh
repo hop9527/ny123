@@ -141,13 +141,20 @@ run_action() {
   check-update|update)
    local base updater
    if [[ "$SERVICE" == nekopass && -f /etc/nekopass/source-updates ]]; then
-    updater=/opt/ny123-source/update-from-source.sh
+    local -a source_config source_args
+    mapfile -t source_config < /etc/nekopass/source-updates || return 1
+    updater=${source_config[0]:-/opt/ny123-source/update-from-source.sh}
+    source_args=()
+    if [[ -n ${source_config[1]:-} ]]; then source_args=(--repo-dir "${source_config[1]}"); fi
     [[ -f "$updater" ]] || { fail "缺少源码更新脚本 $updater"; return 1; }
-    if [[ "$1" == check-update ]]; then bash "$updater" --check; else bash "$updater"; fi
+    if [[ "$1" == check-update ]]; then bash "$updater" "${source_args[@]}" --check; else bash "$updater" "${source_args[@]}"; fi
     return $?
    fi
    case "$SERVICE" in nekopass|nekopass-agent) base=/opt/nekopass;; *) base="/opt/$SERVICE";; esac
    updater="$base/bin/nekopass-update"
+   if [[ "$SERVICE" == nekopass-agent* && -f "${CONFIG%/*}/ny123-agent-source" ]]; then
+    updater="$base/bin/ny123-agent-update"
+   fi
    [[ -x "$updater" ]] || { fail '请先使用新版安装脚本安装更新服务。'; return 1; }
    if [[ "$1" == check-update ]]; then
     "$updater" --service "$SERVICE" --check

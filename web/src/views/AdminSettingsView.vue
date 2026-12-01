@@ -6,18 +6,19 @@ import PageShell from '../PageShell.vue'
 import {usePage} from '../page'
 import {api} from '../api'
 import {loadSite} from '../site'
+import { shortVersion, sourceRepository, type UpdateInfo } from '../source-version'
 type SMTP={host:string;port:number;security:string;username:string;password:string;from:string;from_name:string}
 type TelegramSettings={enabled:boolean;token:string;admin_ids:number[];notification_chat_ids:number[];statistics_days:number}
 type Settings={telegram:TelegramSettings;registration_email_verification:boolean;force_invite:boolean;terms_url:string;privacy_url:string;registration_enabled:boolean;captcha_mode:string;smtp:SMTP;referral_enabled:boolean;referral_mode:string;referral_rate:string;site_name:string;panel_url:string;agent_host:string;agent_port:number;agent_transport:string;installer_url:string;release_base_url:string;agent_version:string;install_token_minutes:number;proxy_trusted_cidrs:string[];proxy_nyanpass_compat:boolean;target_deny_cidrs:string[]}
-const form=reactive<Settings>({telegram:{enabled:false,token:'',admin_ids:[],notification_chat_ids:[],statistics_days:7},registration_email_verification:true,force_invite:false,terms_url:'',privacy_url:'',registration_enabled:false,captcha_mode:'image',smtp:{host:'',port:587,security:'starttls',username:'',password:'',from:'',from_name:''},referral_enabled:false,referral_mode:'first',referral_rate:'15',site_name:'Nekopass',panel_url:'',agent_host:'',agent_port:9443,agent_transport:'tls',installer_url:'https://github.com/hajidishu/nekopass/releases/latest/download/install-agent.sh',release_base_url:'https://github.com/hajidishu/nekopass/releases/download',agent_version:'latest',install_token_minutes:30,proxy_trusted_cidrs:[],proxy_nyanpass_compat:false,target_deny_cidrs:[]})
+const form=reactive<Settings>({telegram:{enabled:false,token:'',admin_ids:[],notification_chat_ids:[],statistics_days:7},registration_email_verification:true,force_invite:false,terms_url:'',privacy_url:'',registration_enabled:false,captcha_mode:'image',smtp:{host:'',port:587,security:'starttls',username:'',password:'',from:'',from_name:''},referral_enabled:false,referral_mode:'first',referral_rate:'15',site_name:'Nekopass',panel_url:'',agent_host:'',agent_port:9443,agent_transport:'tls',installer_url:'auto',release_base_url:'auto',agent_version:'latest',install_token_minutes:30,proxy_trusted_cidrs:[],proxy_nyanpass_compat:false,target_deny_cidrs:[]})
 watch(()=>form.referral_enabled,value=>{if(!value)form.force_invite=false})
 const proxyTrustText=ref(''),targetDenyText=ref(''),telegramAdmins=ref(''),telegramChats=ref('')
 const telegramStatus=ref<{state:string;username?:string;error?:string}|null>(null)
 const telegramStates:Record<string,string>={disabled:'已关闭',not_configured:'未配置',starting:'正在连接',connected:'已连接',error:'连接异常'}
 function telegramIDs(text:string,positive:boolean){const values=text.split(/[,\s]+/).filter(Boolean).map(v=>{if(!/^-?[0-9]+$/.test(v))throw new Error('Telegram ID 须为数字，不使用 @用户名');const n=Number(v);if(!Number.isSafeInteger(n)||n===0||Math.abs(n)>4503599627370495||positive&&n<0)throw new Error('Telegram ID 无效');return n});return [...new Set(values)]}
 const cidrs=(text:string)=>text.split(/[,\s]+/).filter(Boolean)
-const updateInfo=ref<{current_version:string;latest:{version:string;url:string};update_available:boolean}|null>(null),checkingUpdate=ref(false)
-async function checkUpdate(){checkingUpdate.value=true;try{updateInfo.value=await api('admin/updates')}catch(e){ElMessage.error((e as Error).message)}finally{checkingUpdate.value=false}}
+const updateInfo=ref<UpdateInfo|null>(null),checkingUpdate=ref(false)
+async function checkUpdate(){checkingUpdate.value=true;try{updateInfo.value=await api<UpdateInfo>('admin/updates')}catch(e){updateInfo.value=null;ElMessage.error((e as Error).message)}finally{checkingUpdate.value=false}}
 type PanelUpdateStatus={supported:boolean;current_version:string;task:{version:string;state:string;error?:string}|null}
 const panelStatus=ref<PanelUpdateStatus|null>(null),submittingUpdate=ref(false)
 const updating=computed(()=>panelStatus.value?.task?.state==='queued'||panelStatus.value?.task?.state==='running')
@@ -38,10 +39,11 @@ async function updatePanel(){
  try{
   const info=await api<NonNullable<typeof updateInfo.value>>('admin/updates');updateInfo.value=info
   if(!info.update_available){ElMessage.info('已是最新版本');return}
+  await ElMessageBox.confirm(`将部署 ${shortVersion(info.latest.version)}。面板会短暂重启，已接入源码更新的启用节点随后也会重启，转发连接可能中断。`, '更新面板和节点', {confirmButtonText:'部署更新',cancelButtonText:'取消'})
   const task=await api<NonNullable<PanelUpdateStatus['task']>>('admin/updates/panel','POST',{version:info.latest.version})
   panelStatus.value={supported:true,current_version:info.current_version,task};updatingBeforePoll=true
   ElMessage.success('更新任务已提交');void pollPanelUpdate()
- }catch(e){ElMessage.error((e as Error).message)}finally{submittingUpdate.value=false}
+ }catch(e){if(e instanceof Error)ElMessage.error(e.message)}finally{submittingUpdate.value=false}
 }
 const activeTab=ref('site')
 const listener=ref<{address:string;mode:string}|null>(null)
@@ -160,9 +162,9 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
           <div class="section-body settings-form">
             <el-form label-position="top" @submit.prevent="save">
               <div class="form-section-title">节点一键安装</div>
-              <p class="field-tip">一键安装始终可用。默认从 GitHub Releases 下载，也可修改为自己的 HTTPS 下载源。</p>
-              <el-form-item label="安装脚本地址"><el-input v-model="form.installer_url" placeholder="https://github.com/hajidishu/nekopass/releases/latest/download/install-agent.sh" /></el-form-item>
-              <el-form-item label="Agent 版本下载根地址"><el-input v-model="form.release_base_url" placeholder="https://github.com/hajidishu/nekopass/releases/download" /></el-form-item>
+              <p class="field-tip">填写 auto 使用面板提供的 HTTPS 下载地址，latest 跟随面板当前提交。也可填写自定义 HTTPS 镜像地址。</p>
+              <el-form-item label="安装脚本地址"><el-input v-model="form.installer_url" placeholder="auto" /></el-form-item>
+              <el-form-item label="Agent 版本下载根地址"><el-input v-model="form.release_base_url" placeholder="auto" /></el-form-item>
               <div class="form-grid"><el-form-item label="Agent 版本"><el-input v-model="form.agent_version" placeholder="latest" /></el-form-item>
               </div>
             </el-form>
@@ -172,9 +174,12 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
           <div class="section-body settings-form">
             <el-form label-position="top" @submit.prevent="save">
               <div class="form-section-title">软件更新</div>
-              <el-button :loading="checkingUpdate" @click="checkUpdate">检查更新</el-button><el-button type="primary" :loading="submittingUpdate||updating" :disabled="!panelStatus?.supported||updating" @click="updatePanel">立即更新</el-button><p v-if="panelStatus?.task" class="field-tip">{{updateText[panelStatus.task.state]||panelStatus.task.state}} · {{panelStatus.task.version}} {{panelStatus.task.error||''}}</p>
-              <p v-if="panelStatus&&!panelStatus.supported" class="field-tip">更新暂不可用，请检查服务状态。更新组件随软件安装和升级自动部署。</p>
-              <p v-if="updateInfo" class="field-tip">当前主控 {{updateInfo.current_version}} · 最新版本 <a :href="updateInfo.latest.url" target="_blank" rel="noopener">{{updateInfo.latest.version}}</a> · {{updateInfo.update_available?'有可用更新':'已是最新版本'}}。点击「立即更新」升级面板，更新时会短暂重启；节点更新在节点管理操作。</p>
+              <p class="field-tip">更新来源 <a :href="sourceRepository + '/tree/main'" target="_blank" rel="noopener">hop9527/ny123 · main</a><span v-if="panelStatus"> · 当前提交 <code :title="panelStatus.current_version">{{shortVersion(panelStatus.current_version)}}</code></span></p>
+              <el-button :loading="checkingUpdate" @click="checkUpdate">检查更新</el-button><el-button type="primary" :loading="submittingUpdate||updating" :disabled="!panelStatus?.supported||updating||updateInfo?.update_available===false" @click="updatePanel">立即更新</el-button>
+              <p v-if="panelStatus?.task" class="field-tip">{{updateText[panelStatus.task.state]||panelStatus.task.state}} · <code :title="panelStatus.task.version">{{shortVersion(panelStatus.task.version)}}</code> {{panelStatus.task.error||''}}</p>
+              <p v-if="panelStatus&&!panelStatus.supported" class="field-tip">请在面板服务器执行 update-from-source.sh 以安装网页更新服务。</p>
+              <p v-if="updateInfo" class="field-tip">最新提交 <a :href="updateInfo.latest.url" :title="updateInfo.latest.version" target="_blank" rel="noopener">{{shortVersion(updateInfo.latest.version)}}</a> · {{updateInfo.update_available?'有可用更新':'已是最新版本'}}</p>
+              <p class="field-tip">部署成功后，已接入源码更新的启用节点会收到同一提交。离线节点将在重新连接时更新。</p>
             </el-form>
           </div>
         </el-tab-pane>

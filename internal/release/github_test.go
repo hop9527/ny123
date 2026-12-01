@@ -5,47 +5,50 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
 func TestVersionComparison(t *testing.T) {
+	first, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	for _, c := range []struct {
 		target, current string
 		want            bool
-	}{{"v0.10.0", "v0.9.0", true}, {"v1.0.0", "v0.99.0", true}, {"v0.10.0", "v0.10.0", false}, {"v0.9.0", "v0.10.0", false}, {"v0.10.0", "dev", true}, {"evil", "v0.9.0", false}} {
+	}{
+		{next, first, true}, {first, first, false}, {next, "v0.20.4", true},
+		{"v0.20.4", next, false}, {"v0.10.0", "v0.9.0", true},
+		{"v1.0.0", "v1.0.0", false}, {"evil", "v0.9.0", false},
+	} {
 		if Newer(c.target, c.current) != c.want {
-			t.Fatal(c)
+			t.Fatalf("Newer(%q, %q) want %v", c.target, c.current, c.want)
 		}
 	}
 }
-func TestLatestRequiresCompleteOfficialAssets(t *testing.T) {
-	for _, bad := range []string{"", "missing", "foreign", "draft", "prerelease", "invalid-tag"} {
-		t.Run(bad, func(t *testing.T) {
-			version := "v0.10.0"
-			var assets []map[string]string
-			for _, name := range []string{"nekopass-agent-linux-amd64", "nekopass-agent-linux-arm64", "nekopass-panel-linux-amd64.tar.gz", "nekopass-panel-linux-arm64.tar.gz", "install-agent.sh", "install-panel.sh"} {
-				assets = append(assets, map[string]string{"name": name, "browser_download_url": DownloadBase + "/" + version + "/" + name})
-			}
-			if bad == "missing" {
-				assets = assets[1:]
-			}
-			if bad == "foreign" {
-				assets[0]["browser_download_url"] = "https://evil.example/file"
-			}
-			if bad == "invalid-tag" {
-				version = "../oops"
-			}
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				json.NewEncoder(w).Encode(map[string]any{"tag_name": version, "assets": assets, "draft": bad == "draft", "prerelease": bad == "prerelease"})
+
+func TestLatestUsesValidatedForkBranchHead(t *testing.T) {
+	const commit = "abcdef0123456789abcdef0123456789abcdef01"
+	const date = "2026-12-01T12:00:00Z"
+	if got := NewClient().API; got != "https://api.github.com/repos/hop9527/ny123/branches/main" {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct {
+		branch, sha string
+		ok          bool
+	}{{"main", commit, true}, {"other", commit, false}, {"main", "a1b2c3", false},
+		{"main", strings.ToUpper(commit), false}, {"main", "v0.20.4", false}} {
+		t.Run(tc.branch+"/"+tc.sha, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(map[string]any{"name": tc.branch, "html_url": "https://invalid.example",
+					"commit": map[string]any{"sha": tc.sha, "commit": map[string]any{"committer": map[string]string{"date": date}}}})
 			}))
-			defer s.Close()
-			c := &Client{HTTP: s.Client(), API: s.URL}
+			defer server.Close()
+			c := Client{HTTP: server.Client(), API: server.URL}
 			info, err := c.Latest(context.Background())
-			if (err == nil) != (bad == "") {
-				t.Fatalf("unexpected release validity %v", err)
+			if (err == nil) != tc.ok {
+				t.Fatalf("unexpected validity: %v", err)
 			}
-			if err == nil && info.Version != version {
-				t.Fatal("version lost")
+			if tc.ok && (info.Version != commit || info.PublishedAt != date || info.URL != "https://github.com/hop9527/ny123/commit/"+commit) {
+				t.Fatalf("unexpected update: %+v", info)
 			}
 		})
 	}

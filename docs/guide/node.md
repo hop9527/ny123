@@ -12,15 +12,15 @@
 
 ## 下载配置
 
-安装文件默认从 GitHub Releases 下载。在「系统设置 → 节点安装」可修改下载配置：
+面板发布时会从同一份源码构建 Linux amd64 和 arm64 节点程序。默认安装命令从面板的 HTTPS 地址下载，程序、安装器和校验清单都对应同一提交。在「系统设置 → 节点安装」可以检查下载配置。
 
 | 设置 | 示例 |
 | --- | --- |
-| 安装脚本地址 | `https://github.com/hajidishu/nekopass/releases/latest/download/install-agent.sh` |
-| 版本下载根地址 | `https://github.com/hajidishu/nekopass/releases/download` |
-| Agent 版本 | `latest`（最新正式版，也可填写版本号） |
+| 安装脚本地址 | `https://面板域名/downloads/ny123/<提交SHA>/install-agent.sh` |
+| 版本下载根地址 | `https://面板域名/downloads/ny123` |
+| Agent 版本 | 面板当前部署的 40 位提交 SHA |
 
-节点连接信息由安装参数写入 `/etc/nekopass/agent.env`，只需 `NEKOPASS_SERVER` 和 `NEKOPASS_NODE_TOKEN`。规则、限速等运行配置通过 gRPC 下发；节点无需连接网页端口。
+节点连接信息由安装参数写入 `/etc/nekopass/agent.env`。规则和限速等运行配置通过 gRPC 下发，下载更新时节点需要访问面板的 HTTPS 地址。
 
 ## 密钥与连接
 
@@ -42,7 +42,7 @@ sudo nekopassctl agent check-update
 sudo nekopassctl agent update
 ```
 
-老版本先重新运行新版节点安装命令，即可使用在线更新。
+使用旧版 GitHub Releases 更新器的节点，在节点页复制迁移命令，到对应主机执行一次。该操作保留节点身份、配置及计费状态。迁移后，节点可接收面板的在线更新任务并回报实际运行的提交。
 
 目标 IP 限制使用 v0.15.2 或以上节点；raw(udp) 中转使用 v0.17.1 或以上的面板及节点。
 

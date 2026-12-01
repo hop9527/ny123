@@ -66,6 +66,27 @@ func TestPageRoutesAndSafeReturns(t *testing.T) {
 	}
 }
 
+func TestAgentDownloadAllowlist(t *testing.T) {
+	handler := New(nil).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for path, status := range map[string]int{
+		testUpdateCommit + "/nekopass-agent-linux-amd64": 200,
+		testUpdateCommit + "/nekopass-agent-linux-arm64": 200,
+		testUpdateCommit + "/SHA256SUMS":                 200,
+		testUpdateCommit + "/install-agent.sh":           200,
+		testUpdateCommit + "/config.env":                 404,
+		testUpdateCommit + "/subdir/SHA256SUMS":          404,
+		"latest/install-agent.sh":                        404,
+	} {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest("GET", "/downloads/ny123/"+path, nil))
+		if res.Code != status {
+			t.Errorf("%s: got %d, want %d", path, res.Code, status)
+		}
+	}
+}
+
 func TestPageAccessAndProfileScope(t *testing.T) {
 	p := testDB(t)
 	ctx := context.Background()

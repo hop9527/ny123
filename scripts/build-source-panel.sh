@@ -20,6 +20,10 @@ go_version=$(awk '$1=="go"{print $2; exit}' "$src/go.mod")
 node_version=22.23.5
 version=$(sed -nE "s/^RELEASE_VERSION='(v[0-9]+\.[0-9]+\.[0-9]+)'.*/\1/p" "$src/scripts/install-panel.sh")
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Could not determine the panel release version.'
+if [[ -n ${NY123_COMMIT:-} ]]; then
+  [[ $NY123_COMMIT =~ ^[0-9a-f]{40}$ ]] || die 'NY123_COMMIT must be a full lowercase Git commit.'
+  version=$NY123_COMMIT
+fi
 
 cache=${XDG_CACHE_HOME:-${HOME:?}/.cache}/ny123
 install -d -m 700 "$cache" "$cache/tools"
@@ -100,4 +104,28 @@ install -m 0755 scripts/nekopassctl.sh "$work/result/bin/nekopassctl"
 install -m 0755 scripts/nekopass-update.py "$work/result/bin/nekopass-update"
 install -m 0644 LICENSE "$work/result/LICENSE"
 cp -R web/dist "$work/result/web"
+if [[ -n ${NY123_COMMIT:-} ]]; then
+  assets="$work/result/web/downloads/ny123/$version"
+  mkdir -p "$assets"
+  for target_arch in amd64 arm64; do
+    GOOS=linux GOARCH="$target_arch" go build -mod=readonly -buildvcs=false -trimpath \
+      -ldflags "-X github.com/nekopass/nekopass/internal/release.Version=$version" \
+      -o "$assets/nekopass-agent-linux-$target_arch" ./cmd/nekopass-agent
+  done
+  [[ $("$assets/nekopass-agent-linux-$arch" -version) == "nekopass-agent $version linux/$arch" ]] || die 'Built agent failed version check.'
+  python3 - "$assets" "$version" <<'PY'
+from pathlib import Path
+import sys
+target, version = Path(sys.argv[1]), sys.argv[2]
+script = Path("scripts/install-agent.sh").read_text().replace("SOURCE_COMMIT=''", f"SOURCE_COMMIT='{version}'", 1)
+for key, name in (("MANAGER", "nekopassctl.sh"), ("UPDATER", "nekopass-update.py")):
+    content = Path("scripts", name).read_text().rstrip()
+    marker = "# PACKAGED_" + key
+    assert script.count(marker) == 1
+    script = script.replace(marker, f"write_{key.lower()}_payload() {{\ncat <<'NY123_{key}_EOF'\n{content}\nNY123_{key}_EOF\n}}")
+(target / "install-agent.sh").write_text(script)
+PY
+  bash -n "$assets/install-agent.sh"
+  (cd "$assets" && sha256sum install-agent.sh nekopass-agent-linux-amd64 nekopass-agent-linux-arm64 > SHA256SUMS)
+fi
 cp -R "$work/result/." "$out/"

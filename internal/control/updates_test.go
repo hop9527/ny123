@@ -12,33 +12,39 @@ import (
 	"time"
 )
 
+const testUpdateCommit = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const testOldCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
 func TestNodeUpdateAuthorizationAndGenerationIsolation(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()
 	f.s.releaseChecked = time.Now()
-	f.s.releaseInfo = release.Info{Version: "v0.11.0"}
+	f.s.releaseInfo = release.Info{Version: testUpdateCommit}
+	previous := release.Version
+	release.Version = testUpdateCommit
+	t.Cleanup(func() { release.Version = previous })
 	var node, other int64
 	for _, id := range []*int64{&node, &other} {
-		if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,protocol_version,agent_version,update_supported,last_seen) VALUES($1,$2,9,'v0.10.0',true,now()) RETURNING id", Secret(), Secret()).Scan(id); err != nil {
+		if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,protocol_version,agent_version,update_supported,last_seen) VALUES($1,$2,$3,$4,true,now()) RETURNING id", Secret(), Secret(), pb.SourceUpdateProtocol, testOldCommit).Scan(id); err != nil {
 			t.Fatal(err)
 		}
 		value := *id
 		t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", value) })
 	}
 	path := fmt.Sprintf("admin/nodes/%d/update", node)
-	securityStatus(t, f.request(0, path, "POST", map[string]string{"version": "v0.11.0"}), 401)
-	securityStatus(t, f.request(f.user, path, "POST", map[string]string{"version": "v0.11.0"}), 403)
+	securityStatus(t, f.request(0, path, "POST", map[string]string{"version": testUpdateCommit}), 401)
+	securityStatus(t, f.request(f.user, path, "POST", map[string]string{"version": testUpdateCommit}), 403)
 	securityStatus(t, f.request(f.user, "admin/updates", "GET", nil), 403)
 	securityStatus(t, f.request(f.admin, "admin/updates", "GET", nil), 200)
 	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": "../oops"}), 400)
-	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": "v0.12.0"}), 409)
+	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": "cccccccccccccccccccccccccccccccccccccccc"}), 409)
 	var successes atomic.Int32
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			w := f.request(f.admin, path, "POST", map[string]string{"version": "v0.11.0"})
+			w := f.request(f.admin, path, "POST", map[string]string{"version": testUpdateCommit})
 			if w.Code == 200 {
 				successes.Add(1)
 			} else if w.Code != 409 {
@@ -52,11 +58,11 @@ func TestNodeUpdateAuthorizationAndGenerationIsolation(t *testing.T) {
 	}
 	stream := &StreamServer{Server: f.s}
 	instance := Secret()
-	out, err := stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: 9, AgentVersion: "v0.10.0", UpdateSupported: true})
+	out, err := stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.SourceUpdateProtocol, AgentVersion: testOldCommit, UpdateSupported: true})
 	if err != nil || out.Update == nil || out.Update.Generation != 1 {
 		t.Fatalf("task not delivered: %v", err)
 	}
-	foreign, err := stream.exchange(ctx, f.p, other, &pb.AgentMessage{InstanceId: Secret(), ProtocolVersion: 9, AgentVersion: "v0.10.0", UpdateSupported: true, UpdateStatus: &pb.UpdateStatus{Generation: 1, Version: "v0.11.0", State: "completed"}})
+	foreign, err := stream.exchange(ctx, f.p, other, &pb.AgentMessage{InstanceId: Secret(), ProtocolVersion: pb.SourceUpdateProtocol, AgentVersion: testOldCommit, UpdateSupported: true, UpdateStatus: &pb.UpdateStatus{Generation: 1, Version: testUpdateCommit, State: "completed"}})
 	if err != nil || foreign.Update != nil {
 		t.Fatal("update crossed node boundary")
 	}
@@ -71,34 +77,77 @@ func TestNodeUpdateAuthorizationAndGenerationIsolation(t *testing.T) {
 		t.Fatal("other node changed update task")
 	}
 	// An old binary cannot claim that its update completed.
-	_, err = stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: 9, AgentVersion: "v0.10.0", UpdateSupported: true, UpdateStatus: &pb.UpdateStatus{Generation: 1, Version: "v0.11.0", State: "completed"}})
+	_, err = stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.SourceUpdateProtocol, AgentVersion: testOldCommit, UpdateSupported: true, UpdateStatus: &pb.UpdateStatus{Generation: 1, Version: testUpdateCommit, State: "completed"}})
 	if err != nil || readState() != "failed" {
 		t.Fatal("incorrect completion accepted")
 	}
-	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": "v0.11.0"}), 200)
-	_, err = stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: 9, AgentVersion: "v0.10.0", UpdateSupported: true, UpdateStatus: &pb.UpdateStatus{Generation: 1, Version: "v0.11.0", State: "failed"}})
+	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": testUpdateCommit}), 200)
+	_, err = stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.SourceUpdateProtocol, AgentVersion: testOldCommit, UpdateSupported: true, UpdateStatus: &pb.UpdateStatus{Generation: 1, Version: testUpdateCommit, State: "failed"}})
 	if err != nil || readState() != "queued" {
 		t.Fatal("stale generation overwrote retry")
 	}
-	_, err = stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: 9, AgentVersion: "v0.11.0", UpdateSupported: true, UpdateStatus: &pb.UpdateStatus{Generation: 2, Version: "v0.11.0", State: "completed"}})
+	_, err = stream.exchange(ctx, f.p, node, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.SourceUpdateProtocol, AgentVersion: testUpdateCommit, UpdateSupported: true, UpdateStatus: &pb.UpdateStatus{Generation: 2, Version: testUpdateCommit, State: "completed"}})
 	if err != nil || readState() != "completed" {
 		t.Fatal("valid completion rejected")
 	}
-	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": "v0.11.0"}), 409)
+	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": testUpdateCommit}), 409)
 }
 
 func TestOfflineAndLegacyNodesCannotReceiveUpdate(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()
 	f.s.releaseChecked = time.Now()
-	f.s.releaseInfo = release.Info{Version: "v0.11.0"}
+	f.s.releaseInfo = release.Info{Version: testUpdateCommit}
+	previous := release.Version
+	release.Version = testUpdateCommit
+	t.Cleanup(func() { release.Version = previous })
 	var node int64
 	f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&node)
 	t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node) })
 	path := fmt.Sprintf("admin/nodes/%d/update", node)
-	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": "v0.11.0"}), 409)
+	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": testUpdateCommit}), 409)
 	f.p.Exec(ctx, "UPDATE nodes SET last_seen=now(),protocol_version=8 WHERE id=$1", node)
-	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": "v0.11.0"}), 409)
+	securityStatus(t, f.request(f.admin, path, "POST", map[string]string{"version": testUpdateCommit}), 409)
+}
+
+func TestDeployQueuesEligibleNodesOnce(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	previous := release.Version
+	release.Version = testUpdateCommit
+	t.Cleanup(func() { release.Version = previous })
+	var eligible int64
+	for _, spec := range []struct {
+		enabled, supported bool
+		protocol           int32
+		version            string
+	}{
+		{true, true, pb.SourceUpdateProtocol, testOldCommit},
+		{false, true, pb.SourceUpdateProtocol, testOldCommit},
+		{true, false, pb.SourceUpdateProtocol, testOldCommit},
+		{true, true, pb.SourceUpdateProtocol - 1, "v0.20.4"},
+		{true, true, pb.SourceUpdateProtocol, testUpdateCommit},
+	} {
+		var id int64
+		if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,enabled,protocol_version,agent_version,update_supported) VALUES($1,$2,$3,$4,$5,$6) RETURNING id", Secret(), Secret(), spec.enabled, spec.protocol, spec.version, spec.supported).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if eligible == 0 {
+			eligible = id
+		}
+		t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", id) })
+	}
+	if count, err := QueueNodeUpdates(ctx, f.p); err != nil || count != 1 {
+		t.Fatalf("queued %d nodes: %v", count, err)
+	}
+	if count, err := QueueNodeUpdates(ctx, f.p); err != nil || count != 0 {
+		t.Fatalf("re-deploy queued %d nodes: %v", count, err)
+	}
+	var target string
+	var gen int64
+	if err := f.p.QueryRow(ctx, "SELECT version,generation FROM node_updates WHERE node_id=$1", eligible).Scan(&target, &gen); err != nil || target != testUpdateCommit || gen != 1 {
+		t.Fatal("offline task not retained", err)
+	}
 }
 
 func TestOfflineUpdateTimeoutIsUnconfirmedAndAcceptsLateCompletion(t *testing.T) {
@@ -109,7 +158,7 @@ func TestOfflineUpdateTimeoutIsUnconfirmedAndAcceptsLateCompletion(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node) })
-	if _, err := f.p.Exec(ctx, "INSERT INTO node_updates(node_id,version,state,requested_at) VALUES($1,'v0.14.1','running',now()-interval '30 minutes')", node); err != nil {
+	if _, err := f.p.Exec(ctx, "INSERT INTO node_updates(node_id,version,state,requested_at,updated_at) VALUES($1,'v0.14.1','running',now()-interval '30 minutes',now()-interval '30 minutes')", node); err != nil {
 		t.Fatal(err)
 	}
 	response := f.request(f.admin, "admin/nodes", "GET", nil)

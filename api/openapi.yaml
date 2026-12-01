@@ -333,7 +333,7 @@ paths:
       responses:
         '200': {description: Current version, helper availability and latest task}
     post:
-      summary: Queue upgrade to the latest official release (admin only)
+      summary: Deploy the current hop9527/ny123 main commit using the source update script (admin only)
       requestBody:
         required: true
         content:
@@ -343,22 +343,22 @@ paths:
               additionalProperties: false
               required: [version]
               properties:
-                version: {type: string, pattern: '^v[0-9]+\.[0-9]+\.[0-9]+$'}
+                version: {type: string, pattern: '^[a-f0-9]{40}$'}
       responses:
         '202': {description: Durable update task queued for native systemd updater}
-        '409': {description: No newer stable release, helper unavailable or another update is pending}
+        '409': {description: Already current, branch head changed, helper unavailable or another update is pending}
   /admin/updates:
     get:
-      summary: Administrator only; check latest stable GitHub release
+      summary: Check the main branch of hop9527/ny123 (admin only)
       responses:
-        '200': {description: 'current_version, latest (version, url, published_at), update_available. Successful checks cached for 5 minutes; errors for 1 minute.'}
+        '200': {description: 'Running version, latest main commit (version, url, published_at), and update availability.'}
         '403': {$ref: '#/components/responses/Error'}
-        '502': {description: GitHub unavailable or release files incomplete}
+        '502': {description: GitHub unavailable or invalid branch response}
   /admin/nodes/{id}/update:
     parameters:
       - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
     post:
-      summary: Administrator only; enqueue latest stable release for this online Agent
+      summary: Queue the panel's deployed source revision for a compatible Agent (admin only)
       requestBody:
         required: true
         content:
@@ -367,9 +367,9 @@ paths:
               type: object
               required: [version]
               properties:
-                version: {type: string, example: v0.10.0}
+                version: {type: string, pattern: '^[a-f0-9]{40}$'}
       responses:
-        '200': {description: 'generation, version and queued state; Agent protocol 9 and installed updater required. Update progress appears in admin nodes only. Uses fixed hajidishu/nekopass Releases; preserves node identity and quota state.'}
+        '200': {description: 'Task generation, target commit and queued state. Requires source-update protocol 37 or later and an installed source updater. The node downloads the verified binary for its architecture and reports its running commit.'}
         '403': {$ref: '#/components/responses/Error'}
         '409': {description: Offline/legacy node, pending task or version conflict}
   /admin/nodes/{id}/protocols:
@@ -723,6 +723,26 @@ paths:
       responses:
         '200': {description: Revoked}
         '403': {$ref: '#/components/responses/Error'}
+  /admin/nodes/{id}/upgrade-command:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      security: [{session: []}, {httpSession: []}, {adminKey: []}]
+      summary: Get the one-time source migration command for an existing node
+      responses:
+        '200':
+          description: Run on the original node host to preserve its existing identity and configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [command, version]
+                properties:
+                  command: {type: string, description: Token-free command for the deployed fork revision}
+                  version: {type: string, pattern: '^[0-9a-f]{40}$'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
   /admin/nodes/{id}/install-command:
     parameters:
       - {$ref: '#/components/parameters/ID'}

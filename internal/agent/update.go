@@ -37,8 +37,21 @@ func (e *Engine) configureUpdate(request *pb.UpdateRequest) error {
 	if request.Generation < 1 || !release.ValidVersion(request.Version) {
 		return errors.New("invalid update request")
 	}
+	if release.ValidCommit(release.Version) && !release.ValidCommit(request.Version) {
+		return errors.New("source agent update requires a full Git commit")
+	}
 	if e.updateStatus != nil && request.Generation <= e.updateStatus.Generation {
-		return nil
+		if request.Generation != e.updateStatus.Generation || request.Version != e.updateStatus.Version ||
+			!release.ValidCommit(request.Version) || e.updateDirectory == "" || e.readUpdateStatus().State != "queued" {
+			return nil
+		}
+		// Recover a crash between persisting the intent and publishing the request.
+		// The source helper keeps its claimed file until a terminal result is written.
+		for _, filename := range []string{"update-request.json", "update-request.active"} {
+			if _, err := os.Lstat(filepath.Join(e.updateDirectory, filename)); !os.IsNotExist(err) {
+				return nil
+			}
+		}
 	}
 	e.updateStatus = &pb.UpdateStatus{Generation: request.Generation, Version: request.Version, State: "queued"}
 	if e.updateDirectory == "" {

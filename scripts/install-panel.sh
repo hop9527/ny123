@@ -389,7 +389,9 @@ install -d -m 755 /usr/local/bin
 install -m 755 "$WORK/nekopassctl" /usr/local/bin/nekopassctl
 install -m 755 "$WORK/nekopass-update" "$BASE/bin/nekopass-update"
 if ((SOURCE_UPDATES)); then
- install -m 600 /dev/null "$CONFIG/source-updates"
+ install -d -m 755 /usr/local/lib/ny123
+ install -m 755 "$(dirname -- "${BASH_SOURCE[0]}")/source-panel-update.py" /usr/local/lib/ny123/source-panel-update.py
+ python3 -I /usr/local/lib/ny123/source-panel-update.py --install /opt/ny123-source/update-from-source.sh /opt/ny123-source/ny123
 else
  "$BASE/bin/nekopass-update" --service "$SERVICE" --setup-panel
 fi

@@ -12,9 +12,26 @@ write_updater_payload() { return 1; }
 SERVER=''; TOKEN=''; TOKEN_FILE=''; PANEL_URL=''; INSTALL_TOKEN=''
 DOWNLOAD_BASE='https://github.com/hajidishu/nekopass/releases/download'
 VERSION='v0.20.4'; ARCH='auto'; BINARY_URL=''
+SOURCE_COMMIT=''
+if [[ -n $SOURCE_COMMIT ]]; then VERSION=$SOURCE_COMMIT; DOWNLOAD_BASE=''; fi
 SERVICE='nekopass-agent'
+UPGRADE_EXISTING=0
 NO_START=0; DRY_RUN=0; WORK=''; CHANGED=0; WAS_ACTIVE=0; WAS_ENABLED=0; STATE_BACKUP=''; RESET_STATE=0
 usage() {
+ if [[ -n $SOURCE_COMMIT ]]; then
+  cat <<HELP
+Install a Nekopass agent built from hop9527/ny123 commit $SOURCE_COMMIT.
+
+New node:
+  sudo bash install-agent.sh --server https://control.example.com:9443 --token-file /root/node.token --download-base https://panel.example.com/downloads/ny123
+Existing node, preserving its configuration and state:
+  sudo bash install-agent.sh --upgrade-existing --download-base https://panel.example.com/downloads/ny123
+
+Use the HTTPS download base from this panel's node management page.
+For a named instance add --service-name nekopass-agent-NAME.
+HELP
+  return
+ fi
  cat <<'HELP'
 Nekopass Agent installer (Linux + systemd, run as root)
 
@@ -35,6 +52,8 @@ Legacy installation credential (compatibility only):
   -a, --arch ARCH              auto, amd64 or arm64
       --binary-url URL        Override architecture binary download URL
       --service-name NAME     Default nekopass-agent; isolated suffix allowed
+  --upgrade-existing      Migrate an installed node to this source distribution;
+                          preserve its credentials, identity, state and service unit
       --no-start              Install files only; do not enable/start the service
       --dry-run               Print non-secret plan; no downloads or changes
   -h, --help                  Show this help
@@ -62,6 +81,7 @@ while (($#)); do
   -a|--arch) need_value "$@"; ARCH=$2; shift 2;;
   --binary-url) need_value "$@"; BINARY_URL=$2; shift 2;;
   --service-name) need_value "$@"; SERVICE=$2; shift 2;;
+  --upgrade-existing) UPGRADE_EXISTING=1; shift;;
   --upgrade) shift;; # Compatibility with old copied commands; installation is automatic.
   --no-start) NO_START=1; shift;;
   --dry-run) DRY_RUN=1; shift;;
@@ -70,6 +90,12 @@ while (($#)); do
 done
 [[ "$SERVICE" =~ ^nekopass-agent(-[a-z0-9]{1,16})?$ ]] || die 'Invalid service name'
 [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$VERSION" != *..* ]] || die 'Invalid version'
+if [[ -n $SOURCE_COMMIT ]]; then
+ [[ $SOURCE_COMMIT =~ ^[a-f0-9]{40}$ && $VERSION == "$SOURCE_COMMIT" && -z $BINARY_URL ]] || die 'Use the installer for the requested source commit and architecture'
+fi
+if ((UPGRADE_EXISTING)); then
+ [[ -n $SOURCE_COMMIT && -z $SERVER$TOKEN$TOKEN_FILE$PANEL_URL$INSTALL_TOKEN && $NO_START == 0 ]] || die '--upgrade-existing uses only the installed configuration'
+fi
 case "$(uname -m)" in x86_64|amd64) MACHINE=amd64;; aarch64|arm64) MACHINE=arm64;; *) die 'Only Linux amd64/arm64 are supported';; esac
 [[ "$(uname -s)" == Linux ]] || die 'Linux is required'
 [[ "$ARCH" != auto ]] || ARCH=$MACHINE
@@ -94,10 +120,27 @@ else
  BIN="/opt/$SERVICE/bin/nekopass-agent"; CONFIG_DIR="/etc/$SERVICE"
 fi
 ENV_FILE="$CONFIG_DIR/agent.env"; STATE_DIR="/var/lib/$SERVICE"; UNIT="/etc/systemd/system/$SERVICE.service"
+UPDATER="$(dirname "$BIN")/nekopass-update"
+SOURCE_FILE="$CONFIG_DIR/ny123-agent-source"
+if [[ -n $SOURCE_COMMIT ]]; then UPDATER="$(dirname "$BIN")/ny123-agent-update"; fi
 for target in "$(dirname "$BIN")" "$CONFIG_DIR" "$STATE_DIR" /etc/systemd/system; do
  [[ "$(realpath -m "$target")" == "$target" ]] || die "Refusing symlinked installation directory: $target"
 done
-for target in "$BIN" "$ENV_FILE" "$UNIT"; do [[ ! -L "$target" ]] || die "Refusing symlink: $target"; done
+for target in "$BIN" "$ENV_FILE" "$UNIT" "$UPDATER" "$SOURCE_FILE" "/etc/systemd/system/$SERVICE-update.service" "/etc/systemd/system/$SERVICE-update.path"; do [[ ! -L "$target" ]] || die "Refusing symlink: $target"; done
+if ((UPGRADE_EXISTING)); then
+ [[ -f $BIN && -f $ENV_FILE && -f $UNIT ]] || die 'Existing agent binary, unit and configuration are required'
+ [[ $(systemctl show "$SERVICE.service" -p FragmentPath --value) == "$UNIT" && $(systemctl show "$SERVICE.service" -p User --value) == "$SERVICE" ]] || die 'Service does not match the standard agent installation'
+ if [[ -z $DOWNLOAD_BASE && -f $SOURCE_FILE ]]; then DOWNLOAD_BASE=$(<"$SOURCE_FILE"); fi
+fi
+if [[ -n $SOURCE_COMMIT ]]; then
+ # Serialize migration with the existing node updater. Opening without truncation
+ # preserves its inode; only root may own or replace the lock in the sticky directory.
+ lock="/run/lock/$SERVICE-update.lock"
+ [[ ! -L $lock && ( ! -e $lock || ( -f $lock && -O $lock ) ) ]] || die 'Invalid update lock'
+ exec 8<>"$lock"
+ [[ -f /dev/fd/8 && -O /dev/fd/8 && ! -L $lock && $lock -ef /dev/fd/8 ]] || die 'Invalid update lock'
+ flock -n 8 || die 'Another agent update is running; retry after it finishes'
+fi
 WORK=$(mktemp -d /tmp/nekopass-install.XXXXXXXX)
 [[ "$WORK" == /tmp/nekopass-install.* ]] || die 'Invalid temporary directory'
 MANAGER_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/nekopassctl.sh"
@@ -135,8 +178,8 @@ cleanup() {
    mv -- "$STATE_BACKUP" "$STATE_DIR/state.db"
   fi
   log 'Restoring previous installation files'
-  for key in binary env unit; do
-   case "$key" in binary) dest=$BIN;; env) dest=$ENV_FILE;; unit) dest=$UNIT;; esac
+  for key in "${!destinations[@]}"; do
+   dest=${destinations[$key]}
    if [[ -f "$WORK/backup-$key" ]]; then cp -p "$WORK/backup-$key" "$dest"; else rm -f -- "$dest"; fi
   done
   systemctl daemon-reload >/dev/null 2>&1 || true
@@ -202,6 +245,7 @@ PY
  SERVER=$(cat "$WORK/server"); TOKEN=$(cat "$WORK/token"); VERSION=$(cat "$WORK/version"); DOWNLOAD_BASE=$(cat "$WORK/download_base")
 
 fi
+if [[ -n $SOURCE_COMMIT && $VERSION != "$SOURCE_COMMIT" ]]; then die 'Bootstrap commit differs from the installer; obtain a fresh installation command'; fi
 [[ "$TOKEN" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || die 'A valid node token is required'
 python3 - "$SERVER" <<'PY'
 import re,sys,urllib.parse
@@ -241,21 +285,31 @@ if [[ -z "$BINARY_URL" ]]; then
 fi
 
 log "Downloading Agent $VERSION for linux/$ARCH"
-fetch "$BINARY_URL" "$WORK/agent"; chmod 700 "$WORK/agent"
-"$WORK/agent" -version > "$WORK/version-check" || die 'Downloaded binary cannot run on this machine'
-grep -q '^nekopass-agent ' "$WORK/version-check" || die 'Unexpected agent binary'
-REPORTED_VERSION=$(awk '{print $2}' "$WORK/version-check")
-[[ "$REPORTED_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Unexpected release version'
-[[ "$VERSION" == latest || "$VERSION" == "$REPORTED_VERSION" ]] || die 'Downloaded binary version mismatch'
-VERSION=$REPORTED_VERSION
+if [[ -n $SOURCE_COMMIT ]]; then
+ python3 "$WORK/nekopass-update" --service "$SERVICE" --prepare-agent "$WORK/agent" --base-url "$DOWNLOAD_BASE" --version "$SOURCE_COMMIT"
+else
+ fetch "$BINARY_URL" "$WORK/agent"; chmod 700 "$WORK/agent"
+ "$WORK/agent" -version > "$WORK/version-check" || die 'Downloaded binary cannot run on this machine'
+ grep -q '^nekopass-agent ' "$WORK/version-check" || die 'Unexpected agent binary'
+ REPORTED_VERSION=$(awk '{print $2}' "$WORK/version-check")
+ [[ "$REPORTED_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Unexpected release version'
+ [[ "$VERSION" == latest || "$VERSION" == "$REPORTED_VERSION" ]] || die 'Downloaded binary version mismatch'
+ VERSION=$REPORTED_VERSION
+fi
 id -u "$SERVICE" >/dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin "$SERVICE"
 install -d -m 755 "$(dirname "$BIN")" "$CONFIG_DIR"
-for key in binary env unit; do
- case "$key" in binary) src=$BIN;; env) src=$ENV_FILE;; unit) src=$UNIT;; esac
+declare -A destinations=([binary]="$BIN" [env]="$ENV_FILE" [unit]="$UNIT" [updater]="$UPDATER" [update_unit]="/etc/systemd/system/$SERVICE-update.service" [update_path]="/etc/systemd/system/$SERVICE-update.path")
+if [[ -n $SOURCE_COMMIT ]]; then destinations[source]=$SOURCE_FILE; fi
+for key in "${!destinations[@]}"; do
+ src=${destinations[$key]}
  [[ ! -f "$src" ]] || cp -p "$src" "$WORK/backup-$key"
 done
 if systemctl is-active --quiet "$SERVICE"; then WAS_ACTIVE=1; fi
 if systemctl is-enabled --quiet "$SERVICE" 2>/dev/null; then WAS_ENABLED=1; fi
+if ((UPGRADE_EXISTING && WAS_ACTIVE)); then
+ pid=$(systemctl show "$SERVICE" -p MainPID --value)
+ [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $BIN ]] || die 'Running agent executable does not match this installation'
+fi
 CHANGED=1
 systemctl stop "$SERVICE" 2>/dev/null || true
 if ((RESET_STATE)); then
@@ -264,6 +318,7 @@ if ((RESET_STATE)); then
  log 'Connection settings changed; previous accounting state archived for recovery.'
 fi
 install -m 755 "$WORK/agent" "$BIN"
+if ((!UPGRADE_EXISTING)); then
 printf 'NEKOPASS_SERVER=%s\nNEKOPASS_NODE_TOKEN=%s\n' "$SERVER" "$TOKEN" > "$WORK/agent.env"
 install -m 600 "$WORK/agent.env" "$ENV_FILE"
 cat > "$WORK/agent.service" <<UNIT
@@ -297,13 +352,18 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 UNIT
 install -m 644 "$WORK/agent.service" "$UNIT"
-install -m 755 "$WORK/nekopass-update" "$(dirname "$BIN")/nekopass-update"
+fi
+install -m 755 "$WORK/nekopass-update" "$UPDATER"
+if [[ -n $SOURCE_COMMIT ]]; then
+ printf '%s\n' "$DOWNLOAD_BASE" > "$WORK/source-base"
+ install -m 644 "$WORK/source-base" "$SOURCE_FILE"
+fi
 cat > "$WORK/update.service" <<UNIT
 [Unit]
 Description=Nekopass Agent release updater
 [Service]
 Type=oneshot
-ExecStart=$(dirname "$BIN")/nekopass-update --service $SERVICE --request
+ExecStart=$UPDATER --service $SERVICE --request
 TimeoutStartSec=600
 UMask=0077
 NoNewPrivileges=true
@@ -317,6 +377,7 @@ cat > "$WORK/update.path" <<UNIT
 Description=Watch Nekopass Agent update requests
 [Path]
 PathExists=$STATE_DIR/update-request.json
+$(if [[ -n $SOURCE_COMMIT ]]; then printf 'PathExists=%s/update-request.active\n' "$STATE_DIR"; fi)
 Unit=$SERVICE-update.service
 [Install]
 WantedBy=multi-user.target
@@ -325,11 +386,15 @@ install -m 644 "$WORK/update.service" "/etc/systemd/system/$SERVICE-update.servi
 install -m 644 "$WORK/update.path" "/etc/systemd/system/$SERVICE-update.path"
 systemctl daemon-reload
 systemctl enable --now "$SERVICE-update.path" >/dev/null
-if ((!NO_START)); then
- systemctl enable "$SERVICE" >/dev/null
+if ((!NO_START && (!UPGRADE_EXISTING || WAS_ACTIVE))); then
+ if ((!UPGRADE_EXISTING)); then systemctl enable "$SERVICE" >/dev/null; fi
  systemctl restart "$SERVICE"
  sleep 2
  systemctl is-active --quiet "$SERVICE" || die 'Agent failed to start; previous installation will be restored'
+ if [[ -n $SOURCE_COMMIT ]]; then
+  pid=$(systemctl show "$SERVICE" -p MainPID --value)
+  [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $BIN ]] || die 'Running agent does not match the installed source binary'
+ fi
 fi
 if [[ -f "$WORK/nekopassctl" ]]; then
  bash -n "$WORK/nekopassctl"
@@ -340,4 +405,4 @@ fi
 CHANGED=0
 log "Installed $VERSION. Configuration: $ENV_FILE"
 log "State preserved at $STATE_DIR. Check: journalctl -u $SERVICE -n 50 --no-pager"
-if ((NO_START)); then log "Files installed only. Start with: systemctl enable --now $SERVICE";else log 'Service running. Confirm the node is online and synchronized in the panel.';fi
+if ((NO_START || (UPGRADE_EXISTING && !WAS_ACTIVE))); then log "Service is stopped. Start with: systemctl start $SERVICE"; else log 'Service running. Confirm the node is online and synchronized in the panel.'; fi

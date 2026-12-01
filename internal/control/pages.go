@@ -8,8 +8,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nekopass/nekopass/internal/release"
 	"github.com/nekopass/nekopass/internal/store"
 )
 
@@ -84,6 +86,23 @@ func (s *Server) pages(static http.Handler) http.Handler {
 		if r.Method != "GET" && r.Method != "HEAD" {
 			w.Header().Set("Allow", "GET, HEAD")
 			pageError(w, r, 405, "此页面不支持该请求方法。")
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/downloads/ny123/") {
+			commit, file, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/downloads/ny123/"), "/")
+			if !release.ValidCommit(commit) {
+				http.NotFound(w, r)
+				return
+			}
+			switch file {
+			case "install-agent.sh", "SHA256SUMS", "nekopass-agent-linux-amd64", "nekopass-agent-linux-arm64":
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+				static.ServeHTTP(w, r)
+			default:
+				http.NotFound(w, r)
+			}
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/assets/") && !strings.HasSuffix(r.URL.Path, "/") {

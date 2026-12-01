@@ -49,7 +49,13 @@ func run() error {
 	}
 	defer engine.Close()
 	// The privileged updater is installed separately; Agent retains its normal user.
-	if _, err := os.Stat("/etc/systemd/system/" + filepath.Base(filepath.Dir(*statePath)) + "-update.path"); err == nil {
+	service := filepath.Base(filepath.Dir(*statePath))
+	configDir := "/etc/" + service
+	if service == "nekopass-agent" {
+		configDir = "/etc/nekopass"
+	}
+	_, sourceErr := os.Stat(filepath.Join(configDir, "ny123-agent-source"))
+	if _, err := os.Stat("/etc/systemd/system/" + service + "-update.path"); err == nil && (!release.ValidCommit(release.Version) || sourceErr == nil) {
 		if err = engine.SetUpdateDirectory(filepath.Dir(*statePath)); err != nil {
 			return err
 		}

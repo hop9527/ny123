@@ -144,6 +144,7 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/v1/admin/settings/api-key", s.rotateAPIKey)
 	api.HandleFunc("DELETE /api/v1/admin/settings/api-key", s.revokeAPIKey)
 	api.HandleFunc("POST /api/v1/admin/nodes/{id}/install-command", s.nodeInstallCommand)
+	api.HandleFunc("GET /api/v1/admin/nodes/{id}/upgrade-command", s.nodeUpgradeCommand)
 	api.HandleFunc("GET /api/v1/admin/nodes/{id}/ip-recovery", s.nodeIPRecovery)
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/ip-recovery", s.saveNodeIPRecovery)
 	api.HandleFunc("POST /api/v1/admin/nodes/{id}/ip-recovery/reset", s.resetNodeIPRecovery)

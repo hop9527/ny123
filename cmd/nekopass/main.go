@@ -30,7 +30,7 @@ func main() {
 	}
 }
 func run() error {
-	mode := flag.String("mode", "serve", "serve, migrate, bootstrap, reset-admin, init-settings")
+	mode := flag.String("mode", "serve", "serve, migrate, bootstrap, reset-admin, init-settings, queue-node-updates")
 	adminName := flag.String("admin-name", "", "administrator username for local CLI commands")
 	randomPassword := flag.Bool("random-password", false, "generate the initial administrator password")
 	httpAddr := flag.String("http", ":8080", "HTTP listen address (TLS terminates at your reverse proxy)")
@@ -51,6 +51,13 @@ func run() error {
 	defer p.Close()
 	if *mode == "migrate" {
 		return store.Migrate(ctx, p)
+	}
+	if *mode == "queue-node-updates" {
+		count, err := control.QueueNodeUpdates(ctx, p)
+		if err == nil {
+			fmt.Printf("已为 %d 个节点安排更新。\n", count)
+		}
+		return err
 	}
 	if *mode == "bootstrap" {
 		username := *adminName
