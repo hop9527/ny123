@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -37,13 +38,18 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 	presentedToken := strings.TrimPrefix(tokens[0], "Bearer ")
 	node, e := s.Server.nodeForToken(ctx, presentedToken)
 	if e != nil {
-		return status.Error(codes.Unauthenticated, "invalid node token")
+		// Only a token no node owns is an authentication failure. A database
+		// outage must not tell operators to replace a valid token.
+		if errors.Is(e, pgx.ErrNoRows) {
+			return status.Error(codes.Unauthenticated, "invalid node token")
+		}
+		return controlStoreError(e)
 	}
 	// A node holds its advisory lock on a dedicated session, not an API pool slot.
 	// Long-lived streams must never exhaust the query pool and block login/config updates.
 	conn, e := pgx.ConnectConfig(ctx, s.Server.Pool.Config().ConnConfig.Copy())
 	if e != nil {
-		return e
+		return controlStoreError(e)
 	}
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -53,7 +59,7 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 	var locked bool
 	e = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", -node.ID).Scan(&locked)
 	if e != nil {
-		return e
+		return controlStoreError(e)
 	}
 	if !locked {
 		return status.Error(codes.AlreadyExists, "node already connected")
@@ -71,6 +77,9 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 		}
 		result, e := s.exchangeWithCredential(ctx, conn, node.ID, report, Hash(presentedToken))
 		if e != nil {
+			if databaseUnavailable(e) {
+				return controlStoreError(e)
+			}
 			return status.Error(codes.FailedPrecondition, publicOperationError(e))
 		}
 		if report.ProtocolVersion >= 12 {
@@ -86,6 +95,16 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 			return e
 		}
 	}
+}
+
+// controlStoreError reports a database failure to an Agent as retryable,
+// without the connection details in err. The panel log keeps the cause.
+func controlStoreError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return status.Error(codes.Canceled, "connection closed")
+	}
+	slog.Warn("node control stream unavailable", "error", err)
+	return status.Error(codes.Unavailable, "control database unavailable; retrying")
 }
 
 func (s *StreamServer) exchange(ctx context.Context, conn interface {

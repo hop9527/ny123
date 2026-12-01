@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
@@ -16,6 +17,9 @@ import (
 type State struct {
 	db       *bolt.DB
 	Instance string
+	// savedConfig is the encoding most recently written by SaveConfig. Apply
+	// runs it every second, and the configuration rarely changes.
+	savedConfig []byte
 }
 type DiskUser struct {
 	Metered        bool
@@ -73,14 +77,23 @@ func (s *State) Config() (*pb.ControlMessage, error) {
 	})
 	return c, e
 }
+// SaveConfig persists the configuration for restarts without the panel. It is
+// called after every exchange and skips the disk write when nothing changed.
+// Callers must not invoke it concurrently.
 func (s *State) SaveConfig(c *pb.ControlMessage) error {
 	saved := proto.Clone(c).(*pb.ControlMessage)
 	saved.StateRestore = nil
-	data, e := proto.Marshal(saved)
+	// Usage acknowledgements belong to the exchange that carried them; the
+	// panel repeats them on the next one.
+	saved.AcknowledgedUsage = nil
+	data, e := proto.MarshalOptions{Deterministic: true}.Marshal(saved)
 	if e != nil {
 		return e
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	if s.savedConfig != nil && bytes.Equal(data, s.savedConfig) {
+		return nil
+	}
+	e = s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("meta"))
 		if c.Node != nil || len(c.Users) > 0 || len(c.Rules) > 0 {
 			if err := b.Delete([]byte("restore_pending")); err != nil {
@@ -89,6 +102,10 @@ func (s *State) SaveConfig(c *pb.ControlMessage) error {
 		}
 		return b.Put([]byte("config"), data)
 	})
+	if e == nil {
+		s.savedConfig = data
+	}
+	return e
 }
 func (s *State) LoadUsers() (map[int64]DiskUser, error) {
 	out := map[int64]DiskUser{}

@@ -100,15 +100,34 @@ func resetDueSubscription(ctx context.Context, tx pgx.Tx, uid int64, sub *subscr
 	return true, e
 }
 
+// subscriptionClockMaxBackoff bounds how long the clock pauses while the
+// database cannot serve requests at all.
+const subscriptionClockMaxBackoff = 30 * time.Second
+
 func (s *Server) RunSubscriptionClock(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	renewLog := throttledErrorLog{message: "automatic renewal", interval: time.Minute}
+	resetLog := throttledErrorLog{message: "subscription reset", interval: time.Minute}
+	var unavailable int
+	var resume time.Time
 	for {
-		if e := s.renewDueSubscriptions(ctx, time.Now()); e != nil && ctx.Err() == nil {
-			slog.Error("automatic renewal", "error", e)
-		}
-		if e := s.resetDueSubscriptions(ctx, time.Now()); e != nil && ctx.Err() == nil {
-			slog.Error("subscription reset", "error", e)
+		if now := time.Now(); !now.Before(resume) {
+			renewErr := s.renewDueSubscriptions(ctx, now)
+			resetErr := s.resetDueSubscriptions(ctx, time.Now())
+			if ctx.Err() != nil {
+				return
+			}
+			renewLog.record(now, renewErr)
+			resetLog.record(now, resetErr)
+			// Due renewals and resets keep their one-second cadence. Only an
+			// unusable database, where every attempt must fail, backs off.
+			if databaseUnavailable(renewErr) || databaseUnavailable(resetErr) {
+				unavailable = min(unavailable+1, 6)
+				resume = now.Add(min(time.Second<<unavailable, subscriptionClockMaxBackoff))
+			} else {
+				unavailable, resume = 0, time.Time{}
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -116,6 +135,37 @@ func (s *Server) RunSubscriptionClock(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// throttledErrorLog writes a repeating background error at most once per
+// interval, with the number of repeats it withheld, and notes recovery.
+type throttledErrorLog struct {
+	message    string
+	interval   time.Duration
+	last       time.Time
+	suppressed int
+	failing    bool
+}
+
+func (l *throttledErrorLog) record(now time.Time, err error) {
+	if err == nil {
+		if l.failing {
+			slog.Info(l.message+" recovered", "suppressed", l.suppressed)
+		}
+		l.failing, l.suppressed, l.last = false, 0, time.Time{}
+		return
+	}
+	l.failing = true
+	if !l.last.IsZero() && now.Sub(l.last) < l.interval {
+		l.suppressed++
+		return
+	}
+	if l.suppressed > 0 {
+		slog.Error(l.message, "error", err, "suppressed", l.suppressed)
+	} else {
+		slog.Error(l.message, "error", err)
+	}
+	l.last, l.suppressed = now, 0
 }
 
 func (s *Server) resetDueSubscriptions(ctx context.Context, now time.Time) error {

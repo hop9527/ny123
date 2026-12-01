@@ -463,3 +463,29 @@ python3 -I "$bridge" --install "$entry" "$repo"
 install_git_file /usr/local/bin/nekopassctl scripts/nekopassctl.sh 0755
 systemd-run --quiet --wait --pipe --collect -p User=nekopass -p EnvironmentFile=/etc/nekopass/control.env \
   -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -- /opt/nekopass/bin/nekopass -mode queue-node-updates
+
+# Each build keeps about 100 MB and each backup about 150 MB. Unpruned, frequent
+# deployments fill the disk, and PostgreSQL stops when it cannot write. Keep the
+# running commit, the newest builds and the newest backups. The update lock is
+# still held, so no other build can own a staging directory.
+python3 - "$state" /var/backups/ny123-source "$commit" <<'PY' || printf '警告：清理旧构建或备份失败，请手动检查磁盘空间\n' >&2
+import pathlib, re, shutil, sys
+state, backups, commit = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+keep_builds, keep_backups = 3, 5
+if (state/'pending.json').exists():
+    sys.exit(0)  # An unresolved switch still refers to its backup.
+def plain_dirs(root, pattern):
+    if not root.is_dir() or root.is_symlink():
+        return []
+    return [p for p in root.iterdir() if re.fullmatch(pattern, p.name) and p.is_dir() and not p.is_symlink()]
+def remove(paths):
+    for p in paths:
+        shutil.rmtree(p)
+        print('已清理', p)
+builds = plain_dirs(state/'builds', r'[0-9a-f]{40}')
+builds.sort(key=lambda p: (p.name == commit, p.stat().st_mtime), reverse=True)
+remove(builds[keep_builds:])
+remove(plain_dirs(state/'builds', r'\.new\..+'))
+dated = sorted(plain_dirs(backups, r'\d{8}-\d{6}-[A-Za-z0-9_]+'), key=lambda p: p.name, reverse=True)
+remove(dated[keep_backups:])
+PY

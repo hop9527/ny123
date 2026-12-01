@@ -22,3 +22,22 @@ func publicOperationError(err error) string {
 	}
 	return err.Error()
 }
+
+// databaseUnavailable reports errors that mean PostgreSQL cannot serve any
+// request right now (unreachable, starting, recovering, out of disk or
+// connections), as opposed to rejecting this particular request.
+func databaseUnavailable(err error) bool {
+	var connectError *pgconn.ConnectError
+	var networkError net.Error
+	if errors.As(err, &connectError) || errors.As(err, &networkError) {
+		return true
+	}
+	var sqlError *pgconn.PgError
+	if errors.As(err, &sqlError) && len(sqlError.Code) == 5 {
+		switch sqlError.Code[:2] {
+		case "08", "53", "57": // connection exception, insufficient resources, operator intervention
+			return true
+		}
+	}
+	return false
+}
