@@ -4,7 +4,6 @@ package agent
 
 import (
 	"bytes"
-	"errors"
 	"net"
 	"os"
 	"testing"
@@ -12,47 +11,6 @@ import (
 
 	"golang.org/x/sys/unix"
 )
-
-func TestImmediateUDPDatagrams(t *testing.T) {
-	sink, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sink.Close()
-	if socketDatagramWriter(sink) != nil {
-		t.Fatal("unconnected listener must use generic writer")
-	}
-	conn, err := net.DialUDP("udp4", nil, sink.LocalAddr().(*net.UDPAddr))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	write := socketDatagramWriter(conn)
-	if write == nil {
-		t.Fatal("connected UDP writer unavailable")
-	}
-	if err := sink.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	for _, packet := range [][]byte{nil, []byte("first"), bytes.Repeat([]byte{130}, 64000), []byte("last")} {
-		n, err := write(packet)
-		if err != nil || n != len(packet) {
-			t.Fatalf("send %d: %d, %v", len(packet), n, err)
-		}
-		var recv [65535]byte
-		got, _, err := sink.ReadFromUDP(recv[:])
-		if err != nil || !bytes.Equal(recv[:got], packet) {
-			t.Fatalf("receive %d: %d, %v", len(packet), got, err)
-		}
-	}
-	if n, err := write(make([]byte, 65536)); n != 0 || !errors.Is(err, unix.EMSGSIZE) {
-		t.Fatalf("oversized %d, %v", n, err)
-	}
-	conn.Close()
-	if _, err := write([]byte("closed")); err == nil {
-		t.Fatal("write to closed UDP socket succeeded")
-	}
-}
 
 type fallbackPacketRecorder struct {
 	net.Conn
@@ -67,45 +25,6 @@ func (c *fallbackPacketRecorder) SetWriteDeadline(d time.Time) error {
 func (c *fallbackPacketRecorder) Write(p []byte) (int, error) {
 	c.packets = append(c.packets, bytes.Clone(p))
 	return len(p), nil
-}
-
-func TestImmediateUDPWouldBlockUsesOriginalDeadline(t *testing.T) {
-	// A local Unix datagram queue can be filled deterministically. UDP loopback
-	// can instead drop a packet at the receiver when the sender is congested.
-	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := os.NewFile(uintptr(pair[0]), "test datagram")
-	defer file.Close()
-	defer unix.Close(pair[1])
-	if err := unix.SetsockoptInt(pair[0], unix.SOL_SOCKET, unix.SO_SNDBUF, 4096); err != nil {
-		t.Fatal(err)
-	}
-	data := bytes.Repeat([]byte{9}, 1024)
-	for i := 0; ; i++ {
-		err := unix.Sendto(pair[0], data, unix.MSG_DONTWAIT, nil)
-		if errors.Is(err, unix.EAGAIN) {
-			break
-		}
-		if err != nil || i > 500 {
-			t.Fatalf("failed to fill queue: %v", err)
-		}
-	}
-	raw, err := file.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := new(fallbackPacketRecorder)
-	write := immediateUDPWriter(c, raw)
-	start := time.Now()
-	n, err := write(data)
-	if err != nil || n != len(data) || len(c.packets) != 1 || !bytes.Equal(data, c.packets[0]) {
-		t.Fatalf("fallback lost or duplicated datagram")
-	}
-	if len(c.deadlines) != 2 || c.deadlines[0].Before(start.Add(time.Second)) || c.deadlines[0].After(time.Now().Add(time.Second)) || !c.deadlines[1].IsZero() {
-		t.Fatal("fallback did not install and clear full write deadline")
-	}
 }
 
 func TestImmediateFramedWriteResumesWithinHeaderAndPayload(t *testing.T) {

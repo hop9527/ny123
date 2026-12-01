@@ -13,52 +13,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Only the per-association relay goroutine writes to this connected socket.
+// Only plain TCP frame streams use an immediate write. Other destinations
+// retain their bounded net.Conn.Write path, including connected UDP targets.
 func socketDatagramWriter(dst net.Conn) func([]byte) (int, error) {
-	if frame, ok := dst.(*framedDatagram); ok {
-		if tcp, ok := frame.plainTCPWriter(); ok {
-			if raw, err := tcp.SyscallConn(); err == nil {
-				return immediateFramedTCPWriter(frame, tcp, raw)
-			}
-		}
+	frame, ok := dst.(*framedDatagram)
+	if !ok {
 		return nil
 	}
-	udp, ok := dst.(*net.UDPConn)
-	if !ok || udp.RemoteAddr() == nil {
+	tcp, ok := frame.plainTCPWriter()
+	if !ok {
 		return nil
 	}
-	raw, err := udp.SyscallConn()
+	raw, err := tcp.SyscallConn()
 	if err != nil {
 		return nil
 	}
-	return immediateUDPWriter(udp, raw)
-}
-
-func immediateUDPWriter(dst net.Conn, raw syscall.RawConn) func([]byte) (int, error) {
-	// Allocate the RawConn callback once per association. Control pins the
-	// descriptor against close/reuse; MSG_DONTWAIT prevents a blocking send.
-	var packet []byte
-	var sendErr error
-	send := func(fd uintptr) {
-		sendErr = unix.Sendto(int(fd), packet, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL, nil)
-	}
-	return func(p []byte) (int, error) {
-		packet = p
-		err := raw.Control(send)
-		packet = nil
-		if err != nil {
-			return 0, err
-		}
-		switch sendErr {
-		case nil:
-			return len(p), nil // Datagram sends are atomic, including empty packets.
-		case unix.EAGAIN, unix.EINTR:
-			// No payload was accepted. Wait on Go's poller with the normal deadline.
-			return writeDatagramWithDeadline(dst, p)
-		default:
-			return 0, sendErr
-		}
-	}
+	return immediateFramedTCPWriter(frame, tcp, raw)
 }
 
 // The two slices remain valid throughout the send and any partial continuation;
