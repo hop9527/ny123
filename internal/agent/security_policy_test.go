@@ -30,7 +30,7 @@ func TestSequenceReplayWindowHasNoLifetimeBudget(t *testing.T) {
 	}
 }
 
-func policyEcho(t *testing.T) net.Listener {
+func policyEcho(t testing.TB) net.Listener {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -167,6 +167,51 @@ func TestTunnelExitEnforcesACLAfterDNSResolutionAndClosesLiveStreams(t *testing.
 				t.Fatal("live private stream survived ACL change")
 			}
 		})
+	}
+}
+
+type targetAddrConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c targetAddrConn) RemoteAddr() net.Addr { return c.remote }
+
+func TestLiveTargetPolicyMatchesResolvedAddress(t *testing.T) {
+	deny, err := networkpolicy.Compile([]string{"192.0.2.0/24", "fe80::/10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{}
+	e.targetPolicy.Store(deny)
+	for _, addr := range []net.Addr{
+		&net.UDPAddr{IP: net.IP{192, 0, 2, 7}, Port: 53},
+		&net.TCPAddr{IP: net.ParseIP("::ffff:192.0.2.7"), Port: 443},
+		&net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 53},
+		&net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 443, Zone: "eth0"},
+		&net.UDPAddr{IP: net.IPv4(198, 51, 100, 1), Port: 53, Zone: "eth0"},
+		&net.UDPAddr{}, &net.TCPAddr{IP: net.IP{1, 2}},
+		&net.IPAddr{IP: net.IPv4(198, 51, 100, 1)},
+	} {
+		if got, want := e.targetAllowed(targetAddrConn{remote: addr}), deny.CheckResolved(addr.String()) == nil; got != want {
+			t.Errorf("%T %v: allowed=%t, want %t", addr, addr, got, want)
+		}
+	}
+}
+
+func BenchmarkRelayTargetPolicy(b *testing.B) {
+	p, err := networkpolicy.Compile([]string{"127.0.0.0/8", "fc00::/7"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	e := &Engine{}
+	e.targetPolicy.Store(p)
+	c := &targetAddrConn{remote: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 7), Port: 443}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !e.targetAllowed(c) {
+			b.Fatal("unexpected denied target")
+		}
 	}
 }
 

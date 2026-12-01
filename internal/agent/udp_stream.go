@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -17,18 +16,19 @@ import (
 
 type framedDatagram struct {
 	net.Conn
-	readMu, writeMu sync.Mutex
+	readMu, writeMu         sync.Mutex
+	readHeader, writeHeader [4]byte
+	writev                  net.Buffers
 }
 
 func (c *framedDatagram) Read(p []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	var h [4]byte
-	if _, err := io.ReadFull(c.Conn, h[:]); err != nil {
+	if _, err := io.ReadFull(c.Conn, c.readHeader[:]); err != nil {
 		return 0, err
 	}
-	n := int(binary.BigEndian.Uint32(h[:]))
-	if n > maxDatagram || n > len(p) {
+	n := binary.BigEndian.Uint32(c.readHeader[:])
+	if n > maxDatagram || int(n) > len(p) {
 		return 0, errors.New("invalid datagram length")
 	}
 	return io.ReadFull(c.Conn, p[:n])
@@ -39,13 +39,42 @@ func (c *framedDatagram) Write(p []byte) (int, error) {
 	if len(p) > maxDatagram {
 		return 0, errors.New("datagram too large")
 	}
-	var h [4]byte
-	binary.BigEndian.PutUint32(h[:], uint32(len(p)))
-	if _, err := io.Copy(c.Conn, bytes.NewReader(h[:])); err != nil {
+	binary.BigEndian.PutUint32(c.writeHeader[:], uint32(len(p)))
+	writer := c.Conn
+	// The handshake reader buffers reads only; its writes go directly to Conn.
+	if buffered, ok := writer.(*bufferedConn); ok {
+		writer = buffered.Conn
+	}
+	if tcp, ok := writer.(*net.TCPConn); ok {
+		if c.writev == nil {
+			c.writev = make(net.Buffers, 2)
+		}
+		parts := c.writev
+		parts[0], parts[1] = c.writeHeader[:], p
+		n, err := c.writev.WriteTo(tcp)
+		// WriteTo consumes the vector, including on partial writes.
+		parts[1] = nil
+		c.writev = parts
+		if err == nil && n != int64(len(c.writeHeader)+len(p)) {
+			err = io.ErrShortWrite
+		}
+		return max(0, int(n)-len(c.writeHeader)), err
+	}
+	n, err := c.Conn.Write(c.writeHeader[:])
+	if err != nil {
 		return 0, err
 	}
-	n, err := io.Copy(c.Conn, bytes.NewReader(p))
-	return int(n), err
+	if n != len(c.writeHeader) {
+		return 0, io.ErrShortWrite
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err = c.Conn.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	return n, err
 }
 func dialDatagramTunnel(dialCtx, lifetime context.Context, r *pb.Rule, target string, h2 *h2Transport, queued *atomic.Int64) (net.Conn, error) {
 	r = proto.Clone(r).(*pb.Rule)

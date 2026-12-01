@@ -305,7 +305,7 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 			if err != nil {
 				return
 			}
-			reservation, ok := e.reserveUDPPacket(s, a, n)
+			reservation, ok := e.reserveUDPPacket(s, a, n, new(trafficReservation))
 			if !ok {
 				continue
 			}
@@ -331,7 +331,7 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 			}
 		case p := <-s.queue:
 			e.udpQueued.Add(-udpQueueCharge(len(p)))
-			reservation, ok := e.reserveUDPPacket(s, a, len(p))
+			reservation, ok := e.reserveUDPPacket(s, a, len(p), new(trafficReservation))
 			if !ok {
 				continue
 			}
@@ -347,7 +347,7 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 	}
 }
 
-func (e *Engine) reserveUDPPacket(s *udpAssociation, a *Account, n int) (*trafficReservation, bool) {
+func (e *Engine) reserveUDPPacket(s *udpAssociation, a *Account, n int, out *trafficReservation) (*trafficReservation, bool) {
 	if s.ctx.Err() != nil || !a.valid() {
 		return nil, false
 	}
@@ -359,7 +359,7 @@ func (e *Engine) reserveUDPPacket(s *udpAssociation, a *Account, n int) (*traffi
 			return nil, false
 		}
 	}
-	reservation, err := a.reserveUDP(n, s.rate)
+	reservation, err := a.reserveUDP(n, s.rate, out)
 	if err != nil && !errors.Is(err, errUDPRate) {
 		s.cancel()
 	}

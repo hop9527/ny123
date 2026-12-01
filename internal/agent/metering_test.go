@@ -27,7 +27,7 @@ func TestMeteredTrafficDifferentRatesAndFractionalCredit(t *testing.T) {
 	for _, rate := range []int64{0, 1, 1000, 5000, 10000, 15000, 25000, 20000000} {
 		a := meteredAccount(t, 1000000000)
 		for range 100 {
-			r, err := a.reserveTraffic(1, rate)
+			r, err := a.reserveTraffic(1, rate, new(trafficReservation))
 			if err != nil || r == nil {
 				t.Fatal("reserve failed", rate, err)
 			}
@@ -41,7 +41,7 @@ func TestMeteredTrafficDifferentRatesAndFractionalCredit(t *testing.T) {
 	// A one-byte quota can pay for ten individual bytes on a 0.1x route.
 	a := meteredAccount(t, 1)
 	for range 10 {
-		r, err := a.reserveTraffic(1, 1000)
+		r, err := a.reserveTraffic(1, 1000, new(trafficReservation))
 		if err != nil || r == nil {
 			t.Fatal("lost already paid fractional allowance", err)
 		}
@@ -50,7 +50,7 @@ func TestMeteredTrafficDifferentRatesAndFractionalCredit(t *testing.T) {
 	if a.disk.Charged != 1 || a.disk.Traffic != 10 {
 		t.Fatal(a.disk)
 	}
-	if r, _ := a.reserveTraffic(1, 1000); r != nil {
+	if r, _ := a.reserveTraffic(1, 1000, new(trafficReservation)); r != nil {
 		r.finish(0)
 		t.Fatal("finite allowance overspent")
 	}
@@ -62,7 +62,7 @@ func TestMeteredConcurrentReservationsDoNotOverspend(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, err := a.reserveTraffic(1, 15000)
+			r, err := a.reserveTraffic(1, 15000, new(trafficReservation))
 			if err != nil {
 				t.Error(err)
 				return
@@ -77,9 +77,42 @@ func TestMeteredConcurrentReservationsDoNotOverspend(t *testing.T) {
 		t.Fatal("concurrent weighted allowance escaped reservation", a.disk)
 	}
 }
+
+func TestMeteredConcurrentSettlementRefundsOnce(t *testing.T) {
+	a := meteredAccount(t, 1000)
+	slot := new(trafficReservation)
+	r, err := a.reserveTraffic(100, 15000, slot)
+	if err != nil || r != slot {
+		t.Fatal("reservation did not use its caller's storage", err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func(alias *trafficReservation) {
+			defer wg.Done()
+			alias.finish(10)
+		}(r)
+	}
+	wg.Wait()
+	if a.disk.Traffic != 10 || a.disk.Charged != 15 || a.credit != 985 {
+		t.Fatalf("partial write settled more than once: traffic=%d charged=%d credit=%d", a.disk.Traffic, a.disk.Charged, a.credit)
+	}
+}
+
+func TestMeteredEmptyDatagramNeedsNoCredit(t *testing.T) {
+	a := meteredAccount(t, 0)
+	r, err := a.reserveUDP(0, 10000, new(trafficReservation))
+	if err != nil || r == nil || r.n != 0 {
+		t.Fatal("empty datagram was rejected", err)
+	}
+	r.finish(0)
+	if a.disk.Spent != 0 || a.disk.Charged != 0 || a.disk.Traffic != 0 {
+		t.Fatal("empty datagram consumed allowance")
+	}
+}
 func TestMeteredPartialWriteRefundAndFreeAfterQuotaBlocked(t *testing.T) {
 	a := meteredAccount(t, 1000)
-	r, err := a.reserveTraffic(100, 15000)
+	r, err := a.reserveTraffic(100, 15000, new(trafficReservation))
 	if err != nil || r == nil {
 		t.Fatal(err)
 	}
@@ -88,7 +121,7 @@ func TestMeteredPartialWriteRefundAndFreeAfterQuotaBlocked(t *testing.T) {
 	if a.disk.Traffic != 10 || a.disk.Charged != 15 {
 		t.Fatal("reservation completion duplicated or charged unwritten payload", a.disk)
 	}
-	r, err = a.reserveTraffic(650, 15000)
+	r, err = a.reserveTraffic(650, 15000, new(trafficReservation))
 	if err != nil || r == nil || r.n != 650 {
 		t.Fatal("unwritten reservation was not refunded", err)
 	}
@@ -100,10 +133,10 @@ func TestMeteredPartialWriteRefundAndFreeAfterQuotaBlocked(t *testing.T) {
 	if err = a.configure(policy); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = a.reserveTraffic(1, 10000); err == nil {
+	if _, err = a.reserveTraffic(1, 10000, new(trafficReservation)); err == nil {
 		t.Fatal("paid route worked after quota blocked")
 	}
-	r, err = a.takeTraffic(context.Background(), 12345, 0)
+	r, err = a.takeTraffic(context.Background(), 12345, 0, new(trafficReservation))
 	if err != nil || r == nil {
 		t.Fatal("free route stopped with quota exhausted", err)
 	}
@@ -113,13 +146,13 @@ func TestMeteredPartialWriteRefundAndFreeAfterQuotaBlocked(t *testing.T) {
 	}
 	policy.Enabled = false
 	a.configure(policy)
-	if _, err = a.reserveTraffic(1, 0); err == nil {
+	if _, err = a.reserveTraffic(1, 0, new(trafficReservation)); err == nil {
 		t.Fatal("disabled account used free forwarding")
 	}
 }
 func TestMeteredStateReloadAllowsRawTrafficAboveQuotaSpend(t *testing.T) {
 	a := meteredAccount(t, 0)
-	r, err := a.reserveTraffic(5000, 0)
+	r, err := a.reserveTraffic(5000, 0, new(trafficReservation))
 	if err != nil {
 		t.Fatal(err)
 	}

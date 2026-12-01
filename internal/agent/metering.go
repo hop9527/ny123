@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/nekopass/nekopass/internal/billing"
@@ -37,18 +36,20 @@ func connectionRate(c net.Conn, r *pb.Rule) int64 {
 	return ruleRate(r)
 }
 
+// Each write supplies storage for one reservation. Pass its pointer through
+// settlement so multiple completion paths observe the same settled flag.
 type trafficReservation struct {
 	a         *Account
 	n         int
 	rate      int64
 	unlimited bool
-	once      sync.Once
+	settled   bool // protected by a.mu
 }
 
 // Charge allowance is reserved before writing. Fractional credit belongs to
 // the account, not a connection, so opening many tiny streams cannot round
 // each stream down or reuse one fraction concurrently.
-func (a *Account) reserveTraffic(n int, rate int64, exact ...bool) (*trafficReservation, error) {
+func (a *Account) reserveTraffic(n int, rate int64, out *trafficReservation, exact ...bool) (*trafficReservation, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.validLocked() || n < 0 || n > maxDatagram || rate < 0 || rate > 2*billing.MaxRate {
@@ -56,7 +57,8 @@ func (a *Account) reserveTraffic(n int, rate int64, exact ...bool) (*trafficRese
 	}
 	unlimited := a.policy.QuotaUnlimited
 	if rate == 0 {
-		return &trafficReservation{a: a, n: n, rate: rate, unlimited: unlimited}, nil
+		*out = trafficReservation{a: a, n: n, rate: rate, unlimited: unlimited}
+		return out, nil
 	}
 	if a.policy.MeteringConfigured && a.policy.QuotaBlocked {
 		return nil, ErrQuota
@@ -101,13 +103,14 @@ func (a *Account) reserveTraffic(n int, rate int64, exact ...bool) (*trafficRese
 	}
 	*credit -= needed
 	a.weightCredit += needed*billing.Scale - cost
-	return &trafficReservation{a: a, n: n, rate: rate, unlimited: unlimited}, nil
+	*out = trafficReservation{a: a, n: n, rate: rate, unlimited: unlimited}
+	return out, nil
 }
-func (a *Account) takeTraffic(ctx context.Context, n int, rate int64) (*trafficReservation, error) {
+func (a *Account) takeTraffic(ctx context.Context, n int, rate int64, out *trafficReservation) (*trafficReservation, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	reservation, err := a.reserveTraffic(n, rate)
+	reservation, err := a.reserveTraffic(n, rate, out)
 	if reservation != nil || err != nil {
 		return reservation, err
 	}
@@ -122,7 +125,7 @@ func (a *Account) takeTraffic(ctx context.Context, n int, rate int64) (*trafficR
 		case <-deadline.C:
 			return nil, ErrQuota
 		case <-ticker.C:
-			reservation, err = a.reserveTraffic(n, rate)
+			reservation, err = a.reserveTraffic(n, rate, out)
 			if reservation != nil || err != nil {
 				return reservation, err
 			}
@@ -130,34 +133,36 @@ func (a *Account) takeTraffic(ctx context.Context, n int, rate int64) (*trafficR
 	}
 }
 func (r *trafficReservation) finish(written int) {
-	if r == nil {
+	if r == nil || r.a == nil {
 		return
 	}
-	r.once.Do(func() {
-		a := r.a
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		written = max(0, min(written, r.n))
-		refund := int64(r.n-written) * r.rate
-		if r.unlimited == a.unlimitedMode {
-			credit := &a.credit
-			if r.unlimited {
-				credit = &a.unlimitedCredit
-			}
-			refund += a.weightCredit
-			*credit += refund / billing.Scale
-			a.weightCredit = refund % billing.Scale
+	a := r.a
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r.settled {
+		return
+	}
+	r.settled = true
+	written = max(0, min(written, r.n))
+	refund := int64(r.n-written) * r.rate
+	if r.unlimited == a.unlimitedMode {
+		credit := &a.credit
+		if r.unlimited {
+			credit = &a.unlimitedCredit
 		}
-		cost := int64(written) * r.rate
-		charge := max(int64(0), (cost-a.disk.ChargeFraction+billing.Scale-1)/billing.Scale)
-		if a.disk.Traffic > math.MaxInt64-int64(written) || a.disk.Charged > math.MaxInt64-charge {
-			a.fatal = errors.New("traffic counter exhausted")
-			return
-		}
-		a.disk.Traffic += int64(written)
-		a.disk.Charged += charge
-		a.disk.ChargeFraction += charge*billing.Scale - cost
-	})
+		refund += a.weightCredit
+		*credit += refund / billing.Scale
+		a.weightCredit = refund % billing.Scale
+	}
+	cost := int64(written) * r.rate
+	charge := max(int64(0), (cost-a.disk.ChargeFraction+billing.Scale-1)/billing.Scale)
+	if a.disk.Traffic > math.MaxInt64-int64(written) || a.disk.Charged > math.MaxInt64-charge {
+		a.fatal = errors.New("traffic counter exhausted")
+		return
+	}
+	a.disk.Traffic += int64(written)
+	a.disk.Charged += charge
+	a.disk.ChargeFraction += charge*billing.Scale - cost
 }
 func (a *Account) beginMeter(rate int64) func() {
 	if rate == 0 {
@@ -170,7 +175,7 @@ func (a *Account) beginMeter(rate int64) func() {
 	return func() { a.paidActive.Add(-1) }
 }
 
-func (a *Account) reserveUDP(n int, rate int64) (*trafficReservation, error) {
+func (a *Account) reserveUDP(n int, rate int64, out *trafficReservation) (*trafficReservation, error) {
 	a.mu.Lock()
 	if !a.validLocked() {
 		a.mu.Unlock()
@@ -184,7 +189,7 @@ func (a *Account) reserveUDP(n int, rate int64) (*trafficReservation, error) {
 	if !allowed {
 		return nil, errUDPRate
 	}
-	r, err := a.reserveTraffic(n, rate, true)
+	r, err := a.reserveTraffic(n, rate, out, true)
 	if err != nil {
 		return nil, err
 	}

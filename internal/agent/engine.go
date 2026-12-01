@@ -483,7 +483,7 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count *atomic.
 			activity.Store(time.Now().UnixNano())
 		}
 		for remaining := n; remaining > 0; {
-			reservation, err := a.takeTraffic(ctx, remaining, rate)
+			reservation, err := a.takeTraffic(ctx, remaining, rate, new(trafficReservation))
 			if err != nil {
 				return err
 			}

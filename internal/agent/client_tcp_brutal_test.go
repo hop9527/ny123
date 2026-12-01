@@ -54,7 +54,7 @@ func (k *testClientTCPKernel) snapshot() ([]clientTCPApplyCall, []clientTCPOrigi
 	defer k.mu.Unlock()
 	return append([]clientTCPApplyCall(nil), k.calls...), append([]clientTCPOriginal(nil), k.restored...)
 }
-func clientTCPPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
+func clientTCPPair(t testing.TB) (*net.TCPConn, *net.TCPConn) {
 	t.Helper()
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
