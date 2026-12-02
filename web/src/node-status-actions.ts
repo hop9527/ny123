@@ -1,0 +1,165 @@
+// Administrator actions of the node status page that need confirmation:
+// upgrading the node client of one or all servers of a node, and deleting
+// offline servers.
+import { h, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { api, type StatusNode, type StatusServer } from './api'
+import { copyText } from './clipboard'
+import { isSourceVersion, shortVersion, type UpdateInfo } from './source-version'
+import { updating } from './node-status'
+
+// upgradeBlocker says why the panel cannot upgrade a server now ('' if it can try).
+export function upgradeBlocker(s: StatusServer) {
+  if (!s.enabled) return '服务器已停用'
+  if (!s.online) return '服务器离线，请上线后升级'
+  if (updating(s)) return '升级进行中'
+  return ''
+}
+
+// A server that cannot take source updates is upgraded by running the
+// upgrade command on it once.
+export function needsCommand(s: StatusServer) {
+  return !s.update_supported || !isSourceVersion(s.agent_version)
+}
+
+function failed(e: unknown) {
+  // ElMessageBox rejects with 'cancel' or 'close' when dismissed.
+  if (e instanceof Error) ElMessage.error(e.message)
+}
+
+export function useServerActions(refresh: () => void, title: (s: StatusServer) => string) {
+  const busy = ref(0) // server or node ID with an action in progress
+  let release: { info: UpdateInfo; at: number } | undefined
+
+  // The node client version to install: the panel's own build, once the
+  // panel runs the published release (POST .../update requires both).
+  async function panelVersion() {
+    if (!release || Date.now() - release.at > 60000) release = { info: await api<UpdateInfo>('admin/updates'), at: Date.now() }
+    const { info } = release
+    if (info.latest.version !== info.current_version) {
+      release = undefined
+      throw new Error('面板不是最新发布版本：请先在「系统设置 → 软件更新」更新面板，再升级节点端')
+    }
+    return info.current_version
+  }
+
+  async function showCommand(s: StatusServer) {
+    const data = await api<{ command: string }>(`admin/nodes/${s.id}/upgrade-command`)
+    await ElMessageBox.confirm(h('div', { class: 'status-command' }, [
+      h('p', `服务器「${title(s)}」需要以 root 运行一次升级命令，之后可在面板中升级：`),
+      h('code', data.command),
+    ]), '在服务器上升级', { confirmButtonText: '复制命令', cancelButtonText: '关闭' })
+    await copyText(data.command)
+    ElMessage.success('升级命令已复制')
+  }
+
+  async function upgradeServer(s: StatusServer) {
+    const blocker = upgradeBlocker(s)
+    if (blocker) {
+      ElMessage.warning(blocker)
+      return
+    }
+    busy.value = s.id
+    try {
+      if (needsCommand(s)) {
+        await showCommand(s)
+        return
+      }
+      const target = await panelVersion()
+      if (s.agent_version === target) {
+        ElMessage.info('此服务器已是面板当前版本')
+        return
+      }
+      await ElMessageBox.confirm(`将服务器「${title(s)}」的节点端升级到 ${shortVersion(target)} 并重启，现有转发连接可能中断。`, '升级节点端',
+        { confirmButtonText: '升级', cancelButtonText: '取消', type: 'warning' })
+      await api(`admin/nodes/${s.id}/update`, 'POST', { version: target })
+      ElMessage.success('升级任务已提交')
+      refresh()
+    } catch (e) {
+      failed(e)
+    } finally {
+      busy.value = 0
+    }
+  }
+
+  async function upgradeNode(node: StatusNode) {
+    busy.value = node.id
+    try {
+      const target = await panelVersion()
+      const eligible = node.servers.filter(s => !upgradeBlocker(s) && !needsCommand(s) && s.agent_version !== target)
+      const skipped = node.servers.length - eligible.length
+      if (!eligible.length) {
+        ElMessage.info('没有可在面板升级的服务器：服务器离线、已是最新版本、正在升级或需先在服务器上运行升级命令')
+        return
+      }
+      await ElMessageBox.confirm(`将「${node.name}」的 ${eligible.length} 台服务器升级到 ${shortVersion(target)} 并重启，现有转发连接可能中断。` +
+        (skipped ? `另有 ${skipped} 台离线、已是最新版本、正在升级或需先在服务器上运行升级命令，将跳过。` : ''), '升级所有服务器',
+        { confirmButtonText: '全部升级', cancelButtonText: '取消', type: 'warning' })
+      const errors: string[] = []
+      for (const s of eligible) {
+        try {
+          await api(`admin/nodes/${s.id}/update`, 'POST', { version: target })
+        } catch (e) {
+          errors.push(`${title(s)}：${(e as Error).message}`)
+        }
+      }
+      report(eligible.length - errors.length, errors, '升级任务')
+      refresh()
+    } catch (e) {
+      failed(e)
+    } finally {
+      busy.value = 0
+    }
+  }
+
+  async function removeServer(node: StatusNode, s: StatusServer) {
+    if (!s.deletable) return
+    busy.value = s.id
+    try {
+      await ElMessageBox.confirm(`删除离线服务器「${title(s)}」？它的密钥随即失效，历史用量保留。再次运行节点的对接命令可重新加入。`, '删除服务器',
+        { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
+      await api(`admin/nodes/${node.id}/servers/${s.id}`, 'DELETE', {})
+      ElMessage.success('服务器已删除')
+      refresh()
+    } catch (e) {
+      failed(e)
+    } finally {
+      busy.value = 0
+    }
+  }
+
+  async function removeOffline(node: StatusNode) {
+    const targets = node.servers.filter(s => s.deletable)
+    if (!targets.length) return
+    busy.value = node.id
+    try {
+      await ElMessageBox.confirm(`删除「${node.name}」的 ${targets.length} 台离线或已停用的服务器：${targets.map(title).join('、')}？它们的密钥随即失效，历史用量保留。`,
+        '删除所有离线服务器', { confirmButtonText: '全部删除', cancelButtonText: '取消', type: 'warning' })
+      const errors: string[] = []
+      for (const s of targets) {
+        try {
+          await api(`admin/nodes/${node.id}/servers/${s.id}`, 'DELETE', {})
+        } catch (e) {
+          errors.push(`${title(s)}：${(e as Error).message}`)
+        }
+      }
+      report(targets.length - errors.length, errors, '删除')
+      refresh()
+    } catch (e) {
+      failed(e)
+    } finally {
+      busy.value = 0
+    }
+  }
+
+  function report(done: number, errors: string[], what: string) {
+    if (!errors.length) {
+      ElMessage.success(what === '删除' ? `已删除 ${done} 台服务器` : `已提交 ${done} 台服务器的${what}`)
+      return
+    }
+    void ElMessageBox.alert(h('ul', { class: 'status-errors' }, errors.map(e => h('li', e))), `${done} 台成功，${errors.length} 台失败`,
+      { confirmButtonText: '知道了' }).catch(() => undefined)
+  }
+
+  return { busy, upgradeServer, upgradeNode, removeServer, removeOffline }
+}

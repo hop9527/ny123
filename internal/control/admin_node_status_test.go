@@ -2,14 +2,56 @@ package control
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/nekopass/nekopass/internal/protocol"
+	"github.com/nekopass/nekopass/internal/wsconn"
 	"google.golang.org/grpc/peer"
 )
+
+// statusTestProbe is a stored probe with the machine description.
+const statusTestProbe = `{"sampled_at":1764680000,"uptime_seconds":3600,"uptime_ready":true,"cpu_ready":true,"cpu_percent":42,
+	"arch":"arm64","platform":"Debian GNU/Linux 12 (bookworm)","kernel":"6.1.0-nekopass-test","cpu_cores":4,
+	"process_count":123,"swap_total":2048,"swap_used":1024,"system_ready":true}`
+
+type statusTestServer struct {
+	ID                int64
+	Primary           bool
+	Enabled           bool
+	Bound             bool
+	Online            bool
+	Weight            int
+	Hostname          string
+	AgentVersion      string        `json:"agent_version"`
+	ProtocolVersion   int32         `json:"protocol_version"`
+	UpdateSupported   bool          `json:"update_supported"`
+	UpdateStatus      *statusUpdate `json:"update_status"`
+	TerminalSupported bool          `json:"terminal_supported"`
+	Terminal          bool
+	Deletable         bool
+	Arch              string
+	Platform          string
+	Kernel            string
+	CPUCores          int32      `json:"cpu_cores"`
+	BootTime          *time.Time `json:"boot_time"`
+	Metrics           map[string]any
+}
+
+type statusTestNode struct {
+	ID      int64
+	Enabled bool
+	Ingress bool `json:"ingress_enabled"`
+	Exit    bool `json:"tunnel_exit_enabled"`
+	Servers []statusTestServer
+}
 
 func TestAdminNodeStatusInventory(t *testing.T) {
 	f := newSecurityFixture(t)
@@ -17,52 +59,51 @@ func TestAdminNodeStatusInventory(t *testing.T) {
 	addServer := func(parent *int64, weight, heartbeatAge, probeAge int) int64 {
 		var id int64
 		err := f.p.QueryRow(ctx, `INSERT INTO nodes(name, token_hash, last_seen, probe, probe_received_at, probe_interval_seconds, parent_node_id, server_weight)
-			VALUES($1, $2, CASE WHEN $3::int >= 0 THEN now()-make_interval(secs=>$3) END, '{"cpu_ready":true,"cpu_percent":42}',
-			now()-make_interval(secs=>$4), 5, $5, $6) RETURNING id`, Secret(), Secret(), heartbeatAge, probeAge, parent, weight).Scan(&id)
+			VALUES($1, $2, CASE WHEN $3::int >= 0 THEN now()-make_interval(secs=>$3) END, $7::jsonb,
+			now()-make_interval(secs=>$4), 5, $5, $6) RETURNING id`, Secret(), Secret(), heartbeatAge, probeAge, parent, weight, statusTestProbe).Scan(&id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", id) })
 		return id
 	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.p.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	version := strings.Repeat("a1", 20)
 	parent := addServer(nil, 3, 0, 0)
-	stale := addServer(&parent, 9, 0, 60)
+	stale := addServer(&parent, 0, 0, 60)
+	silent := addServer(&parent, 1, 90, 90)
+	paused := addServer(&parent, 1, 0, 0)
 	offline := addServer(nil, 1, 60, 0)
 	pending := addServer(nil, 1, -1, 60)
-	if _, err := f.p.Exec(ctx, "UPDATE nodes SET terminal_url='https://console.example.test/terminal' WHERE id=$1", stale); err != nil {
-		t.Fatal(err)
-	}
+	exec(`UPDATE nodes SET hostname='edge-1',agent_version=$2,protocol_version=$3,update_supported=true,terminal_supported=true,
+		tunnel_exit_enabled=true,ingress_enabled=false WHERE id=$1`, parent, version, pb.TerminalVersion)
+	// An old Agent cannot open terminals; a disabled server is not offered one.
+	exec("UPDATE nodes SET terminal_supported=true,protocol_version=$2,terminal_url='https://console.example.test/terminal' WHERE id=$1", stale, pb.TerminalVersion-1)
+	exec("UPDATE nodes SET enabled=false,terminal_supported=true,protocol_version=$2 WHERE id=$1", paused, pb.TerminalVersion)
+	exec("INSERT INTO node_updates(node_id,version,state,updated_at) VALUES($1,$2,'running',now()-interval '20 minutes')", parent, version)
+	exec("INSERT INTO node_updates(node_id,version,state,error) VALUES($1,$2,'failed','下载失败')", silent, version)
 	var planGroup int64
 	if err := f.p.QueryRow(ctx, "INSERT INTO node_groups(name) VALUES($1) RETURNING id", Secret()).Scan(&planGroup); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM node_groups WHERE id=$1", planGroup) })
-	if _, err := f.p.Exec(ctx, "INSERT INTO node_group_members(group_id,node_id) VALUES($1,$2),($1,$3)", planGroup, parent, offline); err != nil {
-		t.Fatal(err)
-	}
+	exec("INSERT INTO node_group_members(group_id,node_id) VALUES($1,$2),($1,$3)", planGroup, parent, offline)
 	const endpoint = "admin/node-status"
 	securityStatus(t, f.request(0, endpoint, "GET", nil), 401)
 	securityStatus(t, f.request(f.user, endpoint, "GET", nil), 403)
 	w := f.request(f.admin, endpoint, "GET", nil)
 	securityStatus(t, w, 200)
-	if strings.Contains(w.Body.String(), `"token"`) || strings.Contains(w.Body.String(), `"token_hash"`) {
-		t.Fatal("inventory returned credentials")
+	for _, secret := range []string{`"token"`, `"token_hash"`, "console.example.test", `"terminal_url"`, `"terminal_configured"`} {
+		if strings.Contains(w.Body.String(), secret) {
+			t.Fatalf("inventory returned %s", secret)
+		}
 	}
-	if strings.Contains(w.Body.String(), "console.example.test") || strings.Contains(w.Body.String(), `"terminal_url"`) {
-		t.Fatal("inventory returned a raw terminal URL")
-	}
-	type member struct {
-		ID                 int64
-		Bound              bool
-		Weight             int
-		TerminalConfigured bool `json:"terminal_configured"`
-		Online             bool
-		Metrics            map[string]any
-	}
-	var result []struct {
-		ID      int64
-		Servers []member
-	}
+	var result []statusTestNode
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -70,22 +111,152 @@ func TestAdminNodeStatusInventory(t *testing.T) {
 	for _, node := range result {
 		switch node.ID {
 		case parent:
-			if len(node.Servers) != 2 {
-				t.Fatalf("node has %d servers", len(node.Servers))
+			if len(node.Servers) != 4 || !node.Exit || node.Ingress {
+				t.Fatalf("node %+v", node)
 			}
-			a, b := node.Servers[0], node.Servers[1]
-			foundMembers = a.ID == parent && a.Bound && a.Online && a.Weight == 3 && a.Metrics["cpu_percent"] == float64(42) &&
-				!a.TerminalConfigured && b.ID == stale && b.Bound && b.Online && b.Weight == 9 && b.Metrics == nil && b.TerminalConfigured
+			a, b, c, d := node.Servers[0], node.Servers[1], node.Servers[2], node.Servers[3]
+			boot := time.Unix(1764680000-3600, 0)
+			if a.ID != parent || !a.Primary || !a.Bound || !a.Online || a.Weight != 3 || a.Metrics["cpu_percent"] != float64(42) ||
+				a.Hostname != "edge-1" || a.AgentVersion != version || a.ProtocolVersion != pb.TerminalVersion || !a.UpdateSupported ||
+				!a.TerminalSupported || !a.Terminal || a.Deletable || a.BootTime == nil || !a.BootTime.Equal(boot) {
+				t.Fatalf("primary server %+v", a)
+			}
+			if a.UpdateStatus == nil || a.UpdateStatus.State != "unconfirmed" || a.UpdateStatus.Version != version || a.UpdateStatus.Error == "" {
+				t.Fatalf("stalled update %+v", a.UpdateStatus)
+			}
+			// The machine description comes with the live metrics and stays
+			// at the top level while the probe is stale.
+			if a.Metrics["kernel"] != "6.1.0-nekopass-test" || a.Metrics["process_count"] != float64(123) || a.Metrics["swap_used"] != float64(1024) ||
+				b.Arch != "arm64" || b.Platform != "Debian GNU/Linux 12 (bookworm)" || b.Kernel != "6.1.0-nekopass-test" || b.CPUCores != 4 {
+				t.Fatalf("machine description %+v / %+v", a, b)
+			}
+			if b.ID != stale || b.Primary || !b.Online || b.Weight != 0 || b.Metrics != nil || b.BootTime != nil || !b.TerminalSupported || b.Terminal || b.Deletable || b.UpdateStatus != nil {
+				t.Fatalf("stale server %+v", b)
+			}
+			if c.ID != silent || c.Online || !c.Deletable || c.Terminal || c.UpdateStatus == nil || c.UpdateStatus.State != "failed" || c.UpdateStatus.Error != "下载失败" {
+				t.Fatalf("silent server %+v", c)
+			}
+			if d.ID != paused || d.Enabled || !d.Online || !d.Deletable || d.Terminal || d.Metrics != nil {
+				t.Fatalf("disabled server %+v", d)
+			}
+			foundMembers = true
 		case offline:
-			foundOffline = len(node.Servers) == 1 && node.Servers[0].Bound && !node.Servers[0].Online && node.Servers[0].Metrics == nil
+			s := node.Servers
+			foundOffline = len(s) == 1 && s[0].Bound && !s[0].Online && s[0].Metrics == nil && s[0].Primary && !s[0].Deletable && !node.Exit && node.Ingress
 		case pending:
-			foundPending = len(node.Servers) == 1 && !node.Servers[0].Bound && !node.Servers[0].Online && node.Servers[0].Metrics == nil
-		case stale:
+			s := node.Servers
+			foundPending = len(s) == 1 && !s[0].Bound && !s[0].Online && s[0].Metrics == nil && !s[0].Deletable
+		case stale, silent, paused:
 			t.Fatal("physical member appeared as its own node")
 		}
 	}
 	if !foundMembers || !foundOffline || !foundPending {
 		t.Fatalf("members=%v, offline=%v, pending=%v", foundMembers, foundOffline, foundPending)
+	}
+	// Users see the probe without the machine description.
+	testAuthorize(t, f.p, f.user, parent)
+	w = f.request(f.user, "node-status", "GET", nil)
+	securityStatus(t, w, 200)
+	if !strings.Contains(w.Body.String(), `"cpu_percent"`) {
+		t.Fatalf("user probe missing: %s", w.Body.String())
+	}
+	for _, private := range []string{"6.1.0-nekopass-test", "bookworm", "arm64", "process_count", "swap_total", "cpu_cores", "system_ready"} {
+		if strings.Contains(w.Body.String(), private) {
+			t.Fatalf("user probe shows %s", private)
+		}
+	}
+}
+
+func TestAdminNodeStatusSocket(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+	var node int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,hostname,last_seen) VALUES($1,$2,'socket-host',now()-interval '1 hour') RETURNING id",
+		Secret(), Secret()).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", node) })
+	srv := httptest.NewServer(f.s.Handler(http.NotFoundHandler()))
+	t.Cleanup(srv.Close)
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/admin/node-status/ws"
+	cookie := func(actor int64) http.Header {
+		return http.Header{"Cookie": {"nekopass_session_http=" + f.tokens[actor]}}
+	}
+	for _, header := range []http.Header{nil, cookie(f.user)} {
+		if ws, err := wsconn.Dial(ctx, url, header); err == nil {
+			ws.Close()
+			t.Fatal("status socket opened without an administrator")
+		}
+	}
+	upgrade, _ := http.NewRequest("GET", url, nil)
+	upgrade.URL.Scheme = "http"
+	for k, v := range map[string]string{"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+		"Sec-WebSocket-Key": base64.StdEncoding.EncodeToString(make([]byte, 16)), "Origin": "http://attacker.example",
+		"Cookie": cookie(f.admin).Get("Cookie")} {
+		upgrade.Header.Set(k, v)
+	}
+	if res, err := http.DefaultClient.Do(upgrade); err != nil || res.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site upgrade: %v %v", res, err)
+	}
+	find := func(data []byte) statusTestNode {
+		t.Helper()
+		var nodes []statusTestNode
+		if err := json.Unmarshal(data, &nodes); err != nil {
+			t.Fatalf("inventory %s: %v", data, err)
+		}
+		for _, n := range nodes {
+			if n.ID == node {
+				return n
+			}
+		}
+		t.Fatalf("node %d missing", node)
+		return statusTestNode{}
+	}
+	// Each pull answers what GET returns.
+	ws, err := wsconn.Dial(ctx, url, cookie(f.admin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	if err = wsconn.SendText(ws, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := receiveStatus(ws, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := find([]byte(answer))
+	w := f.request(f.admin, "admin/node-status", "GET", nil)
+	securityStatus(t, w, 200)
+	if want := find(w.Body.Bytes()); !reflect.DeepEqual(got, want) || len(got.Servers) != 1 || got.Servers[0].Hostname != "socket-host" {
+		t.Fatalf("socket %+v, GET %+v", got, want)
+	}
+	// A socket stops once its session ends.
+	saved := statusAuthInterval
+	statusAuthInterval = 0
+	t.Cleanup(func() { statusAuthInterval = saved })
+	again, err := wsconn.Dial(ctx, url, cookie(f.admin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if err = wsconn.SendText(again, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err = receiveStatus(again, 10*time.Second); err != nil || !strings.HasPrefix(answer, "[") {
+		t.Fatalf("answer %.80q: %v", answer, err)
+	}
+	if _, err = f.p.Exec(ctx, "DELETE FROM sessions WHERE token_hash=$1", Hash(f.tokens[f.admin])); err != nil {
+		t.Fatal(err)
+	}
+	if err = wsconn.SendText(again, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err = receiveStatus(again, 10*time.Second); err != nil || !strings.Contains(answer, "登录已失效") {
+		t.Fatalf("after logout %q: %v", answer, err)
+	}
+	if more, err := receiveStatus(again, 5*time.Second); err == nil {
+		t.Fatalf("socket stayed open after logout: %.80q", more)
 	}
 }
 

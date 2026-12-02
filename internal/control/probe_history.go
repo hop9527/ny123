@@ -192,6 +192,7 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 	public.BootId = ""
 	public.NetworkCounters = nil
 	public.NetworkCountersReady = false
+	cleanProbeSystem(public)
 	data, err := json.Marshal(public)
 	if err != nil {
 		return err

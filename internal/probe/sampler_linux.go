@@ -5,9 +5,11 @@ package probe
 import (
 	"bytes"
 	pb "github.com/nekopass/nekopass/internal/protocol"
+	"golang.org/x/sys/unix"
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +28,29 @@ type Sampler struct {
 	diskRead, diskWrite uint64
 	diskTime            time.Time
 	sockets             []byte
+	system              *systemInfo
+}
+
+// systemInfo describes the machine. It does not change while the process
+// runs, so it is read once.
+type systemInfo struct {
+	arch, platform, kernel string
+	cores                  int32
+}
+
+func readSystemInfo() *systemInfo {
+	info := &systemInfo{arch: runtime.GOARCH, cores: int32(min(runtime.NumCPU(), math.MaxInt32))}
+	for _, path := range []string{"/etc/os-release", "/usr/lib/os-release"} {
+		if data, err := os.ReadFile(path); err == nil {
+			info.platform = osReleaseName(string(data))
+			break
+		}
+	}
+	var uts unix.Utsname
+	if unix.Uname(&uts) == nil {
+		info.kernel = SystemText(unix.ByteSliceToString(uts.Release[:]), MaxSystemText)
+	}
+	return info
 }
 
 func NewSampler() *Sampler { return &Sampler{} }
@@ -47,21 +72,6 @@ func cpuTicks(data string) (uint64, uint64, bool) {
 		}
 	}
 	return total, idle, true
-}
-func memoryBytes(data string) (int64, int64, bool) {
-	values := map[string]int64{}
-	for _, line := range strings.Split(data, "\n") {
-		f := strings.Fields(line)
-		if len(f) >= 2 {
-			n, e := strconv.ParseInt(f[1], 10, 64)
-			if e == nil {
-				values[strings.TrimSuffix(f[0], ":")] = n * 1024
-			}
-		}
-	}
-	total := values["MemTotal"]
-	avail, ok := values["MemAvailable"]
-	return total, max(int64(0), total-avail), ok && total > 0 && avail <= total
 }
 func networkCounters(data string) map[string]netBytes {
 	out := map[string]netBytes{}
@@ -233,8 +243,11 @@ func (s *Sampler) Sample(c *pb.NodeConfig) *pb.Probe {
 			s.cpuSeen = true
 		}
 	}
+	swapOK := false
 	if data, e := os.ReadFile("/proc/meminfo"); e == nil {
-		p.MemoryTotal, p.MemoryUsed, p.MemoryReady = memoryBytes(string(data))
+		values := parseMeminfo(string(data))
+		p.MemoryTotal, p.MemoryUsed, p.MemoryReady = values.memory()
+		p.SwapTotal, p.SwapUsed, swapOK = values.swap()
 	}
 	var disk syscall.Statfs_t
 	if e := syscall.Statfs(c.DiskPath, &disk); e == nil {
@@ -298,5 +311,21 @@ func (s *Sampler) Sample(c *pb.NodeConfig) *pb.Probe {
 			}
 		}
 	}
+	s.sampleSystem(p, swapOK)
 	return p
+}
+
+// sampleSystem adds the machine description, read once, and the process
+// count, read on every sample. SystemReady reports that this sample read the
+// process count and swap usage.
+func (s *Sampler) sampleSystem(p *pb.Probe, swapOK bool) {
+	if s.system == nil {
+		s.system = readSystemInfo()
+	}
+	p.Arch, p.Platform, p.Kernel, p.CpuCores = s.system.arch, s.system.platform, s.system.kernel, s.system.cores
+	processes, ok := countProcesses("/proc")
+	if ok {
+		p.ProcessCount = processes
+	}
+	p.SystemReady = ok && swapOK
 }

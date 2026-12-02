@@ -1188,9 +1188,17 @@ paths:
       summary: Physical servers attached to each managed node
       responses:
         '200':
-          description: Each node includes id, name, enabled and servers. The original server comes first and retains its node ID. Each server has its own id, weight, bound status, terminal_configured flag, configured and observed addresses, heartbeat, live metrics and today's interface traffic in UTC+8. Never-connected servers are marked bound=false. Metrics are null when disabled, offline or stale.
+          description: "Each node includes id, name, enabled, ingress_enabled, tunnel_exit_enabled (server weights only matter on exit nodes) and servers. The original server comes first (primary=true) and retains its node ID. Each server has its own id, name, weight (0 = not used for forwarding), bound status, hostname, agent_version, protocol_version, update_supported, update_status ({generation, version, state queued|running|completed|failed|unconfirmed, error} or null), terminal_supported (root terminal helper installed), terminal (a terminal can be opened now: enabled, online, helper installed, protocol 42 or newer), deletable (a member server that is disabled or silent for 60 s), the last reported arch, platform, kernel and cpu_cores, configured and observed addresses, heartbeat, boot_time (probe sample time minus uptime), live metrics (the probe, including process_count, swap_total, swap_used and system_ready) and today's interface traffic in UTC+8. Never-connected servers are marked bound=false. Metrics and boot_time are null when disabled, offline or stale."
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+  /admin/node-status/ws:
+    get:
+      summary: WebSocket for the status page (same-origin administrator)
+      description: 'Send the text message "pull"; the panel answers with the JSON of GET /admin/node-status, or {"error":"..."} when it cannot read it. At most one answer per 500 ms (pulls in between share it). The socket closes after 120 s without a pull, and when the session or API key that opened it no longer grants administrator access (checked every 30 s; the last message is then an error).'
+      responses:
+        '101': {description: Upgraded}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {description: Not an administrator, or a cross-site upgrade}
   /node-status:
     get:
       summary: User probe grouped by allowed plan node groups; no address or admin configuration fields

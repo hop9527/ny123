@@ -1,10 +1,31 @@
 package control
 
 import (
+	"github.com/nekopass/nekopass/internal/probe"
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"math"
 	"strings"
 )
+
+// userProbeHidden removes the machine description from probes shown to
+// users (jsonb minus text[]): it is for administrators, and users keep the
+// fields they had before Agents reported it.
+const userProbeHidden = `-'{arch,platform,kernel,cpu_cores,process_count,swap_total,swap_used,system_ready}'::text[]`
+
+// cleanProbeSystem bounds the machine description an Agent reports before it
+// is stored and shown: an Agent is not trusted to send display-safe text, and
+// a bad description must not discard the measurements around it.
+func cleanProbeSystem(p *pb.Probe) {
+	p.Arch = probe.SystemText(p.Arch, 32)
+	p.Platform = probe.SystemText(p.Platform, probe.MaxSystemText)
+	p.Kernel = probe.SystemText(p.Kernel, probe.MaxSystemText)
+	if p.CpuCores < 0 || p.CpuCores > 1<<16 {
+		p.CpuCores = 0
+	}
+	if p.ProcessCount < 0 || p.SwapTotal < 0 || p.SwapUsed < 0 || p.SwapUsed > p.SwapTotal {
+		p.ProcessCount, p.SwapTotal, p.SwapUsed, p.SystemReady = 0, 0, 0, false
+	}
+}
 
 func validProbe(p *pb.Probe) bool {
 	for _, v := range []float64{p.CpuPercent, p.RxMbps, p.TxMbps, p.Load1, p.Load5, p.Load15, p.DiskReadBytesPerSecond, p.DiskWriteBytesPerSecond} {
