@@ -57,7 +57,8 @@ async function sendTelegramTest(){await run(async()=>{telegramTest.value=null;te
 async function refreshTelegram(){const data=await api<{telegram_status:NonNullable<typeof telegramStatus.value>}>('admin/settings');telegramStatus.value=data.telegram_status}
 async function loadSettings(){const data=await api<{settings:Settings;api_key_configured:boolean;agent_listener:{address:string;mode:string}|null;telegram_status:{state:string;username?:string;error?:string}}>('admin/settings');Object.assign(form,data.settings);proxyTrustText.value=(form.proxy_trusted_cidrs||[]).join('\n');targetDenyText.value=(form.target_deny_cidrs||[]).join('\n');hasKey.value=data.api_key_configured;listener.value=data.agent_listener;telegramAdmins.value=(form.telegram.admin_ids||[]).join('\n');telegramChats.value=(form.telegram.notification_chat_ids||[]).join('\n');telegramStatus.value=data.telegram_status}
 const {loading,error,busy,run}=usePage(async()=>{await loadSettings();await pollPanelUpdate()})
-function currentAddress(){form.panel_url=location.origin;form.agent_host=location.hostname.replace(/^\[|\]$/g,'')}
+// Nodes connect through the panel URL; the direct endpoint stays optional.
+function currentAddress(){form.panel_url=location.origin}
 async function save(){await run(async()=>{await api('admin/settings','PUT',{...form,telegram:{...form.telegram,admin_ids:telegramIDs(telegramAdmins.value,true),notification_chat_ids:telegramIDs(telegramChats.value,false)},proxy_trusted_cidrs:cidrs(proxyTrustText.value),target_deny_cidrs:cidrs(targetDenyText.value)});await loadSettings();await loadSite();ElMessage.success('系统设置已保存')})}
 async function key(){try{if(hasKey.value)await ElMessageBox.confirm('生成或设置新密钥会使旧管理 API 密钥失效。','更新管理密钥',{confirmButtonText:'更新',cancelButtonText:'取消'});await run(async()=>{const data=await api<{key:string}>('admin/settings/api-key','POST',{key:customKey.value});shownKey.value=data.key;customKey.value='';hasKey.value=true;keyDialog.value=true})}catch{/* cancelled */}}
 async function revoke(){try{await ElMessageBox.confirm('撤销后，现有管理 API 密钥将不能调用后台接口。','撤销管理密钥',{confirmButtonText:'撤销',cancelButtonText:'取消'});await run(async()=>{await api('admin/settings/api-key','DELETE',{});hasKey.value=false;ElMessage.success('管理 API 密钥已撤销')})}catch{/* cancelled */}}
@@ -77,12 +78,14 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
             <el-form label-position="top" @submit.prevent="save">
               <div class="form-section-title">站点与连接地址</div>
               <el-form-item label="站点名称"><el-input v-model="form.site_name" maxlength="64" /></el-form-item>
-              <el-form-item label="面板对外地址"><el-input v-model="form.panel_url" placeholder="https://panel.example.com" /><el-button class="settings-inline-action" @click="currentAddress">填入当前面板地址</el-button></el-form-item>
-              <div class="form-grid"><el-form-item label="Agent 主控域名 / IP"><el-input v-model="form.agent_host" placeholder="panel.example.com" /></el-form-item>
-              <el-form-item label="Agent 控制端口"><el-input-number v-model="form.agent_port" :min="1" :max="65535" /></el-form-item>
+              <el-form-item label="面板对外地址"><el-input v-model="form.panel_url" placeholder="https://panel.example.com" /><el-button class="settings-inline-action" @click="currentAddress">填入当前面板地址</el-button><span class="field-tip panel-url-tip">节点通过此地址连接面板并下载安装文件，须为节点可以访问的 HTTPS 地址，可经过 Nginx 和 CDN。反向代理需放行 WebSocket。</span></el-form-item>
+              <div class="form-section-title">节点直连地址（可选，用于加速上报）</div>
+              <p class="field-tip direct-endpoint-tip">留空时节点只通过面板地址连接。直连端口不经过反向代理和 CDN，上报更快，但须每个节点都能访问。填写后，节点先探测直连地址，能连通才切换；连不通的节点继续使用面板地址。</p>
+              <div class="form-grid"><el-form-item label="直连域名 / IP"><el-input v-model="form.agent_host" placeholder="留空则只用面板地址" clearable /></el-form-item>
+              <el-form-item label="直连端口"><el-input-number v-model="form.agent_port" :min="1" :max="65535" /></el-form-item>
               </div>
-              <el-form-item label="节点连接方式"><el-select v-model="form.agent_transport"><el-option label="HTTPS（公共证书 / Nginx 代理）" value="tls"/><el-option label="HTTP（明文 HTTP/2）" value="plain"/></el-select><span class="field-tip">保存后立即切换主控连接方式，无需重启。HTTP 会关闭控制端口 TLS；HTTPS 使用已配置的证书，或已有 Nginx TLS 代理。</span></el-form-item>
-              <p class="field-tip">填写节点能访问的外部地址和端口。在线的 v0.14.1 及以上节点会自动接收新地址；离线或旧版本节点需重新执行安装命令。HTTP 直连需放行主控控制端口。</p>
+              <el-form-item label="直连方式"><el-select v-model="form.agent_transport"><el-option label="HTTPS（公共证书 / Nginx 代理）" value="tls"/><el-option label="HTTP（明文 HTTP/2）" value="plain"/></el-select><span class="field-tip">保存后立即切换控制端口的连接方式，无需重启。HTTP 会关闭控制端口 TLS；HTTPS 使用已配置的证书，或已有 Nginx TLS 代理。</span></el-form-item>
+              <p class="field-tip">控制端口始终保持监听：清空直连地址后，支持面板地址的节点自动改用面板地址，旧版本节点继续使用已保存的直连地址，不会断开。HTTP 直连需放行控制端口。</p>
               <p v-if="listener" class="field-tip">当前控制监听：{{listener.address}} · {{listener.mode==='tls'?'TLS':listener.mode==='proxy'?'Nginx TLS 代理后端':'HTTP'}}</p>
             </el-form>
           </div>
@@ -165,7 +168,8 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
           <div class="section-body settings-form">
             <el-form label-position="top" @submit.prevent="save">
               <div class="form-section-title">节点一键安装</div>
-              <p class="field-tip">填写 auto 使用面板提供的 HTTPS 下载地址，latest 跟随面板当前提交。也可填写自定义 HTTPS 镜像地址。</p>
+              <p class="field-tip">节点安装和升级命令形如 <code>bash &lt;(curl -fsSL '面板地址/install.sh') …</code>，从面板地址下载本面板当前提交的安装脚本和节点程序，只需在「站点与连接」填写 HTTPS 面板地址。</p>
+              <p class="field-tip">以下下载设置保持 auto 和 latest 即可：auto 使用面板提供的 HTTPS 下载地址，latest 跟随面板当前提交。</p>
               <el-form-item label="安装脚本地址"><el-input v-model="form.installer_url" placeholder="auto" /></el-form-item>
               <el-form-item label="Agent 版本下载根地址"><el-input v-model="form.release_base_url" placeholder="auto" /></el-form-item>
               <div class="form-grid"><el-form-item label="Agent 版本"><el-input v-model="form.agent_version" placeholder="latest" /></el-form-item>
@@ -227,6 +231,7 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
   border-top: 1px solid var(--border);
 }
 .settings-footer .field-tip { margin: 0; }
+.panel-url-tip { flex-basis: 100%; }
 @media (max-width: 600px) {
   .settings-tabs :deep(.el-tabs__header) { padding: 10px 14px; }
   .settings-tabs :deep(.el-tabs__item) { padding: 0 13px !important; }
