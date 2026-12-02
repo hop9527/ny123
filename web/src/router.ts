@@ -10,12 +10,17 @@ declare module 'vue-router' {
     me?: Me
     error?: string
     viewKey?: number
+    // Fills the window without the navigation shell (the server terminal).
+    bare?: boolean
   }
 }
 
 type LoadView = () => Promise<{ default: Component }>
 function page(path: string, title: string, menu: string, component: LoadView, props?: Record<string, unknown>): RouteRecordRaw {
   return { path, component, props, meta: { title, menu, admin: path.startsWith('/admin') } }
+}
+function bare(route: RouteRecordRaw): RouteRecordRaw {
+  return { ...route, meta: { ...route.meta, bare: true } } as RouteRecordRaw
 }
 
 const tickets = () => import('./views/TicketsView.vue')
@@ -46,7 +51,7 @@ const routes: RouteRecordRaw[] = [
   page('/admin/nodes/:id([1-9]\\d*)/ip-recovery', '节点自动换 IP', 'nodes', () => import('./views/AdminNodeIPRecoveryView.vue')),
   page('/admin/nodes/:id([1-9]\\d*)/protocols', '节点传输协议', 'nodes', () => import('./views/AdminNodeProtocolsView.vue')),
   page('/admin/settings', '系统设置', 'settings', () => import('./views/AdminSettingsView.vue')),
-  page('/admin/nodes/:id([1-9]\\d*)/servers/:serverID([1-9]\\d*)/terminal', '服务器终端', 'node_status', () => import('./views/AdminServerTerminalView.vue')),
+  bare(page('/admin/nodes/:id([1-9]\\d*)/servers/:serverID([1-9]\\d*)/terminal', '服务器终端', 'node_status', () => import('./views/AdminServerTerminalView.vue'))),
 ]
 
 export const router = createRouter({

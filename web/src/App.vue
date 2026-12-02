@@ -21,7 +21,7 @@ function retry() { location.reload() }
     <h2>暂时无法加载页面</h2><p>{{ route.meta.error || '页面不存在，请检查地址。' }}</p>
     <RouterLink to="/">返回主页</RouterLink> <el-button @click="retry">重试</el-button>
   </main>
-  <PageShell v-else-if="route.meta.me" :me="route.meta.me" :admin="route.meta.admin" :active="route.meta.menu!">
+  <PageShell v-else-if="route.meta.me && !route.meta.bare" :me="route.meta.me" :admin="route.meta.admin" :active="route.meta.menu!">
     <RouterView :key="route.meta.viewKey" />
   </PageShell>
   <RouterView v-else-if="route.matched.length" :key="route.meta.viewKey" />

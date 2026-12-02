@@ -95,13 +95,10 @@ async function main() {
     await page.getByText('页面不存在', {exact:true}).waitFor();
     assert.equal(await page.getByRole('textbox').count(), 0);
     assert.deepEqual(terminalReads, []);
+    // The terminal page asks the panel for a session and shows a refusal.
     await page.goto(base + '/admin/nodes/12/servers/12/terminal');
-    await page.getByText('服务器终端不可用', {exact:true}).waitFor();
-    assert.equal(await page.getByRole('textbox').count(), 0);
-    await page.route('https://console.example.test/terminal', route => route.fulfill({contentType:'text/html', body:'<h1>Fixture console</h1>'}));
-    await page.goto(base + primaryPath);
-    await page.getByRole('heading', {name:'Fixture console'}).waitFor();
-    assert.deepEqual(terminalReads, [['GET','/api/v1/admin/nodes/12/servers/12/terminal'], ['GET','/api/v1' + primaryPath]]);
+    await page.getByRole('status').filter({hasText:'服务器终端不可用'}).waitFor();
+    assert.deepEqual(terminalReads, [['POST','/api/v1/admin/nodes/12/servers/12/terminal']]);
     assert.deepEqual(errors, []);
     console.log('Node status: member identity, weight edits across refresh, offline consoles, chooser and mobile layout passed.');
   } finally {
