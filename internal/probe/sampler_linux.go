@@ -3,8 +3,9 @@
 package probe
 
 import (
-	"bufio"
+	"bytes"
 	pb "github.com/nekopass/nekopass/internal/protocol"
+	"io"
 	"math"
 	"os"
 	"sort"
@@ -24,6 +25,7 @@ type Sampler struct {
 	diskDevice          string
 	diskRead, diskWrite uint64
 	diskTime            time.Time
+	sockets             []byte
 }
 
 func NewSampler() *Sampler { return &Sampler{} }
@@ -100,23 +102,112 @@ func defaultInterfaces(all map[string]netBytes) []string {
 	}
 	return out
 }
-func countSockets(path string, tcp bool) (int64, bool) {
+
+// sampledInterfaces returns the configured interfaces that exist, sorted. A
+// missing name, such as a renamed NIC, must not freeze traffic accounting for
+// the others; if none exists, the default selection applies.
+func sampledInterfaces(configured []string, all map[string]netBytes) []string {
+	var names []string
+	for _, name := range configured {
+		if _, ok := all[name]; ok {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		names = defaultInterfaces(all)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// diskSpace reports usage as df does. Blocks reserved for root count as
+// neither used nor available, so a disk that is full for the unprivileged
+// panel, database and agent reads 100% rather than about 95%.
+func diskSpace(blocks, free, avail, frsize, bsize uint64) (total, used int64, ok bool) {
+	unit := frsize
+	if unit == 0 {
+		unit = bsize // Linux before 2.6 did not report f_frsize.
+	}
+	usedBlocks := blocks - min(free, blocks)
+	totalBlocks := usedBlocks + avail
+	if unit == 0 || totalBlocks < usedBlocks || totalBlocks > math.MaxInt64/unit {
+		return 0, 0, false
+	}
+	return int64(totalBlocks * unit), int64(usedBlocks * unit), totalBlocks > 0
+}
+
+// countSockets counts the entries of /proc/net/tcp, tcp6, udp or udp6, for TCP
+// only ESTABLISHED ones. Busy nodes list tens of thousands of sockets every
+// probe interval, so this reuses one buffer and allocates nothing per line.
+func (s *Sampler) countSockets(path string, tcp bool) (int64, bool) {
 	f, e := os.Open(path)
 	if e != nil {
 		return 0, false
 	}
 	defer f.Close()
-	scanner := bufio.NewScanner(f)
+	if s.sockets == nil {
+		s.sockets = make([]byte, 64<<10)
+	}
+	return countSocketLines(f, s.sockets, tcp)
+}
+
+// countSocketLines counts what splitting each line with strings.Fields would:
+// lines of at least four fields whose first is not the "sl" header and, for
+// TCP, whose fourth (the state) is 01. A line longer than buf, which kernel
+// listings never produce, fails the count as bufio.Scanner's limit did.
+func countSocketLines(r io.Reader, buf []byte, tcp bool) (int64, bool) {
 	var n int64
-	for scanner.Scan() {
-		v := strings.Fields(scanner.Text())
-		if len(v) > 3 && v[0] != "sl" {
-			if !tcp || v[3] == "01" {
+	pending := 0
+	for {
+		read, err := r.Read(buf[pending:])
+		data := buf[:pending+read]
+		for {
+			end := bytes.IndexByte(data, '\n')
+			if end < 0 {
+				break
+			}
+			if socketEntry(data[:end], tcp) {
 				n++
 			}
+			data = data[end+1:]
+		}
+		if err == io.EOF {
+			if len(data) > 0 && socketEntry(data, tcp) {
+				n++
+			}
+			return n, true
+		}
+		if err != nil {
+			return n, false
+		}
+		pending = copy(buf, data)
+		if pending == len(buf) {
+			return n, false
 		}
 	}
-	return n, scanner.Err() == nil
+}
+
+func socketEntry(line []byte, tcp bool) bool {
+	var field [4][]byte
+	n := 0
+	for i := 0; i < len(line) && n < len(field); {
+		if asciiSpace(line[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(line) && !asciiSpace(line[i]) {
+			i++
+		}
+		field[n] = line[start:i]
+		n++
+	}
+	return n == len(field) && string(field[0]) != "sl" && (!tcp || string(field[3]) == "01")
+}
+
+// asciiSpace matches strings.Fields on the ASCII text of /proc listings.
+func asciiSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
 }
 func (s *Sampler) Sample(c *pb.NodeConfig) *pb.Probe {
 	now := time.Now()
@@ -147,19 +238,13 @@ func (s *Sampler) Sample(c *pb.NodeConfig) *pb.Probe {
 	}
 	var disk syscall.Statfs_t
 	if e := syscall.Statfs(c.DiskPath, &disk); e == nil {
-		p.DiskTotal = int64(disk.Blocks) * disk.Bsize
-		p.DiskUsed = int64(disk.Blocks-disk.Bfree) * disk.Bsize
-		p.DiskReady = p.DiskTotal > 0
+		// Field types vary by architecture; 32-bit ones use int32 sizes.
+		p.DiskTotal, p.DiskUsed, p.DiskReady = diskSpace(uint64(disk.Blocks), uint64(disk.Bfree), uint64(disk.Bavail), uint64(disk.Frsize), uint64(disk.Bsize))
 	}
 	s.sampleDiskIO(c.DiskPath, now, p)
 	if data, e := os.ReadFile("/proc/net/dev"); e == nil {
 		all := networkCounters(string(data))
-		names := c.NetworkInterfaces
-		if len(names) == 0 {
-			names = defaultInterfaces(all)
-		}
-		names = append([]string(nil), names...)
-		sort.Strings(names)
+		names := sampledInterfaces(c.NetworkInterfaces, all)
 		p.NetworkCountersReady = len(names) > 0 && s.bootID != ""
 		elapsed := now.Sub(s.last).Seconds()
 		ready := !s.last.IsZero() && len(names) > 0
@@ -192,10 +277,10 @@ func (s *Sampler) Sample(c *pb.NodeConfig) *pb.Probe {
 		s.network = all
 		s.last = now
 	}
-	tcp, tcpOK := countSockets("/proc/net/tcp", true)
-	tcp6, _ := countSockets("/proc/net/tcp6", true)
-	udp, udpOK := countSockets("/proc/net/udp", false)
-	udp6, _ := countSockets("/proc/net/udp6", false)
+	tcp, tcpOK := s.countSockets("/proc/net/tcp", true)
+	tcp6, _ := s.countSockets("/proc/net/tcp6", true)
+	udp, udpOK := s.countSockets("/proc/net/udp", false)
+	udp6, _ := s.countSockets("/proc/net/udp6", false)
 	p.TcpConnections = tcp + tcp6
 	p.UdpSockets = udp + udp6
 	p.ConnectionsReady = tcpOK && udpOK

@@ -3,8 +3,17 @@
 package probe
 
 import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
 	pb "github.com/nekopass/nekopass/internal/protocol"
+	"io"
+	"math"
+	"slices"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -43,6 +52,17 @@ func TestLiveProbe(t *testing.T) {
 	if _, err := diskStatPath("/"); err == nil && (!p.DiskIoReady || p.DiskDevice == "") {
 		t.Fatal("main disk I/O missing", p)
 	}
+	if p.DiskUsed < 0 || p.DiskUsed > p.DiskTotal {
+		t.Fatal("disk usage outside its total", p.DiskUsed, p.DiskTotal)
+	}
+	// A configured interface that no longer exists must not freeze traffic.
+	s = NewSampler()
+	c.NetworkInterfaces = []string{"nekopass-gone0"}
+	s.Sample(c)
+	time.Sleep(30 * time.Millisecond)
+	if p = s.Sample(c); !p.NetworkReady || !p.NetworkCountersReady || len(p.NetworkCounters) == 0 {
+		t.Fatal("missing configured interface disabled network sampling", p)
+	}
 }
 
 func TestDiskAndUptimeParsers(t *testing.T) {
@@ -63,4 +83,146 @@ func TestDiskAndUptimeParsers(t *testing.T) {
 			t.Fatal("invalid uptime accepted", v)
 		}
 	}
+}
+
+func TestSampledInterfacesIgnoreMissingNames(t *testing.T) {
+	all := map[string]netBytes{"test0": {}, "test1": {}, "lo": {}, "veth9": {}, "br-x": {}}
+	if got := sampledInterfaces([]string{"test1", "gone0", "test0"}, all); !slices.Equal(got, []string{"test0", "test1"}) {
+		t.Fatal("missing name not ignored", got)
+	}
+	// The host's default route never uses these test names, so the fallback
+	// is the usual selection of non-virtual interfaces.
+	for _, configured := range [][]string{{"gone0"}, nil} {
+		if got := sampledInterfaces(configured, all); !slices.Equal(got, []string{"test0", "test1"}) {
+			t.Fatal("no default selection without configured interfaces", configured, got)
+		}
+	}
+}
+
+func TestDiskSpaceMatchesDF(t *testing.T) {
+	for _, c := range []struct {
+		blocks, free, avail, frsize, bsize uint64
+		total, used                        int64
+		ok                                 bool
+	}{
+		// Only root's 5% reserve is free: full for unprivileged services.
+		{1000, 50, 0, 4096, 4096, 950 * 4096, 950 * 4096, true},
+		{1000, 500, 450, 4096, 4096, 950 * 4096, 500 * 4096, true},
+		// Block counts are in f_frsize units; f_bsize is a transfer hint.
+		{1000, 500, 500, 1024, 4096, 1000 * 1024, 500 * 1024, true},
+		{1000, 500, 500, 0, 4096, 1000 * 4096, 500 * 4096, true},
+		{1000, 2000, 2000, 4096, 4096, 2000 * 4096, 0, true},
+		{0, 0, 0, 4096, 4096, 0, 0, false},
+		{1000, 500, 500, 0, 0, 0, 0, false},
+		{math.MaxUint64, 0, 1, 1, 1, 0, 0, false},
+		{1 << 62, 0, 0, 4, 4, 0, 0, false},
+	} {
+		total, used, ok := diskSpace(c.blocks, c.free, c.avail, c.frsize, c.bsize)
+		if total != c.total || used != c.used || ok != c.ok || used > total {
+			t.Fatalf("%+v: got total=%d used=%d ok=%t", c, total, used, ok)
+		}
+	}
+}
+
+// socketFixture is a /proc/net/tcp listing with the kernel's spacing.
+const socketFixture = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:0CEA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   999        0 23456 1 0000000000000000 100 0 0 10 0
+   1: 0F02000A:0016 0202000A:D8B2 01 00000000:00000000 02:000A7B2E 00000000     0        0 31337 2 0000000000000000 20 4 30 10 -1
+   2: 0F02000A:01BB 0302000A:C350 01 00000024:00000000 01:00000014 00000000    33        0 41234 1 0000000000000000 21 4 1 10 -1
+   3: 0F02000A:01BB 0402000A:C351 06 00000000:00000000 03:00000F57 00000000     0        0 0 3 0000000000000000
+  10: 0F02000A:01BB 0502000A:C352 01 00000000:00000000 00:00000000 00000000    33        0 41235 1 0000000000000000 21 4 1 10 -1
+`
+
+// fieldsCount is the previous strings.Fields parser, the reference result.
+func fieldsCount(r io.Reader, tcp bool) (int64, bool) {
+	scanner := bufio.NewScanner(r)
+	var n int64
+	for scanner.Scan() {
+		v := strings.Fields(scanner.Text())
+		if len(v) > 3 && v[0] != "sl" && (!tcp || v[3] == "01") {
+			n++
+		}
+	}
+	return n, scanner.Err() == nil
+}
+
+func TestCountSocketLinesMatchesFields(t *testing.T) {
+	buf := make([]byte, 64<<10)
+	if n, ok := countSocketLines(strings.NewReader(socketFixture), buf, true); !ok || n != 3 {
+		t.Fatal("established TCP count", n, ok)
+	}
+	if n, ok := countSocketLines(strings.NewReader(socketFixture), buf, false); !ok || n != 5 {
+		t.Fatal("socket count", n, ok)
+	}
+	inputs := []string{
+		socketFixture,
+		strings.TrimSuffix(socketFixture, "\n"),
+		strings.ReplaceAll(socketFixture, "\n", "\r\n"),
+		strings.ReplaceAll(socketFixture, " ", "\t"),
+		"", "\n\n", "sl a b c", " 0: a b 01", " 0: a b", "0: a b 01\n1: a b 011\n2: a b 1\n3:\ta\tb\t01 x\n", "sl\n0: a b 01",
+		"0: a b 01 " + strings.Repeat("x", 300) + "\n1: a b 01\n",
+	}
+	for _, input := range inputs {
+		for _, tcp := range []bool{true, false} {
+			want, wantOK := fieldsCount(strings.NewReader(input), tcp)
+			readers := map[string]io.Reader{
+				"whole": strings.NewReader(input),
+				"byte":  iotest.OneByteReader(strings.NewReader(input)),
+				"half":  iotest.HalfReader(strings.NewReader(input)),
+				"eof":   iotest.DataErrReader(strings.NewReader(input)),
+			}
+			for name, r := range readers {
+				// A buffer smaller than the listing makes lines span reads.
+				if n, ok := countSocketLines(r, make([]byte, 512), tcp); n != want || ok != wantOK {
+					t.Fatalf("%s tcp=%t %q: got %d %t, want %d %t", name, tcp, input, n, ok, want, wantOK)
+				}
+			}
+		}
+	}
+	failure := errors.New("read failed")
+	if _, ok := countSocketLines(iotest.ErrReader(failure), buf, true); ok {
+		t.Fatal("read error reported as a complete count")
+	}
+	if _, ok := countSocketLines(strings.NewReader(strings.Repeat("x", 600)+"\n"), make([]byte, 512), false); ok {
+		t.Fatal("line longer than the buffer was counted")
+	}
+}
+
+// socketListing builds a TCP listing of n sockets, a third of them established.
+func socketListing(n int) []byte {
+	var b bytes.Buffer
+	b.WriteString(strings.SplitN(socketFixture, "\n", 2)[0] + "\n")
+	for i := range n {
+		state := []string{"01", "0A", "06"}[i%3]
+		fmt.Fprintf(&b, "%4d: 0F02000A:01BB %08X:%04X %s 00000000:00000000 00:00000000 00000000    33        0 %d 1 0000000000000000 21 4 1 10 -1\n", i, i, i%65536, state, 40000+i)
+	}
+	return b.Bytes()
+}
+
+// One production node lists about 18,000 sockets on each probe. The fields
+// case is the previous parser, kept for comparison.
+func BenchmarkCountSockets(b *testing.B) {
+	listing := socketListing(18000)
+	r := bytes.NewReader(listing)
+	b.Run("bytes", func(b *testing.B) {
+		buf := make([]byte, 64<<10)
+		b.ReportAllocs()
+		b.SetBytes(int64(len(listing)))
+		for b.Loop() {
+			r.Reset(listing)
+			if n, ok := countSocketLines(r, buf, true); !ok || n != 6000 {
+				b.Fatal(n, ok)
+			}
+		}
+	})
+	b.Run("fields", func(b *testing.B) {
+		b.ReportAllocs()
+		b.SetBytes(int64(len(listing)))
+		for b.Loop() {
+			r.Reset(listing)
+			if n, ok := fieldsCount(r, true); !ok || n != 6000 {
+				b.Fatal(n, ok)
+			}
+		}
+	})
 }
