@@ -53,14 +53,7 @@ paths:
       summary: Read this physical server's authorized web console address using an administrator session
       responses:
         '200': {description: Node name, server name and configured terminal URL}
-    put:
-      summary: Set or clear the stable HTTPS terminal address for this member
-      requestBody:
-        required: true
-        content:
-          application/json: {schema: {type: object, required: [url], properties: {url: {type: string, maxLength: 2048}}}}
-      responses:
-        '200': {description: Updated member console address}
+        '404': {description: No terminal is available for this node and server}
   /tls-inbounds:
     get:
       summary: Shared TLS listener choices authorized for the current user

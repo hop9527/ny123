@@ -94,7 +94,7 @@ const oldRule={id:3,user_id:2,name:'旧组规则',node_id:10,node_name:'入口�
   await nodeRow.getByRole('button',{name:'对接服务器'}).click();
   dlg=page.getByRole('dialog',{name:'多机出口 · 对接服务器'});
   await dlg.getByRole('row').filter({hasText:'分流服务器'}).waitFor();
-  assert.equal(await dlg.getByRole('row').filter({hasText:'分流服务器'}).getByRole('link',{name:'终端设置'}).getAttribute('href'),'/admin/nodes/20/servers/40/terminal?settings=1');
+  assert.equal(await dlg.locator('a[href*="/terminal"]').count(),0);
   await dlg.locator('label').filter({hasText:'出口负载策略'}).locator('.el-select').click();
   await page.getByRole('option',{name:'源 IP 哈希（ip_hash）',exact:true}).click();
   await page.getByText('出口负载策略已保存',{exact:true}).waitFor();

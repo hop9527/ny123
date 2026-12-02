@@ -110,10 +110,9 @@ async function remove(server: Server) {
             {{ !row.enabled ? '已停用' : row.online ? '在线' : row.bound ? '离线' : '待接入' }}
           </template></el-table-column>
           <el-table-column prop="weight" label="权重" width="70" />
-          <el-table-column label="操作" min-width="230"><template #default="{ row }">
+          <el-table-column label="操作" min-width="170"><template #default="{ row }">
             <el-button link type="primary" @click="emit('install', row.id)">安装命令</el-button>
             <el-button link type="primary" @click="edit(row)">编辑</el-button>
-            <el-button link type="primary" tag="a" :href="`/admin/nodes/${node.id}/servers/${row.id}/terminal?settings=1`" target="_blank" rel="noopener noreferrer">终端设置</el-button>
             <el-button v-if="!row.primary && !row.enabled" link type="danger" :disabled="pending" @click="remove(row)">移除</el-button>
           </template></el-table-column>
         </el-table>

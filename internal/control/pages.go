@@ -152,7 +152,7 @@ func (s *Server) pages(static http.Handler) http.Handler {
 			}
 		}
 		route, ok := resolvePage(path)
-		if !ok {
+		if !ok || route.serverID > 0 && r.URL.Query().Has("settings") {
 			pageError(w, r, 404, "页面不存在，请检查地址。")
 			return
 		}
@@ -201,9 +201,13 @@ func (s *Server) pages(static http.Handler) http.Handler {
 		if route.nodeID > 0 {
 			var id int64
 			if err := s.Pool.QueryRow(r.Context(), `SELECT id FROM nodes WHERE ($2::bigint=0 AND id=$1)
-				OR (id=$2 AND coalesce(parent_node_id,id)=$1)`, route.nodeID, route.serverID).Scan(&id); err != nil {
+				OR (id=$2 AND coalesce(parent_node_id,id)=$1 AND terminal_url<>'')`, route.nodeID, route.serverID).Scan(&id); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
-					pageError(w, r, 404, "节点不存在。")
+					message := "节点不存在。"
+					if route.serverID > 0 {
+						message = "服务器终端不可用。"
+					}
+					pageError(w, r, 404, message)
 				} else {
 					pageError(w, r, 503, "暂时无法加载节点。")
 				}

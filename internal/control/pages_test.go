@@ -99,6 +99,11 @@ func TestPublicAppEntry(t *testing.T) {
 			}
 		}
 	}
+	settingsPage := httptest.NewRecorder()
+	handler.ServeHTTP(settingsPage, httptest.NewRequest(http.MethodGet, "/admin/nodes/1/servers/1/terminal?settings=1", nil))
+	if settingsPage.Code != http.StatusNotFound {
+		t.Fatalf("removed terminal settings page returned %d", settingsPage.Code)
+	}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/index.html", nil))
 	if w.Code != http.StatusPermanentRedirect || w.Header().Get("Location") != "/" {

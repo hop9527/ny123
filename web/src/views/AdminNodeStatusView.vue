@@ -40,7 +40,11 @@ const { loading, error, refresh } = usePage(async () => {
 const collapsed = ref(new Set<number>())
 const chooseTerminal = ref(false)
 const terminalNodeID = ref(0)
-const terminalNode = computed(() => nodes.value.find(n => n.id === terminalNodeID.value))
+const statusNodes = computed(() => nodes.value.map(node => ({
+  ...node,
+  terminals: node.servers.filter(server => canOpenTerminal(node, server)),
+})))
+const terminalNode = computed(() => statusNodes.value.find(n => n.id === terminalNodeID.value))
 const editing = ref<{ nodeID: number; serverID: number; weight: number | undefined }>()
 const savingWeight = ref(false)
 function toggleNode(id: number) {
@@ -54,8 +58,8 @@ function chooseServer(node: StatusNode) {
 function terminalURL(nodeID: number, serverID: number) {
   return `/admin/nodes/${nodeID}/servers/${serverID}/terminal`
 }
-function available(node: StatusNode, server: Server) {
-  return node.enabled && server.enabled
+function canOpenTerminal(node: StatusNode, server: Server) {
+  return node.enabled && server.enabled && server.terminal_configured
 }
 function serverState(server: Server) {
   if (!server.enabled) return '已停用'
@@ -103,7 +107,7 @@ function uptime(seconds = 0) {
       </header>
       <template v-if="!error">
         <el-empty v-if="!nodes.length" description="尚未添加节点"/>
-        <section v-for="node in nodes" :key="node.id" class="surface">
+        <section v-for="node in statusNodes" :key="node.id" class="surface">
           <div class="section-header group-heading">
             <div class="node-heading">
               <h2><button type="button" class="node-toggle" :aria-expanded="!collapsed.has(node.id)" :aria-controls="`status-servers-${node.id}`" @click="toggleNode(node.id)"><span aria-hidden="true" class="chevron" :class="{ expanded: !collapsed.has(node.id) }"></span>{{ node.name }}</button></h2>
@@ -111,8 +115,8 @@ function uptime(seconds = 0) {
             </div>
             <div class="node-actions">
               <span class="subtle">{{ node.servers.filter(s => s.enabled && s.online && s.bound).length }} / {{ node.servers.filter(s => s.bound).length }} 台在线</span>
-              <a v-if="node.servers.length === 1 && available(node, node.servers[0])" class="terminal-link" :href="terminalURL(node.id,node.servers[0].id)" target="_blank" rel="noopener noreferrer" :aria-label="`${node.servers[0].terminal_configured ? '打开' : '配置'} ${node.servers[0].name} 的终端`">{{ node.servers[0].terminal_configured ? '打开终端' : '配置终端' }}</a>
-              <el-button v-else size="small" :disabled="!node.servers.some(s => available(node,s))" @click="chooseServer(node)">打开终端</el-button>
+              <a v-if="node.terminals.length === 1" class="terminal-link" :href="terminalURL(node.id,node.terminals[0].id)" target="_blank" rel="noopener noreferrer" :aria-label="`打开 ${node.terminals[0].name} 的终端`">打开终端</a>
+              <el-button v-else-if="node.terminals.length > 1" size="small" @click="chooseServer(node)">打开终端</el-button>
             </div>
           </div>
           <div v-show="!collapsed.has(node.id)" :id="`status-servers-${node.id}`" class="server-table-scroll" tabindex="0" :aria-label="node.name + '服务器列表'">
@@ -120,7 +124,7 @@ function uptime(seconds = 0) {
               <thead><tr><th scope="col">服务器 / 地址</th><th scope="col">状态</th><th scope="col">权重</th><th scope="col">CPU / 负载</th><th scope="col">内存 / 磁盘</th><th scope="col">带宽（Mbps）</th><th scope="col">今日流量</th><th scope="col">网络连接</th><th scope="col">运行时间 / 最后心跳</th></tr></thead>
               <tbody><tr v-for="server in node.servers" :key="server.id">
                 <th scope="row" class="server-name">
-                  <div><strong>{{ server.name }}</strong><a v-if="available(node,server)" :href="terminalURL(node.id,server.id)" target="_blank" rel="noopener noreferrer" :aria-label="`${server.terminal_configured ? '打开' : '配置'} ${server.name} 的终端`">{{ server.terminal_configured ? '终端' : '配置终端' }}</a></div>
+                  <div><strong>{{ server.name }}</strong><a v-if="canOpenTerminal(node, server)" :href="terminalURL(node.id,server.id)" target="_blank" rel="noopener noreferrer" :aria-label="`打开 ${server.name} 的终端`">打开终端</a></div>
                   <template v-if="server.reported_ipv4 || server.reported_ipv6">
                     <small v-if="server.reported_ipv4">上报 IPv4 · {{ server.reported_ipv4 }}</small>
                     <small v-if="server.reported_ipv6">上报 IPv6 · {{ server.reported_ipv6 }}</small>
@@ -164,14 +168,13 @@ function uptime(seconds = 0) {
         </section>
       </template>
       <el-dialog v-model="chooseTerminal" :title="`选择终端服务器 · ${terminalNode?.name ?? ''}`" width="min(460px, 94vw)">
-        <div v-if="terminalNode" class="terminal-choices">
-          <div v-for="server in terminalNode.servers" :key="server.id">
+        <div v-if="terminalNode?.terminals.length" class="terminal-choices">
+          <div v-for="server in terminalNode.terminals" :key="server.id">
             <span><strong>{{ server.name }}</strong><small>{{ server.reported_ipv4 || server.reported_ipv6 || server.peer_ip || server.tunnel_public_host || server.public_address || '—' }}</small></span>
-            <a v-if="available(terminalNode,server)" class="terminal-link" :href="terminalURL(terminalNode.id,server.id)" target="_blank" rel="noopener noreferrer" @click="chooseTerminal = false">{{ server.terminal_configured ? '打开终端' : '配置终端' }}</a>
-            <span v-else class="subtle">{{ terminalNode.enabled ? serverState(server) : '节点已停用' }}</span>
+            <a class="terminal-link" :href="terminalURL(terminalNode.id,server.id)" target="_blank" rel="noopener noreferrer" @click="chooseTerminal = false">打开终端</a>
           </div>
         </div>
-        <el-empty v-else description="节点已移除"/>
+        <el-empty v-else description="当前没有可用终端"/>
       </el-dialog>
     </div>
   </PageContent>

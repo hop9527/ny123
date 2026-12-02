@@ -209,7 +209,6 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/{serverID}", s.saveNodeServer)
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/{serverID}/weight", s.nodeServerScheduling)
 	api.HandleFunc("GET /api/v1/admin/nodes/{id}/servers/{serverID}/terminal", s.nodeServerTerminal)
-	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/{serverID}/terminal", s.nodeServerTerminal)
 	api.HandleFunc("GET /api/v1/admin/updates", s.checkUpdates)
 	api.HandleFunc("GET /api/v1/admin/updates/panel", s.panelUpdateStatus)
 	api.HandleFunc("POST /api/v1/admin/updates/panel", s.updatePanel)
