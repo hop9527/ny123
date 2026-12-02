@@ -358,6 +358,8 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	root.HandleFunc("GET /api/v1/agent/probe", agentProbe)
 	root.HandleFunc("GET /api/v1/agent/terminal/{sid}", s.terminalAgent)
 	root.HandleFunc("GET /api/v1/agent/terminal-key", s.terminalPublicKey)
+	// The short node install command fetches this panel's installer here.
+	root.HandleFunc("GET /install.sh", installScript)
 	root.HandleFunc("GET /api/v1/payments/notify/{interface}/{methodID}", s.paymentNotify)
 	root.HandleFunc("POST /api/v1/payments/notify/{interface}/{methodID}", s.paymentNotify)
 	root.HandleFunc("GET /api/v1/payments/return", func(w http.ResponseWriter, r *http.Request) {
