@@ -75,9 +75,10 @@ func (s *Server) joinNode(ctx context.Context, node int64, joinToken string, r *
 	if err != nil {
 		return joined, err
 	}
-	if joined.token == "" {
-		// Servers created before tokens were kept have only a hash. Nobody
-		// else uses this one: its machine presents the join token now.
+	if !validNodeToken(joined.token) {
+		// Servers created before tokens were kept have only a hash, and
+		// Agents refuse a credential outside the token alphabet. Nobody else
+		// uses this one: its machine presents the join token now.
 		if joined.token, err = newServerToken(ctx, tx); err != nil {
 			return joined, err
 		}

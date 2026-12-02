@@ -315,3 +315,29 @@ func TestNodeJoinCommandNeedsPanelURL(t *testing.T) {
 	release.Version = "dev"
 	securityStatus(t, f.request(f.admin, path, "POST", map[string]any{}), 409)
 }
+
+// A node created before tokens were kept has only its first server's token
+// hash. The first machine joining it gets a new credential for that server.
+func TestNodeJoinIssuesTokenForHashOnlyServer(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+	join, oldHash := Secret(), Hash(Secret())
+	var node int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token,token_hash,join_token,join_token_hash) VALUES($1,'',$2,$3,$4) RETURNING id",
+		Secret(), oldHash, join, Hash(join)).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", node) })
+	credential, err := serveJoin(t, f.s.Stream(), join, joinReport(Secret(), "edge", ""))
+	if err != nil || !validNodeToken(credential) {
+		t.Fatalf("credential %q, %v", credential, err)
+	}
+	var token, hash string
+	var servers int
+	if err = f.p.QueryRow(ctx, "SELECT token,token_hash,(SELECT count(*) FROM nodes WHERE parent_node_id=$1) FROM nodes WHERE id=$1", node).Scan(&token, &hash, &servers); err != nil {
+		t.Fatal(err)
+	}
+	if token != credential || hash != Hash(credential) || hash == oldHash || servers != 0 {
+		t.Fatalf("first server token %q hash changed %v, %d new servers", token, hash != oldHash, servers)
+	}
+}
