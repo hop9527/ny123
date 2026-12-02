@@ -13,6 +13,7 @@ import (
 
 	"github.com/nekopass/nekopass/internal/agent"
 	"github.com/nekopass/nekopass/internal/release"
+	"github.com/nekopass/nekopass/internal/terminal"
 )
 
 var version = "dev"
@@ -27,12 +28,22 @@ func run() error {
 	server := flag.String("server", os.Getenv("NEKOPASS_SERVER"), "control endpoint: wss://panel-host (through the panel URL), https://host:port (verified TLS) or http://host:port (h2c)")
 	statePath := flag.String("state", "/var/lib/nekopass-agent/state.db", "durable state; never delete or clone between nodes")
 	showVersion := flag.Bool("version", false, "show build version")
+	terminalHelper := flag.Bool("terminal-helper", false, "serve one web terminal session on the socket in stdin/stdout (root helper started by <service>-terminal.socket)")
+	terminalKey := flag.String("terminal-key", "", "panel public key for terminal tickets (default /etc/nekopass/terminal.pub, or /etc/<service>/terminal.pub)")
+	serviceName := flag.String("service", "nekopass-agent", "service name of this installation, used by -terminal-helper")
 	flag.Parse()
 	if version != "dev" {
 		release.Version = version
 	}
 	if *showVersion {
 		fmt.Printf("nekopass-agent %s %s/%s\n", release.Version, runtime.GOOS, runtime.GOARCH)
+		return nil
+	}
+	if *terminalHelper {
+		if err := terminal.RunHelper(*serviceName, *terminalKey); err != nil {
+			slog.Warn("terminal session not served", "error", err)
+			os.Exit(1)
+		}
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(*statePath), 0700); err != nil {
