@@ -37,7 +37,7 @@ bash <(curl -fsSL 'https://面板域名/install.sh') -t '节点密钥' -u 'https
 
 ## 密钥与连接
 
-节点密钥可在「节点管理 → 编辑」的基本信息中查看、复制和修改，留空保存会生成新密钥。已安装节点更换密钥后，需要更新其连接配置并重启：
+节点密钥可在「节点管理 → 更多 → 编辑」的基本信息中查看、复制和修改，留空保存会生成新密钥。已安装节点更换密钥后，需要更新其连接配置并重启：
 
 ```bash
 sudo nekopassctl agent configure
@@ -48,7 +48,7 @@ sudo nekopassctl agent restart
 
 ## 升级
 
-在「节点管理」检查更新并点击节点的「更新」，或在节点执行：
+在「节点管理」检查更新，再点击该行的「更多 → 更新首台」，或在节点执行：
 
 ```bash
 sudo nekopassctl agent check-update
@@ -85,11 +85,11 @@ bash <(curl -fsSL 'https://面板域名/install.sh') --upgrade-existing -u 'http
 
 ## 动态 IP / DDNS
 
-在节点列表点击「DDNS」，配置 Cloudflare、记录域名、IPv4 / IPv6 和同步参数。完整设置见 [节点与节点组](./nodes.md#ddns)。
+在节点列表点击「更多 → DDNS」，配置 Cloudflare、记录域名、IPv4 / IPv6 和同步参数。完整设置见 [节点与节点组](./nodes.md#ddns)。
 
 ## 入口、出口与传输协议
 
-在「节点管理 → 编辑」中，点击「传输协议」旁的「编辑传输协议」，打开子窗口。关闭子窗口会返回节点编辑，保留未保存的基础信息。
+在「节点管理 → 更多 → 编辑」中，点击「传输协议」旁的「编辑传输协议」，打开子窗口。关闭子窗口会返回节点编辑，保留未保存的基础信息。
 
 入口和出口可同时启用。入口设置是否允许作为入口和是否允许直转。出口分别选择传输协议和安全性：raw(tcp)、h2、raw(udp) 均可搭配明文或 TLS；raw(udp) 仅用于 UDP。uTLS 用于 raw(tcp)、h2 的 TLS 模式。Host、Path、Fallback 和流控仅用于 h2；入口统一使用所选出口的配置。UDP 配置见 [UDP 转发](../protocols/udp.md)。
 

@@ -28,7 +28,33 @@ const server=http.createServer((req,res)=>{
    return route.fulfill({json:{site_name:'Nekopass'}});
   });
   await page.goto('http://127.0.0.1:'+server.address().port+'/admin/nodes');
-  async function start(name){await page.getByRole('row').filter({hasText:name}).getByRole('button',{name:'删除',exact:true}).click();const dialog=page.getByRole('dialog',{name:'确认删除',exact:true});await dialog.getByRole('button',{name:'删除',exact:true}).click()}
+  const menu = page.getByRole('button',{name:'历史节点的更多操作'});
+  await menu.waitFor();
+  const frame = page.locator('.el-table__body-wrapper .el-scrollbar__wrap');
+  const cell = menu.locator('xpath=ancestor::td');
+  async function checkPinned() {
+   const bounds = await frame.boundingBox(), actions = await cell.boundingBox();
+   assert.ok(Math.abs(bounds.x + bounds.width - actions.x - actions.width) < 2, 'node actions must stay on the right edge');
+   assert.ok(actions.width < bounds.width / 2, 'fixed actions leave room to read the row');
+  }
+  for(const width of [1366,390]){
+   await page.setViewportSize({width,height:850});
+   await frame.evaluate(async e=>{e.scrollLeft=0;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))});
+   await checkPinned();
+   await frame.evaluate(e=>{e.scrollLeft=e.scrollWidth/2;});
+   await checkPinned();
+  }
+  await menu.click();
+  assert.equal(await page.getByRole('link',{name:'DDNS',exact:true}).getAttribute('href'),'/admin/nodes/9/ddns');
+  assert.equal(await page.getByRole('link',{name:'自动换 IP',exact:true}).getAttribute('href'),'/admin/nodes/9/ip-recovery');
+  await menu.click();
+  await page.getByRole('menuitem',{name:'删除',exact:true}).waitFor({state:'hidden'});
+  async function start(name){
+   await page.getByRole('button',{name:name+'的更多操作'}).click();
+   await page.getByRole('menuitem',{name:'删除',exact:true}).click();
+   const dialog=page.getByRole('dialog',{name:'确认删除',exact:true});
+   await dialog.getByRole('button',{name:'删除',exact:true}).click();
+  }
   await start('历史节点');let confirm=page.getByRole('dialog',{name:'强制删除节点',exact:true});
   await confirm.waitFor();assert.match(await confirm.innerText(),/历史账本仍保留/);assert.match(await confirm.innerText(),/额度不会因删除返还/);
   await confirm.getByRole('button',{name:'取消',exact:true}).click();await confirm.waitFor({state:'hidden'});

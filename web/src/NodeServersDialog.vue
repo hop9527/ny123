@@ -130,7 +130,7 @@ async function remove(server: Server) {
           <el-table-column label="版本" min-width="115"><template #default="{ row }">
             <span :title="row.agent_version">{{ row.agent_version ? shortVersion(row.agent_version) : '—' }}</span>
           </template></el-table-column>
-          <el-table-column label="操作" width="115"><template #default="{ row }">
+          <el-table-column label="操作" fixed="right" width="114" align="center"><template #default="{ row }">
             <el-button link type="primary" :disabled="pending" @click="edit(row)">编辑</el-button>
             <el-button v-if="row.removable" link type="danger" :disabled="pending" @click="remove(row)">删除</el-button>
           </template></el-table-column>

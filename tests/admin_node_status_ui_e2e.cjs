@@ -338,7 +338,17 @@ async function main() {
     await page.setViewportSize({width: 390, height: 844});
     await page.waitForTimeout(200);
     assert.ok(await fits(page), 'the table view overflows the phone screen');
-    assert.ok(await hk.locator('.status-table-scroll').evaluate(e => e.scrollWidth > e.clientWidth), 'the table does not scroll sideways');
+    const phoneTable = hk.locator('.status-table-scroll');
+    const rightAction = hk.locator('tbody .status-action-cell').first();
+    const checkRightEdge = async () => {
+      const frame = await phoneTable.boundingBox(), cell = await rightAction.boundingBox();
+      assert.ok(Math.abs(frame.x + frame.width - cell.x - cell.width) < 2, 'server actions scroll out of view');
+      assert.ok(cell.width < frame.width / 2, 'server actions cover most of the table');
+    };
+    assert.ok(await phoneTable.evaluate(e => e.scrollWidth > e.clientWidth), 'the table does not scroll sideways');
+    await checkRightEdge();
+    await phoneTable.evaluate(e => { e.scrollLeft = e.scrollWidth / 2; });
+    await checkRightEdge();
     await page.locator('.el-radio-button').filter({hasText: '卡片'}).click();
     await hk.locator('article.status-card').first().waitFor();
     assert.ok(await fits(page), 'the cards overflow the phone screen');

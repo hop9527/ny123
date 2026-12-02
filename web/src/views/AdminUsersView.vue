@@ -33,7 +33,36 @@ async function save(){await run(async()=>{
  dialog.value=false;await refresh();ElMessage.success('用户已保存')
 })}
 </script>
-<template><PageContent :loading="loading" :error="error"><section class="surface"><div class="section-header"><strong>用户管理</strong><el-button @click="edit()"><Icon name="add" />创建用户</el-button></div><div class="section-body"><el-input v-model="search" placeholder="搜索用户名" clearable class="user-search" @input="userPage=1" /><el-table :data="paged"><el-table-column prop="username" label="用户" min-width="150" /><el-table-column label="状态" width="90"><template #default="{row}">{{!row.enabled?'已禁用':row.expires_at&&new Date(row.expires_at).getTime()<=Date.now()?'已到期':'已启用'}}</template></el-table-column><el-table-column label="余额 / 元" width="120"><template #default="{row}">{{yuan(row.balance_cents||0)}}</template></el-table-column><el-table-column prop="plan_name" label="套餐" min-width="160" /><el-table-column label="每节点限速" width="140"><template #default="{row}">{{row.plan_id?limitText(row.speed_mbps,'Mbps'):'—'}}</template></el-table-column><el-table-column label="消耗额度 / 总额度" min-width="200"><template #default="{row}">{{bytes(row.traffic_bytes)}} / {{row.plan_id?quotaText(row.quota_bytes):'未分配套餐'}}<div class="subtle">实际传输 {{bytes(row.actual_traffic_bytes??row.traffic_bytes)}}</div></template></el-table-column><el-table-column label="规则上限" width="100"><template #default="{row}">{{row.plan_id?limitText(row.max_rules):'—'}}</template></el-table-column><el-table-column label="操作" width="430"><template #default="{row}"><div class="user-row-actions"><el-button link type="primary" @click="edit(row)">编辑</el-button><el-button link type="primary" @click="credit(row)">充值</el-button><el-button link type="warning" :disabled="busy" @click="logoutUser(row)">强制退出</el-button><RouterLink class="text-link" :to="`/admin/orders?user_id=${row.id}`">查询订单</RouterLink><RouterLink class="text-link" :to="`/admin/users/${row.id}/forward_rules`">管理规则 ({{row.rule_count}})</RouterLink></div></template></el-table-column></el-table><el-pagination v-model:current-page="userPage" :page-size="25" :total="filtered.length" layout="prev, pager, next, total" class="user-pagination" /></div></section>
+<template><PageContent :loading="loading" :error="error"><section class="surface">
+  <div class="section-header users-header">
+    <strong>用户管理</strong>
+    <div class="user-tools">
+      <el-input v-model="search" placeholder="搜索用户名" aria-label="搜索用户名" clearable class="user-search" @input="userPage = 1" />
+      <el-button type="primary" @click="edit()"><Icon name="add" />创建用户</el-button>
+    </div>
+  </div>
+  <div class="section-body"><el-table :data="paged" row-key="id" empty-text="暂无匹配的用户"><el-table-column prop="username" label="用户" min-width="150" /><el-table-column label="状态" width="90"><template #default="{row}">{{!row.enabled?'已禁用':row.expires_at&&new Date(row.expires_at).getTime()<=Date.now()?'已到期':'已启用'}}</template></el-table-column><el-table-column label="余额 / 元" width="120"><template #default="{row}">{{yuan(row.balance_cents||0)}}</template></el-table-column><el-table-column prop="plan_name" label="套餐" min-width="160" /><el-table-column label="每节点限速" width="140"><template #default="{row}">{{row.plan_id?limitText(row.speed_mbps,'Mbps'):'—'}}</template></el-table-column><el-table-column label="消耗额度 / 总额度" min-width="200"><template #default="{row}">{{bytes(row.traffic_bytes)}} / {{row.plan_id?quotaText(row.quota_bytes):'未分配套餐'}}<div class="subtle">实际传输 {{bytes(row.actual_traffic_bytes??row.traffic_bytes)}}</div></template></el-table-column><el-table-column label="规则上限" width="100"><template #default="{row}">{{row.plan_id?limitText(row.max_rules):'—'}}</template></el-table-column>
+    <el-table-column label="操作" fixed="right" width="108" align="center">
+      <template #default="{row}">
+        <div class="user-row-actions">
+          <el-button link type="primary" @click="edit(row)">编辑</el-button>
+          <el-dropdown trigger="click" placement="bottom-end" :persistent="false">
+            <el-button link type="primary" aria-label="更多用户操作">更多 ▾</el-button>
+            <template #dropdown><el-dropdown-menu>
+              <el-dropdown-item @click="credit(row)">充值</el-dropdown-item>
+              <RouterLink :to="`/admin/users/${row.id}/forward_rules`" custom v-slot="{ href, navigate }">
+                <el-dropdown-item class="user-menu-link" @click="navigate()"><a :href="href" tabindex="-1" @click.stop="navigate">管理规则 ({{ row.rule_count }})</a></el-dropdown-item>
+              </RouterLink>
+              <RouterLink :to="`/admin/orders?user_id=${row.id}`" custom v-slot="{ href, navigate }">
+                <el-dropdown-item class="user-menu-link" @click="navigate()"><a :href="href" tabindex="-1" @click.stop="navigate">查询订单</a></el-dropdown-item>
+              </RouterLink>
+              <el-dropdown-item divided :disabled="busy" @click="logoutUser(row)">强制退出</el-dropdown-item>
+            </el-dropdown-menu></template>
+          </el-dropdown>
+        </div>
+      </template>
+    </el-table-column>
+  </el-table><el-pagination v-model:current-page="userPage" :page-size="25" :total="filtered.length" layout="prev, pager, next, total" :pager-count="5" class="user-pagination" /></div></section>
  <el-dialog v-model="dialog" :title="editID?'编辑用户':'创建用户'" width="680px" top="4vh" class="managed-form-dialog"><el-form label-position="top">
   <el-form-item label="用户名"><el-input v-model="form.username" /></el-form-item><el-form-item :label="editID?'新密码（留空不修改）':'密码（至少 12 字节）'"><el-input v-model="form.password" type="password" show-password /></el-form-item>
   <el-form-item label="套餐"><el-select :model-value="form.plan_id" @update:model-value="selectPlan($event)" filterable><el-option label="未分配套餐" :value="0" /><el-option v-for="p in plans" :key="p.id" :label="p.name+(p.enabled?'':'（停用）')" :value="p.id" /></el-select><span class="field-tip">分配或更换套餐时复制初始设置，已有用户不随套餐修改。同套餐续费保留个人设置并重置已用流量。</span></el-form-item>
@@ -55,3 +84,17 @@ async function save(){await run(async()=>{
   <el-form-item label="启用账号"><el-switch v-model="form.enabled" /></el-form-item>
  </el-form><template #footer><el-button @click="dialog=false">取消</el-button><el-button type="primary" :loading="busy" @click="save">保存用户</el-button></template></el-dialog>
 <el-dialog v-model="rechargeDialog" title="管理员充值余额" width="500px"><p>{{rechargeUser?.username}} · 当前余额 {{yuan(rechargeUser?.balance_cents||0)}} 元</p><el-form label-position="top"><el-form-item label="充值金额 / 元"><el-input v-model="recharge.amount" inputmode="decimal" /></el-form-item><el-form-item label="充值备注"><el-input v-model="recharge.note" type="textarea" :rows="2" maxlength="300" placeholder="填写充值原因或线下收款说明" /></el-form-item></el-form><p class="field-tip">确认后立即增加余额，并记录操作管理员、金额和备注。</p><template #footer><el-button @click="rechargeDialog=false">取消</el-button><el-button type="primary" :loading="busy" @click="saveCredit">确认充值</el-button></template></el-dialog></PageContent></template>
+
+<style scoped>
+.users-header { flex-wrap: wrap; gap: 10px 16px; }
+.user-tools { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.user-tools .user-search { width: 220px; min-width: 0; margin: 0; }
+.user-row-actions { justify-content: center; gap: 4px; }
+.user-row-actions .el-button.is-link { min-height: 32px; }
+.user-menu-link { padding: 0; }
+.user-menu-link a { display: block; width: 100%; padding: 5px 16px; }
+@media (max-width: 580px) {
+  .user-tools { width: 100%; }
+  .user-tools .user-search { flex: 1; max-width: none; }
+}
+</style>

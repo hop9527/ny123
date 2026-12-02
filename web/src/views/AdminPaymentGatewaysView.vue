@@ -20,7 +20,14 @@ async function remove(method:PaymentMethod){try{await ElMessageBox.confirm('删�
 <template><PageContent :loading="loading" :error="error">
  <section class="surface"><div class="section-header"><strong>支付方式</strong><el-button type="primary" @click="edit()">添加支付方式</el-button></div><div class="section-body">
   <p class="field-tip">支付接口负责对接，支付方式负责展示。可为同一接口创建多个支付方式，分别使用不同商户配置。</p>
-  <el-table :data="methods" empty-text="暂无支付方式"><el-table-column prop="name" label="名称" min-width="170"/><el-table-column label="支付接口" min-width="160"><template #default="{row}">{{interfaces.find(d=>d.id===row.interface)?.name||row.interface}}</template></el-table-column><el-table-column label="状态" width="100"><template #default="{row}"><el-tag :type="row.enabled?'success':'info'">{{row.enabled?'启用':'停用'}}</el-tag></template></el-table-column><el-table-column prop="sort_order" label="排序" width="90"/><el-table-column label="操作" width="140"><template #default="{row}"><el-button link type="primary" @click="edit(row)">编辑</el-button><el-button link type="danger" @click="remove(row)">删除</el-button></template></el-table-column></el-table>
+  <el-table :data="methods" empty-text="暂无支付方式"><el-table-column prop="name" label="名称" min-width="170" show-overflow-tooltip/><el-table-column label="支付接口" min-width="160"><template #default="{row}">{{interfaces.find(d=>d.id===row.interface)?.name||row.interface}}</template></el-table-column><el-table-column label="状态" width="100"><template #default="{row}"><el-tag :type="row.enabled?'success':'info'">{{row.enabled?'启用':'停用'}}</el-tag></template></el-table-column><el-table-column prop="sort_order" label="排序" width="90"/><el-table-column label="操作" fixed="right" width="108" align="center">
+          <template #default="{row}">
+            <div class="table-action-buttons">
+              <el-button link type="primary" @click="edit(row)">编辑</el-button>
+              <el-button link type="danger" @click="remove(row)">删除</el-button>
+            </div>
+          </template>
+        </el-table-column></el-table>
   <el-pagination v-model:current-page="page" :page-size="50" :total="total" layout="prev, pager, next, total" class="user-pagination" @current-change="refresh"/>
  </div></section>
  <el-dialog v-model="dialog" :title="editID?'编辑支付方式':'添加支付方式'" width="620px" class="managed-form-dialog"><el-form label-position="top" @submit.prevent="save">

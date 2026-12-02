@@ -24,7 +24,8 @@ const server=http.createServer((req,res)=>{
    return route.fulfill({json:{site_name:'Nekopass'}});
   });
   await page.goto('http://127.0.0.1:'+server.address().port+'/admin/nodes');
-  await page.getByRole('row').filter({hasText:'配置测试节点'}).getByRole('button',{name:'编辑',exact:true}).click();
+  await page.getByRole('button',{name:'配置测试节点的更多操作'}).click();
+  await page.getByRole('menuitem',{name:'编辑',exact:true}).click();
   let parent=page.getByRole('dialog',{name:'编辑节点',exact:true});
   const field=(container,label)=>container.getByText(label,{exact:true}).locator('..');
   const input=(container,label)=>field(container,label).locator('input').first();

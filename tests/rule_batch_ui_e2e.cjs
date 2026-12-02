@@ -56,7 +56,7 @@ const rules=[1,2,3,4].map(id=>({id,user_id:2,node_id:10,node_name:'入口一',eg
    await selectField(ruleDialog,'入口','入口一');await inspectUDP(ruleDialog,true);await cancelRule(ruleDialog);
    await rows().nth(0).getByRole('button',{name:'编辑规则',exact:true}).click();ruleDialog=page.getByRole('dialog',{name:'编辑规则',exact:true});await inspectUDP(ruleDialog,true);await cancelRule(ruleDialog);
    await rows().nth(2).getByRole('button',{name:'编辑规则',exact:true}).click();ruleDialog=page.getByRole('dialog',{name:'编辑规则',exact:true});await inspectUDP(ruleDialog,false);await cancelRule(ruleDialog);
-   await rows().nth(2).getByRole('button',{name:'复制规则',exact:true}).click();ruleDialog=page.getByRole('dialog',{name:'添加规则',exact:true});
+   await rows().nth(2).getByRole('button',{name:'更多规则操作'}).click();await page.getByRole('menuitem',{name:'复制规则',exact:true}).click();ruleDialog=page.getByRole('dialog',{name:'添加规则',exact:true});
    await ruleDialog.getByRole('button',{name:'确定',exact:true}).click();await page.getByText('此节点禁止创建新的 UDP 入站规则，请选择其他入口',{exact:true}).waitFor();assert.equal(calls.length,0);await cancelRule(ruleDialog);
    await select([0,1]);let dlg=await open();
    await option(dlg,'batch-rule-egress','#0 不使用隧道，直接转发');

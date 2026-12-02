@@ -317,8 +317,8 @@ func TestHelperConfiguration(t *testing.T) {
 }
 
 func TestRootShellLookup(t *testing.T) {
-	passwd := "daemon:x:1:1::/usr/sbin:/usr/sbin/nologin\r\nroot:x:0:0:root:/root:/usr/bin/zsh\nuser:x:1000:1000::/home/u:/bin/bash\n"
-	if got := rootShellField([]byte(passwd)); got != "/usr/bin/zsh" {
+	accountEntries := "daemon:x:1:1::/usr/sbin:/usr/sbin/nologin\r\nroot:x:0:0:root:/root:/usr/bin/zsh\nuser:x:1000:1000::/home/u:/bin/bash\n"
+	if got := rootShellField([]byte(accountEntries)); got != "/usr/bin/zsh" {
 		t.Fatalf("root shell %q", got)
 	}
 	if got := rootShellField([]byte("rootless:x:0:0::/:/bin/sh\n")); got != "" {
