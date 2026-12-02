@@ -298,18 +298,43 @@ func TestNodeJoinCommandNeedsPanelURL(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "HTTPS 面板地址") {
 		t.Fatalf("missing panel URL explanation: %s", w.Body.String())
 	}
-	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/nodes/%d/join-token/reset", node), "POST", map[string]any{}), 409)
-	var token string
-	if err := f.p.QueryRow(t.Context(), "SELECT join_token FROM nodes WHERE id=$1", node).Scan(&token); err != nil || token != "" {
-		t.Fatal("refused command created a join token", err)
+	joinToken := func() string {
+		var token string
+		if err := f.p.QueryRow(t.Context(), "SELECT join_token FROM nodes WHERE id=$1", node).Scan(&token); err != nil {
+			t.Fatal(err)
+		}
+		return token
 	}
-	// A test panel without TLS works for plain HTTP requests.
+	if joinToken() != "" {
+		t.Fatal("refused command created a join token")
+	}
+	// A reset still replaces the token, so that a leaked command stops
+	// working at once, and says why there is no new command.
+	reset := fmt.Sprintf("admin/nodes/%d/join-token/reset", node)
+	answer := decodeJoinAnswer(t, f.request(f.admin, reset, "POST", map[string]any{}))
+	if answer.Command != "" || !strings.Contains(answer.Warning, "HTTPS 面板地址") || answer.NodeID != node {
+		t.Fatalf("reset without a panel URL answered %+v", answer)
+	}
+	first := joinToken()
+	if first == "" {
+		t.Fatal("reset without a panel URL kept no join token")
+	}
+	decodeJoinAnswer(t, f.request(f.admin, reset, "POST", map[string]any{}))
+	if again := joinToken(); again == "" || again == first {
+		t.Fatal("second reset did not replace the join token")
+	}
+	// A plain-HTTP panel URL cannot serve the installer's downloads: no
+	// command either.
 	if _, err := f.p.Exec(t.Context(), `UPDATE site_settings SET config=config||'{"panel_url":"http://192.0.2.10:8080"}'::jsonb WHERE id=1`); err != nil {
 		t.Fatal(err)
 	}
-	answer := decodeJoinAnswer(t, f.request(f.admin, path, "POST", map[string]any{}))
-	if !strings.HasPrefix(answer.Command, "bash <(curl -fsSL 'http://192.0.2.10:8080/install.sh') -t '") || !strings.HasSuffix(answer.Command, "' -u 'http://192.0.2.10:8080'") {
-		t.Fatalf("plain HTTP command %q", answer.Command)
+	securityStatus(t, f.request(f.admin, path, "POST", map[string]any{}), 409)
+	if _, err := f.p.Exec(t.Context(), `UPDATE site_settings SET config=config||'{"panel_url":"HTTPS://Panel.Example.test:8443/"}'::jsonb WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	answer = decodeJoinAnswer(t, f.request(f.admin, path, "POST", map[string]any{}))
+	if want := joinCommand("https://panel.example.test:8443", joinToken()); answer.Command != want || answer.Warning != "" {
+		t.Fatalf("command %q, want %q", answer.Command, want)
 	}
 	securityStatus(t, f.request(f.admin, "admin/nodes/999999999/install-command", "POST", map[string]any{}), 404)
 	release.Version = "dev"

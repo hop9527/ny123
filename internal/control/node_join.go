@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	pb "github.com/nekopass/nekopass/internal/protocol"
-	"github.com/nekopass/nekopass/internal/release"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -49,22 +47,6 @@ func joinCommand(panel, token string) string {
 	return "bash <(curl -fsSL " + shellQuote(panel+"/install.sh") + ") -t " + shellQuote(token) + " -u " + shellQuote(panel)
 }
 
-// joinPanelURL is the panel URL a connect command installs from and connects
-// through: the saved panel URL without its trailing slash. The installer and
-// the Agent come from this panel's own source build. HTTPS is required; an
-// http:// panel URL is accepted only when this request itself came over plain
-// HTTP, as on a test panel without TLS.
-func (s *Server) joinPanelURL(v SystemSettings, r *http.Request) (string, error) {
-	if !release.ValidCommit(release.Version) {
-		return "", errors.New("请先从 hop9527/ny123 部署面板和节点下载文件")
-	}
-	panel := strings.TrimRight(v.PanelURL, "/")
-	if panelControlEndpoint(panel) != "" && (httpsURL(panel, true) || panelURL(panel) && !s.requestHTTPS(r)) {
-		return panel, nil
-	}
-	return "", errors.New("请在系统设置中填写节点可以访问的 HTTPS 面板地址")
-}
-
 // nodeJoinCommand answers a node's connect command, creating the node's join
 // token on first use; reset replaces the token. {id} may be any server of the
 // node.
@@ -82,9 +64,10 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request, reset b
 		s.dbError(w, err)
 		return
 	}
-	panel, err := s.joinPanelURL(v, r)
-	if err != nil {
-		fail(w, 409, err.Error())
+	// A reset revokes a leaked command even when no new command can be shown.
+	panel, panelErr := nodePanelURL(v)
+	if panelErr != nil && !reset {
+		fail(w, 409, panelErr.Error())
 		return
 	}
 	tx, err := s.Pool.Begin(ctx)
@@ -122,7 +105,13 @@ func (s *Server) nodeJoinCommand(w http.ResponseWriter, r *http.Request, reset b
 	if reset {
 		slog.Info("node join token reset", "node_id", node, "admin_id", current(r).ID)
 	}
-	writeJSON(w, 200, map[string]any{"command": joinCommand(panel, token), "node_id": node, "existing_node": bound})
+	answer := map[string]any{"command": "", "node_id": node, "existing_node": bound}
+	if panelErr != nil {
+		answer["warning"] = panelErr.Error()
+	} else {
+		answer["command"] = joinCommand(panel, token)
+	}
+	writeJSON(w, 200, answer)
 }
 
 func (s *Server) resetNodeJoinToken(w http.ResponseWriter, r *http.Request) {
@@ -177,10 +166,10 @@ func (s *StreamServer) enroll(ctx context.Context, stream nodeTransport, token, 
 	case err != nil:
 		return controlStoreError(err)
 	}
-	slog.Info("server joined node", "node_id", node, "server_id", joined.id, "hostname", reportedHostname(report.Hostname), "created", joined.created, "peer_ip", peerIP)
+	slog.Info("server joined node", "node_id", node, "server_id", joined.id, "hostname", reportedHostname(report.Hostname), "created", joined.created, "fresh", joined.fresh, "peer_ip", peerIP)
 	// The answer carries no configuration: the Agent stores the credential
 	// and reconnects with it at once.
-	return stream.Send(&pb.ControlMessage{ServerCredential: joined.token})
+	return stream.Send(&pb.ControlMessage{ServerCredential: joined.token, FreshServer: joined.fresh})
 }
 
 // firstReport waits for a joining Agent's first report. Recv blocks until the

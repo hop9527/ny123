@@ -48,8 +48,9 @@ HELP
  cat <<'HELP'
 Nekopass Agent installer (Linux + systemd, run as root)
 
-Through the panel URL:
-  bash install-agent.sh -t NODE_TOKEN -u https://panel.example.com
+Through the panel URL (with a build that supports it; the panel's own
+command installs one):
+  bash install-agent.sh -t NODE_TOKEN -u https://panel.example.com -d https://mirror.example.com/releases -v VERSION
 
 Direct mode:
   bash install-agent.sh -s https://panel.example.com:9443 -t NODE_TOKEN \
@@ -59,8 +60,8 @@ Legacy installation credential (compatibility only):
   bash install-agent.sh -p https://panel.example.com -i INSTALL_TOKEN
 
   -u, --url URL                Panel URL https://host[:port][/path]: connect through it
-                               (wss://) and download from URL/downloads/ny123 unless -d;
-                               http:// (ws://) for test panels, which need an HTTPS -d
+                               (wss://; http:// gives ws:// for test panels). Needs -d
+                               with a build that connects through a panel URL
   -s, --server URL             https://host:port for public TLS; http://host:port for test h2c;
                                wss://host[:port][/path] through a panel URL
   -t, --token TOKEN            Node token, never a global management API key
@@ -141,8 +142,12 @@ valid_host() {
 # endpoint ws(s)://host[:port][/path]. No user, query or fragment.
 panel_url() {
  local pattern='^(https?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:([0-9]{1,5}))?((/[A-Za-z0-9._~-]*)*)$'
- [[ $1 =~ $pattern ]] || return 1
- local scheme=${BASH_REMATCH[1]} host=${BASH_REMATCH[2]} port=${BASH_REMATCH[4]} path=${BASH_REMATCH[5]} bare
+ # Scheme and host are case-insensitive: use them in lower case, as the panel
+ # does. The path is kept as given.
+ local raw=$1 scheme_part=${1%%://*}
+ [[ $raw == *://* ]] && raw="${scheme_part,,}://${raw#*://}"
+ [[ $raw =~ $pattern ]] || return 1
+ local scheme=${BASH_REMATCH[1]} host=${BASH_REMATCH[2],,} port=${BASH_REMATCH[4]} path=${BASH_REMATCH[5]} bare
  bare=${host#[}; bare=${bare%]}
  valid_host "$bare" || return 1
  if [[ $host == \[* ]]; then [[ $bare == *:* ]] || return 1; fi
@@ -159,7 +164,10 @@ if [[ -n $URL ]]; then
  # where to download from.
  if ((!UPGRADE_EXISTING)); then SERVER=$URL_SERVER; fi
  # Downloads need HTTPS: a plain-HTTP test panel needs --download-base.
- if ((!BASE_GIVEN)) && [[ $URL == https://* ]]; then DOWNLOAD_BASE="$URL/downloads/ny123"; fi
+ # Only a source-built installer matches the panel's own downloads; the
+ # default release cannot connect through a panel URL.
+ if ((!BASE_GIVEN)) && [[ $URL == https://* && -n $SOURCE_COMMIT ]]; then DOWNLOAD_BASE="$URL/downloads/ny123"; fi
+ [[ -n $SOURCE_COMMIT$BINARY_URL ]] || ((BASE_GIVEN)) || die '--url needs --download-base with a build that connects through a panel URL; copy the command from the panel instead'
  [[ -n $DOWNLOAD_BASE$BINARY_URL ]] || ((UPGRADE_EXISTING)) || die 'A plain-HTTP --url needs --download-base https://... for the downloads'
 fi
 if [[ -n $CONNECT_HOST ]]; then

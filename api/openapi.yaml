@@ -853,14 +853,14 @@ paths:
     post:
       security: [{session: []}, {httpSession: []}, {adminKey: []}]
       summary: Replace the node's join token; old connect commands stop adding servers, joined servers keep their own credentials
+      description: The token is replaced even when no command can be issued; the answer then has an empty command and a warning. Changing the node's key (PUT /admin/nodes/{id} with a new token) also removes the join token.
       responses:
         '200':
-          description: The new command
+          description: The new command, or an empty command with a warning
           content:
             application/json:
               schema: {$ref: '#/components/schemas/NodeJoinCommand'}
         '404': {$ref: '#/components/responses/Error'}
-        '409': {description: No usable panel URL or no source build}
   /node-install/redeem:
     post:
       security: [{installTicket: []}]
@@ -1544,9 +1544,10 @@ components:
       type: object
       required: [command, node_id, existing_node]
       properties:
-        command: {type: string}
+        command: {type: string, description: Empty when the panel cannot issue commands (see warning)}
         node_id: {type: integer, format: int64, description: The logical node}
         existing_node: {type: boolean, description: The node's first server is in use; new machines join as additional servers}
+        warning: {type: string, description: Set by a reset that replaced the join token while no command can be issued (no HTTPS panel URL or no source build)}
     IPRecoveryConfig:
       type: object
       additionalProperties: false

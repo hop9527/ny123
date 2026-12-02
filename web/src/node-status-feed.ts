@@ -11,6 +11,9 @@ export type FeedMode = 'connecting' | 'socket' | 'polling'
 
 const connectTimeout = 8000 // a socket that does not open in time is given up
 const answerTimeout = 15000 // a pull without an answer ends the socket
+// The panel closes a socket that is silent for 120 s; with a longer refresh
+// interval the page says it is still there between pulls.
+const keepaliveInterval = 50000
 const maxBackoff = 60000
 
 export function useStatusFeed(intervals: () => { foreground: number; background: number }) {
@@ -28,6 +31,7 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
   let answerTimer: ReturnType<typeof setTimeout> | undefined
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let keepaliveTimer: ReturnType<typeof setInterval> | undefined
 
   const delay = () => document.hasFocus() ? intervals().foreground : intervals().background
 
@@ -63,6 +67,8 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
       mode.value = 'socket'
       clearTimeout(pollTimer)
       pollTimer = undefined
+      clearInterval(keepaliveTimer)
+      keepaliveTimer = setInterval(() => { if (open && socket === ws && !document.hidden) ws.send('ping') }, keepaliveInterval)
       pull()
     }
     ws.onmessage = event => {
@@ -82,6 +88,7 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
       open = waiting = false
       clearTimeout(pullTimer)
       clearTimeout(answerTimer)
+      clearInterval(keepaliveTimer)
       if (disposed) return
       mode.value = 'polling'
       if (!polling && pollTimer === undefined) void poll()
@@ -170,6 +177,7 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
     window.removeEventListener('focus', focusChanged)
     window.removeEventListener('blur', focusChanged)
     for (const timer of [pullTimer, answerTimer, pollTimer, reconnectTimer]) clearTimeout(timer)
+    clearInterval(keepaliveTimer)
     socket?.close()
     socket = undefined
   })

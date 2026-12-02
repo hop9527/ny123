@@ -44,7 +44,7 @@ sudo nekopassctl agent configure
 sudo nekopassctl agent restart
 ```
 
-主控地址填写面板地址 `https://面板域名`（保存为 `wss://面板域名`），或直连地址：生产环境 `https://域名:端口`，证书由公共 CA 签发并覆盖该域名；测试环境 `http://IP:端口`。`NEKOPASS_SERVER` 未带协议的旧地址仍按 TLS 连接。也可以用新密钥重新执行安装命令。
+主控地址填写面板地址 `https://面板域名`（保存为 `wss://面板域名`），或直连地址：生产环境 `https://域名:端口`，证书由公共 CA 签发并覆盖该域名；测试环境 `http://IP:端口`。地址带端口且没有路径时，菜单会询问它是面板网址还是直连控制端口。`NEKOPASS_SERVER` 未带协议的旧地址（`IP:端口`）仍按 TLS 直连。也可以用新密钥重新执行安装命令。
 
 ## 升级
 

@@ -61,6 +61,22 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 				return err
 			}
 			credential = issued.token
+			if issued.fresh {
+				// Accounting kept from a server this machine no longer
+				// belongs to would be refused for the new one.
+				held, err := e.state.HasAccounting()
+				if err != nil {
+					return err
+				}
+				if held {
+					backup := e.state.Path() + ".before-join-" + time.Now().UTC().Format("20060102T150405Z")
+					if err = e.state.ResetForNewServer(backup); err != nil {
+						return err
+					}
+					slog.Warn("joined as a new server; archived the previous server's accounting and restarting", "backup", backup)
+					return ErrStateReset
+				}
+			}
 			slog.Info("server joined its node; reconnecting with its own credential")
 			continue
 		}
@@ -136,7 +152,10 @@ func (b *reconnectBackoff) delay() time.Duration {
 
 // credentialIssued ends a session in which the panel issued this server its
 // own credential after it connected with its node's join token.
-type credentialIssued struct{ token string }
+type credentialIssued struct {
+	token string
+	fresh bool
+}
 
 func (c *credentialIssued) Error() string { return "server credential issued" }
 
@@ -187,7 +206,7 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, token stri
 			if !credentialPattern.MatchString(token) {
 				return exchanged, errors.New("panel issued an invalid server credential")
 			}
-			return exchanged, &credentialIssued{token: token}
+			return exchanged, &credentialIssued{token: token, fresh: config.FreshServer}
 		}
 		e.acknowledge(report)
 		if !exchanged {

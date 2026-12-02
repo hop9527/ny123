@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -90,5 +91,68 @@ func TestNodeKeyVisibleToAdminAndStable(t *testing.T) {
 	p.QueryRow(ctx, "SELECT token,token_hash FROM nodes WHERE id=$1", node.ID).Scan(&saved, &digest)
 	if saved != node.Token || digest != Hash(node.Token) {
 		t.Fatal("legacy recovery rotated key")
+	}
+}
+
+// Changing a node's key locks out the machine that used it. The node's
+// connect command would let that machine join again and receive the new key,
+// so a key change resets the command too.
+func TestNodeKeyChangeResetsTheConnectCommand(t *testing.T) {
+	p := testDB(t)
+	ctx := context.Background()
+	aid, _ := testUser(t, p, 1024, 5, true)
+	session := Secret()
+	if _, e := p.Exec(ctx, "INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')", Hash(session), aid); e != nil {
+		t.Fatal(e)
+	}
+	s := New(p)
+	request := func(path, method string, body any) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(body)
+		r := httptest.NewRequest(method, "/api/v1/"+path, bytes.NewReader(b))
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: "nekopass_session_http", Value: session})
+		w := httptest.NewRecorder()
+		s.Handler(http.NotFoundHandler()).ServeHTTP(w, r)
+		return w
+	}
+	created := request("admin/nodes", "POST", map[string]string{"name": Secret()})
+	if created.Code != 200 {
+		t.Fatal(created.Code, created.Body.String())
+	}
+	var answer struct {
+		ID int64 `json:"id"`
+	}
+	json.Unmarshal(created.Body.Bytes(), &answer)
+	id := answer.ID
+	defer p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", id)
+	node, _, err := loadNodeInput(ctx, p, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	join := Secret()
+	if _, e := p.Exec(ctx, "UPDATE nodes SET join_token=$2,join_token_hash=$3 WHERE id=$1", id, join, Hash(join)); e != nil {
+		t.Fatal(e)
+	}
+	stored := func() string {
+		var v string
+		if e := p.QueryRow(ctx, "SELECT join_token FROM nodes WHERE id=$1", id).Scan(&v); e != nil {
+			t.Fatal(e)
+		}
+		return v
+	}
+	// Saving without a key change keeps the connect command.
+	path := "admin/nodes/" + strconv.FormatInt(id, 10)
+	if got := request(path, "PUT", node); got.Code != 200 {
+		t.Fatal(got.Code, got.Body.String())
+	}
+	if stored() != join {
+		t.Fatal("saving the node reset its connect command")
+	}
+	node.Token = Secret()
+	if got := request(path, "PUT", node); got.Code != 200 {
+		t.Fatal(got.Code, got.Body.String())
+	}
+	if stored() != "" {
+		t.Fatal("key change kept the old connect command")
 	}
 }

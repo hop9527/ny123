@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -313,5 +315,22 @@ func TestStatusIPSources(t *testing.T) {
 	}
 	if configuredStatusAddress("0.0.0.0") != "" || configuredStatusAddress("[::]") != "" || configuredStatusAddress("exit.example") != "exit.example" {
 		t.Fatal("incorrect configured address")
+	}
+}
+
+// A server reporting a sample time far in the future must not break the
+// status inventory, which encodes every server's boot time.
+func TestProbeBootTimeIgnoresImplausibleSampleTimes(t *testing.T) {
+	now := time.Now().Unix()
+	if got := probeBootTime(json.RawMessage(fmt.Sprintf(`{"sampled_at":%d,"uptime_seconds":3600,"uptime_ready":true}`, now))); got == nil || got.Unix() != now-3600 {
+		t.Fatalf("boot time %v", got)
+	}
+	for _, sample := range []int64{253402300800, math.MaxInt64, now + 2*86400} {
+		if got := probeBootTime(json.RawMessage(fmt.Sprintf(`{"sampled_at":%d,"uptime_seconds":0,"uptime_ready":true}`, sample))); got != nil {
+			t.Fatalf("sample time %d gave boot time %v", sample, got)
+		}
+	}
+	if validProbe(&pb.Probe{SampledAt: now + 2*86400}) {
+		t.Fatal("probe from the future accepted")
 	}
 }

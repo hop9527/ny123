@@ -56,6 +56,9 @@ class InstallerPanelURLTests(unittest.TestCase):
             ('https://panel.example.test:8443/nekopass//', 'https://panel.example.test:8443/nekopass', 'wss://panel.example.test:8443/nekopass'),
             ('https://[2001:db8::1]:8443', 'https://[2001:db8::1]:8443', 'wss://[2001:db8::1]:8443'),
             ('https://203.0.113.5', 'https://203.0.113.5', 'wss://203.0.113.5'),
+            # Scheme and host are case-insensitive; the path keeps its case.
+            ('HTTPS://NY333.FluxAPI.pro/Panel', 'https://ny333.fluxapi.pro/Panel', 'wss://ny333.fluxapi.pro/Panel'),
+            ('Https://[2001:DB8::1]', 'https://[2001:db8::1]', 'wss://[2001:db8::1]'),
         ]:
             with self.subTest(url=url):
                 output = self.dry_run('-t', 'fixture-node-token', '-u', url)
@@ -68,6 +71,15 @@ class InstallerPanelURLTests(unittest.TestCase):
         self.assertIn('needs --download-base', output)
         output = self.dry_run('-t', 'fixture-node-token', '-u', 'http://192.0.2.10:8080', '-d', 'https://mirror.example.test/downloads/ny123')
         self.assertIn('control endpoint ws://192.0.2.10:8080', output)
+        self.assertNotIn('Download base:', output)
+
+    def test_release_installer_needs_a_download_base_for_urls(self):
+        # The default release build cannot connect through a panel URL.
+        output = self.dry_run('-t', 'fixture-node-token', '-u', 'https://panel.example.test', script=self.release, ok=False)
+        self.assertIn('--url needs --download-base', output)
+        output = self.dry_run('-t', 'fixture-node-token', '-u', 'https://panel.example.test', '-d', 'https://mirror.example.test/releases',
+                              script=self.release)
+        self.assertIn('control endpoint wss://panel.example.test', output)
         self.assertNotIn('Download base:', output)
 
     def test_download_base_option_wins(self):
@@ -164,11 +176,20 @@ class InstallerPanelURLTests(unittest.TestCase):
             p = subprocess.run([sys.executable, '-c', code, raw], capture_output=True, timeout=30)
             return p.stdout.decode().strip() if p.returncode == 0 else None
         for raw, saved in [('https://ny333.fluxapi.pro/', 'wss://ny333.fluxapi.pro'), ('https://panel.example.test/nekopass', 'wss://panel.example.test/nekopass'),
-                           ('http://192.0.2.10:8080', 'http://192.0.2.10:8080'), ('http://192.0.2.10', 'ws://192.0.2.10'),
-                           ('wss://panel.example.test:8443', 'wss://panel.example.test:8443'), ('https://control.example.test:9443', 'https://control.example.test:9443'),
-                           ('192.0.2.10:9443', '192.0.2.10:9443')]:
+                           ('HTTPS://Panel.Example.test/Nekopass', 'wss://panel.example.test/Nekopass'), ('http://192.0.2.10', 'ws://192.0.2.10'),
+                           ('wss://panel.example.test:8443', 'wss://panel.example.test:8443'), ('192.0.2.10:9443', '192.0.2.10:9443'),
+                           ('https://panel.example.test:8443/nekopass', 'wss://panel.example.test:8443/nekopass'),
+                           # With a port and no path it may be a panel URL or a direct
+                           # control port: the menu asks which.
+                           ('http://192.0.2.10:8080', '?ws://192.0.2.10:8080\thttp://192.0.2.10:8080'),
+                           ('https://control.example.test:9443/', '?wss://control.example.test:9443\thttps://control.example.test:9443')]:
             self.assertEqual(configure(raw), saved, raw)
-        for raw in ['panel.example.test', 'https://user@panel.example.test', 'https://panel.example.test?x', 'https://control.example.test:9443/x',
+        choose = menu.split(" if [[ $server == '?'* ]]; then\n", 1)[1].split('\n fi\n', 1)[0]
+        for answer, saved in [('', 'wss://control.example.test:9443'), ('1', 'wss://control.example.test:9443'), ('2', 'https://control.example.test:9443')]:
+            script = 'fail() { echo "$1"; }; f() { local server=$1\n' + choose + '\n printf %s "$server"; }; f "$1"'
+            p = subprocess.run([BASH, '-c', script, '_', configure('https://control.example.test:9443')], input=(answer + '\n').encode(), capture_output=True, timeout=30)
+            self.assertTrue(p.stdout.decode().endswith(saved), (answer, p.stdout))
+        for raw in ['panel.example.test', 'https://user@panel.example.test', 'https://panel.example.test?x',
                     'ftp://panel.example.test', 'https://panel.example.test:0', 'https://panel example.test']:
             self.assertIsNone(configure(raw), raw)
 

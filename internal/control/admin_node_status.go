@@ -145,7 +145,10 @@ func probeBootTime(metrics json.RawMessage) *time.Time {
 		UptimeSeconds int64 `json:"uptime_seconds"`
 		UptimeReady   bool  `json:"uptime_ready"`
 	}
-	if len(metrics) == 0 || json.Unmarshal(metrics, &p) != nil || !p.UptimeReady || p.SampledAt <= 0 || p.UptimeSeconds < 0 || p.UptimeSeconds >= p.SampledAt {
+	// Agents report the sample time; a value far in the future would also
+	// make the timestamp unencodable and fail the whole inventory.
+	if len(metrics) == 0 || json.Unmarshal(metrics, &p) != nil || !p.UptimeReady || p.SampledAt <= 0 || p.UptimeSeconds < 0 || p.UptimeSeconds >= p.SampledAt ||
+		p.SampledAt > time.Now().Add(24*time.Hour).Unix() {
 		return nil
 	}
 	boot := time.Unix(p.SampledAt-p.UptimeSeconds, 0).UTC()

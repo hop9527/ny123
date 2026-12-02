@@ -4,7 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from './api'
 import { copyText } from './clipboard'
 
-type JoinCommand = { command: string; node_id: number; existing_node: boolean }
+// warning: why no command can be shown (the token was still created or reset).
+type JoinCommand = { command: string; node_id: number; existing_node: boolean; warning?: string }
 
 const props = defineProps<{ nodeId: number; exit: boolean }>()
 const answer = ref<JoinCommand>(), error = ref(''), loading = ref(true), resetting = ref(false)
@@ -45,7 +46,11 @@ async function reset() {
     await ElMessageBox.confirm('重置后，之前复制的对接命令不能再加入服务器；已加入的服务器使用各自的凭据，保持连接，不受影响。', '重置对接命令', { type: 'warning', confirmButtonText: '重置', cancelButtonText: '取消' })
   } catch { return }
   resetting.value = true
-  try { await load(true); ElMessage.success('对接命令已重置，请复制新命令') }
+  try {
+    await load(true)
+    error.value = ''
+    ElMessage.success(answer.value?.warning ? '对接命令已重置；旧命令已失效' : '对接命令已重置，请复制新命令')
+  }
   catch (e) { ElMessage.error((e as Error).message) }
   finally { resetting.value = false }
 }
@@ -55,11 +60,12 @@ async function reset() {
   <section class="join-command" aria-label="对接命令">
     <div class="join-command-head">
       <strong>对接命令</strong>
-      <el-button v-if="answer" link type="danger" :loading="resetting" @click="reset">重置对接命令</el-button>
+      <!-- A reset revokes a leaked command even while no new command can be shown. -->
+      <el-button v-if="!loading" link type="danger" :loading="resetting" @click="reset">重置对接命令</el-button>
     </div>
     <p class="field-tip">在服务器上以 root 运行此命令，服务器会自动加入本节点；重新运行可升级。</p>
     <el-skeleton v-if="loading" :rows="2" animated />
-    <el-alert v-else-if="error" type="warning" :closable="false" show-icon :title="error">
+    <el-alert v-else-if="error || answer?.warning" type="warning" :closable="false" show-icon :title="error || answer?.warning">
       <RouterLink class="text-link" to="/admin/settings">前往系统设置</RouterLink>
     </el-alert>
     <template v-else-if="answer">

@@ -79,14 +79,43 @@ function encode(value: StatusPrefs[keyof StatusPrefs]) {
   return typeof value === 'object' ? JSON.stringify(value) : typeof value === 'boolean' ? (value ? '1' : '0') : String(value)
 }
 
-// savePrefs stores the preferences that differ from the defaults.
-export function savePrefs(p: StatusPrefs) {
+// The stored form of each preference; null for a default value.
+export type PrefsSnapshot = Record<keyof StatusPrefs, string | null>
+
+export function snapshotPrefs(p: StatusPrefs): PrefsSnapshot {
   const defaults: StatusPrefs = { view: 'cards', node: 0, sort: 'default', desc: false, title: 'name', order: {}, notes: {},
     foreground: intervalLimits.foreground.fallback, background: intervalLimits.background.fallback }
+  const out = {} as PrefsSnapshot
   for (const key of Object.keys(defaults) as (keyof StatusPrefs)[]) {
     const value = encode(p[key])
-    write(key, value === encode(defaults[key]) ? null : value)
+    out[key] = value === encode(defaults[key]) ? null : value
   }
+  return out
+}
+
+// savePrefs stores what changed since last, the snapshot this page last
+// loaded or saved, and returns the new snapshot. Another tab may have changed
+// the stored values meanwhile: keys this page did not change are left alone,
+// and notes and manual orders get only this page's per-entry changes.
+export function savePrefs(p: StatusPrefs, last: PrefsSnapshot = snapshotPrefs(loadPrefs())): PrefsSnapshot {
+  const next = snapshotPrefs(p)
+  for (const key of Object.keys(next) as (keyof StatusPrefs)[]) {
+    if (next[key] === last[key]) continue
+    if (key === 'notes' || key === 'order') {
+      const before = (JSON.parse(last[key] ?? '{}') ?? {}) as Record<string, unknown>
+      const after = p[key] as Record<string, unknown>
+      const stored: Record<string, unknown> = key === 'notes' ? record(readJSON(key), isNote) : record(readJSON(key), isOrder)
+      for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+        if (JSON.stringify(before[id]) === JSON.stringify(after[id])) continue
+        if (after[id] === undefined) delete stored[id]
+        else stored[id] = after[id]
+      }
+      write(key, Object.keys(stored).length ? JSON.stringify(stored) : null)
+    } else {
+      write(key, next[key])
+    }
+  }
+  return next
 }
 
 // clearPrefs removes everything this page stored in the browser.
@@ -123,7 +152,7 @@ function ipv6Key(ip = '') {
   const [head, tail = ''] = ip.split('::')
   const left = head ? head.split(':') : [], right = tail ? tail.split(':') : []
   const groups = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left
-  return groups.length === 8 ? groups.map(g => g.padStart(4, '0')).join('') : undefined
+  return groups.length === 8 ? groups.map(g => g.toLowerCase().padStart(4, '0')).join('') : undefined
 }
 
 function bootKey(s: StatusServer) {
@@ -149,7 +178,9 @@ export function sortServers(servers: StatusServer[], mode: SortMode, desc: boole
   return list.sort((a, b) => {
     const x = key(a.server), y = key(b.server)
     if (x === undefined || y === undefined) return x === y ? a.index - b.index : x === undefined ? 1 : -1
-    const c = typeof x === 'string' ? collator.compare(x, String(y)) : x - (y as number)
+    // IPv6 keys are fixed-width hex: a numeric collator would read "2a01"
+    // as the number 2 and place it before "2400".
+    const c = typeof x !== 'string' ? x - (y as number) : mode === 'ipv6' ? (x < String(y) ? -1 : x > String(y) ? 1 : 0) : collator.compare(x, String(y))
     return (desc ? -c : c) || a.index - b.index
   }).map(e => e.server)
 }

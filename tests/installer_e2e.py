@@ -2,7 +2,7 @@
 Requires release assets at /tmp/nekopass-oss and installer in that tree.
 Never overwrites the normal nekopass-agent service or its state.
 """
-import functools,http.server,json,os,pathlib,secrets,shlex,ssl,subprocess,threading,time,urllib.error
+import functools,http.server,json,os,pathlib,secrets,ssl,subprocess,threading,time,urllib.error
 os.environ.setdefault('NEKOPASS_E2E_BASE','http://127.0.0.1:18080/api/v1/')
 from e2e import api,wait
 PANEL=os.environ['NEKOPASS_E2E_BASE'].removesuffix('/api/v1/').rstrip('/')
@@ -34,17 +34,20 @@ def main():
   cfg={**original,'panel_url':PANEL,'agent_host':'127.0.0.1','agent_port':19443,'agent_transport':'plain','installer_url':BASE+'/install-agent.sh','release_base_url':BASE+'/releases','agent_version':os.environ.get('NEKOPASS_INSTALL_VERSION','v0.11.0')}
   api('admin/settings',cfg,'PUT')
   created=api('admin/nodes',{'name':'installer-e2e-'+secrets.token_hex(4)},'POST');node=created['id']
-  generated=api('admin/nodes/'+str(node)+'/install-command',{},'POST')
-  assert generated['command'].startswith('wget ') and created['token'] in generated['command']
-  assert '--panel-url' not in generated['command']
+  # The panel's connect command (bash <(curl …/install.sh) -t … -u …) needs an
+  # HTTPS panel URL and a source build; this plain-HTTP test panel has neither.
+  try:
+   api('admin/nodes/'+str(node)+'/install-command',{},'POST');raise AssertionError('connect command issued for a plain-HTTP panel URL')
+  except urllib.error.HTTPError as e:
+   assert e.code==409,e.code
+  # This release-asset test therefore installs with the direct endpoint.
+  upgrade=['--server','http://127.0.0.1:19443','--token',created['token'],'--download-base',BASE+'/releases','--version',cfg['agent_version']]
   # Download failures must not leave a partial installation.
   bad=command('--server','http://127.0.0.1:19443','--token',created['token'],'--binary-url',BASE+'/missing-binary',ok=False)
   assert not ROOT.exists()
-  # Exercise the panel's download wrapper too. The local artifact
-  # fixture uses the test CA; a public OSS endpoint uses the system trust store.
-  wrapper=generated['command'].replace('wget ', 'wget --ca-certificate='+CA+' ',1).replace('bash nekopass-install-agent.sh ', 'bash nekopass-install-agent.sh --service-name '+SERVICE+' ',1)
-  installed=subprocess.run(['bash','-c',wrapper],env={**os.environ,'CURL_CA_BUNDLE':CA},capture_output=True,text=True,timeout=180)
-  assert installed.returncode==0, installed.stdout+installed.stderr
+  # The local artifact fixture uses the test CA; a public OSS endpoint uses
+  # the system trust store.
+  command(*upgrade)
   info=lambda:next(n for n in api('admin/nodes') if n['id']==node)
   wait(lambda:info()['online'] and info()['applied_revision']>0)
   assert info()['token']==created['token']
@@ -53,9 +56,6 @@ def main():
   assert 'NEKOPASS_PANEL_URL=' not in original_env.decode()
   assert subprocess.check_output([str(BIN),'-version'],text=True).startswith('nekopass-agent '+cfg['agent_version']+' linux/amd64')
   print('PASS download without checksum files, persistent node key, enrollment and isolated systemd start',flush=True)
-  new=api('admin/nodes/'+str(node)+'/install-command',{},'POST')
-  upgrade=shlex.split(new['command'].split(' && bash nekopass-install-agent.sh ',1)[1])
-  assert new['existing_node']
   command(*upgrade)
   wait(lambda:info()['online'] and not info()['sync_error'])
   assert (ROOT/'agent.env').read_bytes()==original_env

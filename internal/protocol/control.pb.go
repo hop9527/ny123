@@ -1613,8 +1613,14 @@ type ControlMessage struct {
 	ServerCredential string `protobuf:"bytes,12,opt,name=server_credential,json=serverCredential,proto3" json:"server_credential,omitempty"`
 	// Terminal sessions an administrator opened on this server.
 	TerminalRequests []*TerminalRequest `protobuf:"bytes,13,rep,name=terminal_requests,json=terminalRequests,proto3" json:"terminal_requests,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// With server_credential: the credential belongs to a server this machine
+	// was not bound to before (a new server, or the node's unused first one).
+	// Accounting the machine kept from a previous server (e.g. one an
+	// administrator deleted) must not be reported for it, so an Agent holding
+	// such state archives it and restores from the panel.
+	FreshServer   bool `protobuf:"varint,14,opt,name=fresh_server,json=freshServer,proto3" json:"fresh_server,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ControlMessage) Reset() {
@@ -1736,6 +1742,13 @@ func (x *ControlMessage) GetTerminalRequests() []*TerminalRequest {
 		return x.TerminalRequests
 	}
 	return nil
+}
+
+func (x *ControlMessage) GetFreshServer() bool {
+	if x != nil {
+		return x.FreshServer
+	}
+	return false
 }
 
 type TerminalRequest struct {
@@ -4028,7 +4041,7 @@ const file_api_control_proto_rawDesc = "" +
 	"\vquota_epoch\x18\x05 \x01(\x03R\n" +
 	"quotaEpoch\x12!\n" +
 	"\fexpires_unix\x18\x06 \x01(\x03R\vexpiresUnix\x12\x1a\n" +
-	"\bprotocol\x18\a \x01(\tR\bprotocol\"\xaf\x05\n" +
+	"\bprotocol\x18\a \x01(\tR\bprotocol\"\xd2\x05\n" +
 	"\x0eControlMessage\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12-\n" +
 	"\x05users\x18\x02 \x03(\v2\x17.nekopass.v1.UserPolicyR\x05users\x12'\n" +
@@ -4043,7 +4056,8 @@ const file_api_control_proto_rawDesc = "" +
 	" \x01(\v2\x19.nekopass.v1.StateRestoreR\fstateRestore\x12*\n" +
 	"\x11forget_rule_usage\x18\v \x03(\x03R\x0fforgetRuleUsage\x12+\n" +
 	"\x11server_credential\x18\f \x01(\tR\x10serverCredential\x12I\n" +
-	"\x11terminal_requests\x18\r \x03(\v2\x1c.nekopass.v1.TerminalRequestR\x10terminalRequests\"e\n" +
+	"\x11terminal_requests\x18\r \x03(\v2\x1c.nekopass.v1.TerminalRequestR\x10terminalRequests\x12!\n" +
+	"\ffresh_server\x18\x0e \x01(\bR\vfreshServer\"e\n" +
 	"\x0fTerminalRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x16\n" +

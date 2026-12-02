@@ -1,7 +1,6 @@
 package control
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http/httptest"
@@ -30,39 +29,28 @@ func TestJoinCommandFormat(t *testing.T) {
 
 func TestJoinPanelURLRequiresHTTPS(t *testing.T) {
 	previous := release.Version
-	t.Cleanup(func() { release.Version = previous })
 	release.Version = testUpdateCommit
-	s := New(nil)
-	plain := httptest.NewRequest("POST", "http://panel.example.test/api/v1/admin/nodes/1/install-command", nil)
-	secure := httptest.NewRequest("POST", "https://panel.example.test/api/v1/admin/nodes/1/install-command", nil)
-	secure.TLS = &tls.ConnectionState{}
+	t.Cleanup(func() { release.Version = previous })
 	v := defaultSettings()
-	for _, c := range []struct {
-		panel string
-		r     string
-		want  string
-	}{
-		{"https://panel.example.test/", "secure", "https://panel.example.test"},
-		{"https://panel.example.test:8443", "plain", "https://panel.example.test:8443"},
-		// A test panel without TLS: only a plain HTTP request may use it.
-		{"http://192.0.2.10:8080", "plain", "http://192.0.2.10:8080"},
-		{"http://192.0.2.10:8080", "secure", ""},
-		{"", "secure", ""},
-		{"https://user@panel.example.test", "secure", ""},
+	for panel, want := range map[string]string{
+		"https://panel.example.test/":      "https://panel.example.test",
+		"https://panel.example.test:8443":  "https://panel.example.test:8443",
+		"Https://Panel.Example.TEST":       "https://panel.example.test",
+		"http://192.0.2.10:8080":           "",
+		"":                                 "",
+		"https://user@panel.example.test":  "",
+		"https://under_score.example.test": "",
+		"https://panel.example.test/sub":   "",
 	} {
-		v.PanelURL = c.panel
-		r := plain
-		if c.r == "secure" {
-			r = secure
-		}
-		got, err := s.joinPanelURL(v, r)
-		if got != c.want || (err == nil) != (c.want != "") {
-			t.Errorf("panel %q over %s: got %q, %v", c.panel, c.r, got, err)
+		v.PanelURL = panel
+		got, err := nodePanelURL(v)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("panel %q: got %q, %v", panel, got, err)
 		}
 	}
 	release.Version = "dev"
 	v.PanelURL = "https://panel.example.test"
-	if _, err := s.joinPanelURL(v, secure); err == nil || !strings.Contains(err.Error(), "ny123") {
+	if _, err := nodePanelURL(v); err == nil || !strings.Contains(err.Error(), "ny123") {
 		t.Fatalf("panel without a source build accepted: %v", err)
 	}
 }
@@ -209,6 +197,7 @@ type joinAnswer struct {
 	Command      string `json:"command"`
 	NodeID       int64  `json:"node_id"`
 	ExistingNode bool   `json:"existing_node"`
+	Warning      string `json:"warning"`
 }
 
 func decodeJoinAnswer(t *testing.T, w *httptest.ResponseRecorder) joinAnswer {
@@ -219,4 +208,30 @@ func decodeJoinAnswer(t *testing.T, w *httptest.ResponseRecorder) joinAnswer {
 		t.Fatal(err)
 	}
 	return answer
+}
+
+// Pruning many nodes must not corrupt the attempts kept for the others.
+func TestJoinGuardPruningKeepsCounts(t *testing.T) {
+	var g joinGuard
+	start := time.Now()
+	// Node 1: ten old attempts, then ten recent ones.
+	for i := range 10 {
+		g.allow(1, start.Add(time.Duration(i)*time.Millisecond))
+	}
+	for i := range 10 {
+		g.allow(1, start.Add(61*time.Second+time.Duration(i)*time.Millisecond))
+	}
+	// Enough other nodes to trigger pruning.
+	for id := int64(2); id < 1100; id++ {
+		g.allow(id, start.Add(62*time.Second))
+	}
+	now := start.Add(63 * time.Second)
+	for i := range maxJoinsPerMinute - 10 {
+		if !g.allow(1, now) {
+			t.Fatalf("join %d refused although only %d happened in the last minute", i+11, i+10)
+		}
+	}
+	if g.allow(1, now) {
+		t.Fatal("join above the limit allowed")
+	}
 }

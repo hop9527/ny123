@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -91,5 +93,129 @@ func TestMachinesJoinNodeThroughPanelURL(t *testing.T) {
 	}
 	if credential, _ := first.Credential(); credential != primary {
 		t.Fatal("first machine lost its credential")
+	}
+}
+
+// An administrator deletes a joined server. Its machine still holds the
+// node's join token and the deleted server's accounting: it re-joins as a new
+// server, archives that accounting, restarts and comes online, instead of
+// being refused forever for usage the new server never had.
+func TestDeletedServerRejoinsWithCleanAccounting(t *testing.T) {
+	dsn := os.Getenv("NEKOPASS_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated test database")
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil || !strings.HasSuffix(cfg.ConnConfig.Database, "_test") {
+		t.Fatal("requires *_test database")
+	}
+	ctx := context.Background()
+	pool, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err = store.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	join, primary := control.Secret(), control.Secret()
+	var node int64
+	if err = pool.QueryRow(ctx, "INSERT INTO nodes(name,token,token_hash,instance_id,last_seen,join_token,join_token_hash) VALUES($1,$2,$3,$4,now(),$5,$6) RETURNING id",
+		control.Secret(), primary, control.Hash(primary), control.Secret(), join, control.Hash(join)).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		pool.Exec(ctx, "DELETE FROM nodes WHERE parent_node_id=$1", node)
+		pool.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node)
+	}()
+	panel := httptest.NewServer(control.New(pool).Handler(http.NotFoundHandler()))
+	defer panel.Close()
+	endpoint := strings.Replace(panel.URL, "http://", "ws://", 1)
+	path := t.TempDir() + "/state.db"
+	run := func() (*State, chan error, context.CancelFunc) {
+		state, err := OpenState(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := NewEngine(state, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() {
+			err := Run(runCtx, e, endpoint, join)
+			e.Close()
+			state.Close()
+			done <- err
+		}()
+		return state, done, cancel
+	}
+	online := func(query string, args ...any) int64 {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			var id int64
+			if pool.QueryRow(ctx, query, args...).Scan(&id) == nil {
+				return id
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("server did not come online")
+		return 0
+	}
+	// The machine joins as an additional server (the first one is in use).
+	state, done, cancel := run()
+	first := online("SELECT id FROM nodes WHERE parent_node_id=$1 AND instance_id=$2 AND last_seen IS NOT NULL", node, state.Instance)
+	cancel()
+	<-done
+	// It holds accounting for its server; then an administrator deletes it.
+	state, err = OpenState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := state.Instance
+	if err = state.SaveUser(424242, DiskUser{Issued: 1000, Spent: 100, Traffic: 80, Charged: 80, Metered: true}); err != nil {
+		t.Fatal(err)
+	}
+	state.Close()
+	if _, err = pool.Exec(ctx, "DELETE FROM nodes WHERE id=$1", first); err != nil {
+		t.Fatal(err)
+	}
+	// The machine re-joins as a new server, archives the old accounting and
+	// stops so that it starts again with a clean engine.
+	_, done, cancel = run()
+	select {
+	case err = <-done:
+		if !errors.Is(err, ErrStateReset) {
+			t.Fatalf("Run ended with %v, want ErrStateReset", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("rejoining machine kept running with the deleted server's accounting")
+	}
+	cancel()
+	backups, _ := filepath.Glob(path + ".before-join-*")
+	if len(backups) != 1 {
+		t.Fatalf("previous state not backed up: %v", backups)
+	}
+	state, err = OpenState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, _ := state.LoadUsers()
+	pending, _ := state.RestorePending()
+	if len(users) != 0 || !pending || state.Instance != instance {
+		t.Fatalf("state not reset for the new server: users %v, restore pending %v", users, pending)
+	}
+	state.Close()
+	// After the restart it restores from the panel and comes online.
+	_, done, cancel = run()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	second := online("SELECT id FROM nodes WHERE parent_node_id=$1 AND instance_id=$2 AND last_seen IS NOT NULL AND id<>$3 AND sync_error NOT LIKE '%主控拒绝同步%'", node, instance, first)
+	if second == first {
+		t.Fatal("deleted server came back")
 	}
 }

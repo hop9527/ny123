@@ -352,6 +352,12 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 			s.dbError(w, e)
 			return
 		}
+		// A key is changed to lock a machine out. Its old connect command would
+		// let it join again and receive the new key, so the command is reset.
+		if _, e = tx.Exec(ctx, "UPDATE nodes SET join_token='',join_token_hash='' WHERE id=$1 AND join_token_hash<>''", id); e != nil {
+			s.dbError(w, e)
+			return
+		}
 	}
 	if !v.IngressEnabled {
 		// No rules use this node as ingress, so retire its unused outgoing links.

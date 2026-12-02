@@ -10,7 +10,7 @@ class MemoryStorage {
 const storage = new MemoryStorage()
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
 
-const { clearPrefs, loadPrefs, moveServer, savePrefs, serverSubtitle, serverTitle, shortStamp, sortServers, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
+const { clearPrefs, loadPrefs, moveServer, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, sortServers, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
 
 const server = (id, extra = {}) => ({ id, name: `server-${id}`, hostname: '', enabled: true, online: true, bound: true, terminal: false,
   reported_ipv4: '', reported_ipv6: '', peer_ip: '', boot_time: null, ...extra })
@@ -98,4 +98,37 @@ test('preferences are validated, stored only when changed and cleared completely
   storage.setItem('unrelated', 'kept')
   clearPrefs()
   assert.deepEqual(Object.keys(storage), ['unrelated'])
+})
+
+test('IPv6 addresses sort by value, not by digit runs', () => {
+  const list = ['2409:8a00::1', '240e:1::1', '2408:8000::1', '2A01:4F8::1', '2400:cb00::1'].map((ip, i) => server(i + 1, { reported_ipv6: ip }))
+  const order = sortServers(list, 'ipv6', false).map(s => s.reported_ipv6)
+  assert.deepEqual(order, ['2400:cb00::1', '2408:8000::1', '2409:8a00::1', '240e:1::1', '2A01:4F8::1'])
+  assert.deepEqual(sortServers(list, 'ipv6', true).map(s => s.reported_ipv6), [...order].reverse())
+})
+
+test('saving in one tab keeps notes and orders saved in another', () => {
+  clearPrefs()
+  // Two tabs load the same preferences.
+  const a = loadPrefs(), b = loadPrefs()
+  let lastA = snapshotPrefs(a), lastB = snapshotPrefs(b)
+  // Tab A adds a note and an order.
+  a.notes = { 22: '备用线路' }
+  a.order = { 10: [3, 1] }
+  lastA = savePrefs(a, lastA)
+  // Tab B, still holding no notes, changes only the view.
+  b.view = 'table'
+  lastB = savePrefs(b, lastB)
+  assert.deepEqual(loadPrefs().notes, { 22: '备用线路' }, 'note from the other tab kept')
+  assert.deepEqual(loadPrefs().order, { 10: [3, 1] }, 'order from the other tab kept')
+  assert.equal(loadPrefs().view, 'table')
+  // Tab B then adds its own note: both notes are stored.
+  b.notes = { 23: '主线路' }
+  lastB = savePrefs(b, lastB)
+  assert.deepEqual(loadPrefs().notes, { 22: '备用线路', 23: '主线路' })
+  // Tab A removes its note: only that one goes.
+  a.notes = {}
+  savePrefs(a, lastA)
+  assert.deepEqual(loadPrefs().notes, { 23: '主线路' })
+  clearPrefs()
 })

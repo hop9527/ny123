@@ -107,7 +107,9 @@ func (s *Server) advertisedEndpoint(protocol int32) string {
 	if plan.endpoint != "" {
 		return plan.endpoint
 	}
-	if protocol >= pb.PanelTransportVersion {
+	// Only an encrypted panel URL is offered: a plain-HTTP panel URL (a test
+	// panel) could move an Agent off TLS.
+	if protocol >= pb.PanelTransportVersion && strings.HasPrefix(plan.panelEndpoint, "wss://") {
 		return plan.panelEndpoint
 	}
 	return ""

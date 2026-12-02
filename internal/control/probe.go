@@ -5,6 +5,7 @@ import (
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"math"
 	"strings"
+	"time"
 )
 
 // userProbeHidden removes the machine description from probes shown to
@@ -32,6 +33,10 @@ func validProbe(p *pb.Probe) bool {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return false
 		}
+	}
+	// A sample from the far future would stay "newest" and freeze the probe.
+	if p.SampledAt > time.Now().Add(24*time.Hour).Unix() {
+		return false
 	}
 	if p.UptimeSeconds < 0 || len(p.BootId) > 128 || len(p.DiskDevice) > 128 || strings.ContainsAny(p.BootId+p.DiskDevice, "\r\n\x00") || len(p.NetworkCounters) > 128 {
 		return false

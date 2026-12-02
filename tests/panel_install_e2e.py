@@ -141,9 +141,12 @@ def main():
         api(opener(),'login',{'username':'admin','password':password},expected=401)
         client=opener();api(client,'login',{'username':'admin','password':new_password})
         node=api(client,'admin/nodes',{'name':'panel-install-node'})
-        command=api(client,'admin/nodes/'+str(node['id'])+'/install-command',{})
-        import shlex
-        connection_args=shlex.split(command['command'].split(' && bash nekopass-install-agent.sh ',1)[1])
+        # The connect command (bash <(curl …/install.sh) -t … -u …) needs an HTTPS
+        # panel URL and a source build: this plain-HTTP test panel refuses it,
+        # and the Agent is installed for the direct control port instead.
+        api(client,'admin/nodes/'+str(node['id'])+'/install-command',{},expected=409)
+        connection_args=['--server','http://127.0.0.1:29443','--token',node['token'],
+                         '--download-base',settings['release_base_url'],'--version',settings['agent_version']]
         # Use a private, verified HTTPS fixture for downloads, not a public OSS.
         handler=functools.partial(Quiet,directory=str(ROOT/'downloads'))
         server=http.server.ThreadingHTTPServer(('127.0.0.1',28443),handler)

@@ -88,10 +88,15 @@ func serveStatusSocket(ws *wsconn.Conn, answer func(context.Context) (message st
 			if err != nil {
 				return
 			}
-			if !text || string(data) != "pull" {
+			if !text {
 				continue
 			}
+			// Any text keeps the socket; the page sends "ping" between pulls
+			// when its refresh interval is longer than the idle timeout.
 			lastPull.Store(time.Now().UnixNano())
+			if string(data) != "pull" {
+				continue
+			}
 			select {
 			case pulls <- struct{}{}:
 			default: // one is pending; its answer serves both

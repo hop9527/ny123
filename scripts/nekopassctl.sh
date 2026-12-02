@@ -99,19 +99,33 @@ configure_agent() {
  local server token
  printf '主控地址（面板地址 https://panel.example.com，或直连 https://域名:端口、测试用 http://IP:端口）：'
  read -r server || return 1
- # A panel URL (no port) is saved as its WebSocket endpoint wss://host[/path];
- # host:port is a direct control port.
+ # A panel URL is saved as its WebSocket endpoint ws(s)://host[:port][/path];
+ # a bare host:port is a direct control port. https://host:port can be either:
+ # ask which (the Python answer is then "?<panel endpoint><TAB><direct>").
  server=$(python3 - "$server" <<'PY'
 import sys,urllib.parse
 raw=sys.argv[1];u=urllib.parse.urlsplit(raw if '://' in raw else '//'+raw)
 try:port=u.port
 except ValueError:sys.exit('主控端口无效')
-if not u.hostname or port==0 or u.netloc.endswith(':') or u.query or u.fragment or u.username or u.password or any(c in raw for c in '\r\n\0 \\?#'):sys.exit('主控地址格式无效')
-if u.scheme in ('ws','wss') or u.scheme in ('http','https') and port is None:print({'http':'ws','https':'wss'}.get(u.scheme,u.scheme)+'://'+u.netloc+u.path.rstrip('/'))
-elif u.scheme in ('','http','https') and port and u.path in ('','/'):print(raw)
+if not u.hostname or port==0 or u.netloc.endswith(':') or u.query or u.fragment or u.username or u.password or any(c in raw for c in '\r\n\0\t \\?#'):sys.exit('主控地址格式无效')
+scheme=u.scheme.lower();netloc=u.netloc.lower()
+panel={'http':'ws','https':'wss'}.get(scheme,scheme)+'://'+netloc+u.path.rstrip('/')
+if scheme in ('ws','wss') or scheme in ('http','https') and (port is None or u.path not in ('','/')):print(panel)
+elif scheme in ('http','https'):print('?'+panel+'\t'+scheme+'://'+netloc)
+elif scheme=='' and port and u.path in ('','/'):print(netloc)
 else:sys.exit('主控地址格式无效')
 PY
 ) || return 1
+ if [[ $server == '?'* ]]; then
+  local kind
+  printf '该地址带端口，请选择：1) 面板网址（经网站 WebSocket 连接，推荐）  2) 直连控制端口（gRPC）[1]：'
+  read -r kind || return 1
+  case "${kind:-1}" in
+   1) server=${server#?}; server=${server%%$'\t'*};;
+   2) server=${server#*$'\t'};;
+   *) fail '请输入 1 或 2。'; return 1;;
+  esac
+ fi
  printf '节点密钥（从后台节点编辑中复制，输入不回显）：'
  read -rs token || return 1
  printf '\n'

@@ -191,32 +191,38 @@ func panelURL(raw string) bool {
 	return httpsURL(raw, true) || strings.HasPrefix(raw, "http://") && httpsURL("https://"+strings.TrimPrefix(raw, "http://"), true)
 }
 
+// The installer accepts these hosts and paths in a panel URL.
+var installerPanelURL = regexp.MustCompile(`^https://(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:[0-9]{1,5})?$`)
+
+// normalizePanelURL lowercases the scheme and host of a panel URL and drops
+// trailing slashes; values it cannot parse are returned unchanged for
+// validation to refuse.
+func normalizePanelURL(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	u.Scheme, u.Host = strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	return u.String()
+}
+
 // nodePanelURL is the panel URL node commands use, without a trailing slash:
-// nodes download the installer from <panel>/install.sh and connect through
-// the panel URL. It must be HTTPS; a plain-HTTP panel URL is only accepted
-// for test installations, when the administrator also reaches the panel over
-// plain HTTP. The installer is the one built with this panel's commit.
-func (s *Server) nodePanelURL(v SystemSettings, r *http.Request) (string, error) {
-	panel := strings.TrimRight(v.PanelURL, "/")
-	if !httpsURL(panel, true) && (!panelURL(panel) || s.requestHTTPS(r)) {
+// nodes download the installer from <panel>/install.sh, then the Agent over
+// HTTPS, and connect through the panel URL. It must therefore be an HTTPS
+// URL the installer accepts, served by a source build of this panel.
+func nodePanelURL(v SystemSettings) (string, error) {
+	panel := normalizePanelURL(v.PanelURL)
+	if !httpsURL(panel, true) {
 		return "", errors.New("请在系统设置中填写节点可以访问的 HTTPS 面板地址")
+	}
+	if !installerPanelURL.MatchString(panel) {
+		return "", errors.New("面板地址只能包含字母、数字、点和连字符，请在系统设置中修改")
 	}
 	if !release.ValidCommit(release.Version) {
 		return "", errors.New("请先从 hop9527/ny123 部署面板和节点下载文件")
 	}
 	return panel, nil
-}
-
-// installReady checks that node install commands can be issued and returns
-// the panel URL they use. The direct Agent endpoint is optional.
-func (s *Server) installReady(v SystemSettings, r *http.Request) (string, error) {
-	if v.InstallerURL == "" || v.ReleaseBaseURL == "" {
-		return "", errors.New("请先配置安装文件下载地址")
-	}
-	if strings.Contains(strings.ToLower(v.InstallerURL), "your-oss.example.com") || strings.Contains(strings.ToLower(v.ReleaseBaseURL), "your-oss.example.com") {
-		return "", errors.New("请先在系统设置中填写实际安装文件下载地址")
-	}
-	return s.nodePanelURL(v, r)
 }
 func (s *Server) publicSite(w http.ResponseWriter, r *http.Request) {
 	v, e := s.readSettings(r.Context())
@@ -261,7 +267,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	v.PrivacyURL = strings.TrimSpace(v.PrivacyURL)
 	v.SiteName = strings.TrimSpace(v.SiteName)
-	v.PanelURL = strings.TrimRight(v.PanelURL, "/")
+	v.PanelURL = normalizePanelURL(v.PanelURL)
 	v.ReleaseBaseURL = strings.TrimRight(v.ReleaseBaseURL, "/")
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
@@ -438,13 +444,6 @@ func controlInstallServer(v SystemSettings) string {
 	return scheme + net.JoinHostPort(v.AgentHost, strconv.Itoa(v.AgentPort))
 }
 
-// installCommand installs a node that connects through the panel URL with
-// token. The installer (from <panel>/install.sh) downloads the Agent from
-// <panel>/downloads/ny123 and connects to wss://<panel host>.
-func installCommand(panel, token string) string {
-	return "bash <(curl -fsSL " + shellQuote(panel+"/install.sh") + ") -t " + shellQuote(token) + " -u " + shellQuote(panel)
-}
-
 // upgradeCommand moves an installed node to this panel's commit in place,
 // keeping its identity, connection settings and state. The installer
 // requires root, so the command needs no sudo.
@@ -489,7 +488,7 @@ func (s *Server) nodeUpgradeCommand(w http.ResponseWriter, r *http.Request) {
 	// The upgrade installs this panel's commit from the panel and preserves
 	// the node's identity and connection settings, so it never needs the
 	// stored node token.
-	panel, err := s.nodePanelURL(v, r)
+	panel, err := nodePanelURL(v)
 	if err != nil {
 		fail(w, 409, err.Error())
 		return

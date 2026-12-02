@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { StatusNode, StatusServer } from '../api'
 import Icon from '../Icon.vue'
@@ -11,13 +11,24 @@ import NodeStatusInfoDialog from '../NodeStatusInfoDialog.vue'
 import NodeStatusSettingsDialog from '../NodeStatusSettingsDialog.vue'
 import { useStatusFeed } from '../node-status-feed'
 import { useServerActions } from '../node-status-actions'
-import { clearPrefs, loadPrefs, moveServer, savePrefs, serverSubtitle, serverTitle, sortLabels, sortServers, useReorder, type StatusRow, type TitleMode } from '../node-status'
+import { clearPrefs, loadPrefs, moveServer, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, sortLabels, sortServers, useReorder, type StatusRow, type TitleMode } from '../node-status'
 
 // Servers of every node, like nyanpass' probe page: cards or a table, a node
 // filter, sorting, local notes and per-server actions. Preferences stay in
 // this browser (localStorage, "nekopass.status." keys).
 const prefs = reactive(loadPrefs())
-watch(prefs, () => savePrefs(prefs), { deep: true })
+let storedPrefs = snapshotPrefs(prefs)
+watch(prefs, () => { storedPrefs = savePrefs(prefs, storedPrefs) }, { deep: true })
+// Another tab changed the preferences: take them over, so saving here does
+// not undo notes or orders saved there.
+function prefsChanged(e: StorageEvent) {
+  if (e.key !== null && !e.key.startsWith(prefPrefix)) return
+  const fresh = loadPrefs()
+  storedPrefs = snapshotPrefs(fresh)
+  Object.assign(prefs, fresh)
+}
+onMounted(() => window.addEventListener('storage', prefsChanged))
+onBeforeUnmount(() => window.removeEventListener('storage', prefsChanged))
 const feed = useStatusFeed(() => ({ foreground: prefs.foreground, background: prefs.background }))
 const { nodes, loaded, error, mode, updated, paused } = feed
 const now = ref(Date.now())
@@ -101,7 +112,9 @@ function saveSettings(value: { foreground: number; background: number; title: Ti
 }
 function clearAll() {
   clearPrefs()
-  Object.assign(prefs, loadPrefs())
+  const fresh = loadPrefs()
+  storedPrefs = snapshotPrefs(fresh)
+  Object.assign(prefs, fresh)
   collapsed.value = new Set()
   ElMessage.success('本地偏好已清除')
 }

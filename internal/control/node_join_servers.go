@@ -17,6 +17,9 @@ type joinedServer struct {
 	id      int64
 	token   string
 	created bool
+	// fresh: the machine was not bound to this server before, so any
+	// accounting it holds belongs to another server.
+	fresh bool
 }
 
 // joinNode finds or creates the server of node for the machine that sent r
@@ -63,12 +66,13 @@ func (s *Server) joinNode(ctx context.Context, node int64, joinToken string, r *
 			// The first machine to join becomes the node's first server. Its
 			// first report binds the server, as for a directly installed one.
 			claimed = true
-			joined = joinedServer{id: node, token: primaryToken}
+			joined = joinedServer{id: node, token: primaryToken, fresh: true}
 			if connectHost != "" && primaryHost == "" {
 				changed, err = setTunnelHost(ctx, tx, node, node, connectHost)
 			}
 		} else {
 			joined, err = addJoinedServer(ctx, tx, node, r.InstanceId, hostname, connectHost)
+			joined.fresh = true
 			changed = true
 		}
 	}
@@ -218,8 +222,11 @@ func (g *joinGuard) allow(node int64, now time.Time) bool {
 	}
 	if len(g.recent) >= 1024 {
 		for id, attempts := range g.recent {
-			if len(recentJoins(attempts, now)) == 0 {
+			// recentJoins compacts in place: keep the slice it returns.
+			if kept := recentJoins(attempts, now); len(kept) == 0 {
 				delete(g.recent, id)
+			} else {
+				g.recent[id] = kept
 			}
 		}
 	}

@@ -32,7 +32,7 @@ func TestDirectEndpointSelectsHTTPOrTrustedTLSWithoutCA(t *testing.T) {
 			t.Fatalf("%s endpoint %q, want %q", mode, got, want)
 		}
 	}
-	command := installCommand(v.PanelURL, "fixture-node-key")
+	command := joinCommand(v.PanelURL, "fixture-node-key")
 	if strings.Contains(command, "2001:db8::1") || strings.Contains(command, "--server") || strings.Contains(command, "--ca") || strings.Contains(command, "CERTIFICATE") {
 		t.Fatal("install command carries the direct endpoint or a CA:", command)
 	}

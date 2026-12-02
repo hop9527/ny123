@@ -39,15 +39,12 @@ func TestInstallSettingsValidation(t *testing.T) {
 	previous := release.Version
 	release.Version = testUpdateCommit
 	t.Cleanup(func() { release.Version = previous })
-	s := New(nil)
-	viaHTTPS := httptest.NewRequest("POST", "https://panel.example.test/api/v1/admin/nodes/5/install-command", nil)
-	viaHTTP := httptest.NewRequest("POST", "http://192.0.2.10:8080/api/v1/admin/nodes/5/install-command", nil)
 	v := defaultSettings()
 	if e := validateSettings(v); e != nil {
 		t.Fatal(e)
 	}
 	// Nodes connect through the panel URL: no command without one.
-	if _, e := s.installReady(v, viaHTTPS); e == nil || !strings.Contains(e.Error(), "HTTPS 面板地址") {
+	if _, e := nodePanelURL(v); e == nil || !strings.Contains(e.Error(), "HTTPS 面板地址") {
 		t.Fatal("install enabled without a panel URL", e)
 	}
 	// The direct endpoint is optional.
@@ -55,10 +52,8 @@ func TestInstallSettingsValidation(t *testing.T) {
 	if e := validateSettings(v); e != nil || v.AgentHost != "" {
 		t.Fatal("settings without a direct endpoint refused", e)
 	}
-	for _, r := range []*http.Request{viaHTTPS, viaHTTP} {
-		if panel, e := s.installReady(v, r); e != nil || panel != "https://panel.example.test:8443" {
-			t.Fatalf("HTTPS panel URL should be sufficient: %q %v", panel, e)
-		}
+	if panel, e := nodePanelURL(v); e != nil || panel != "https://panel.example.test:8443" {
+		t.Fatalf("HTTPS panel URL should be sufficient: %q %v", panel, e)
 	}
 	v.AgentHost = "panel example"
 	if e := validateSettings(v); e == nil || !strings.Contains(e.Error(), "节点直连地址") {
@@ -68,52 +63,50 @@ func TestInstallSettingsValidation(t *testing.T) {
 	if e := validateSettings(v); e != nil {
 		t.Fatal(e)
 	}
-	// A plain-HTTP panel URL is only for test panels reached over plain HTTP.
+	// A plain-HTTP panel URL is a valid setting, but the installer downloads
+	// over HTTPS only, so no node command can be issued for it.
 	v.PanelURL = "http://192.0.2.10:8080"
 	if e := validateSettings(v); e != nil {
 		t.Fatal(e)
 	}
-	if panel, e := s.installReady(v, viaHTTP); e != nil || panel != "http://192.0.2.10:8080" {
-		t.Fatalf("test panel over plain HTTP refused: %q %v", panel, e)
-	}
-	if _, e := s.installReady(v, viaHTTPS); e == nil {
-		t.Fatal("plain-HTTP panel URL accepted for an HTTPS panel")
+	if _, e := nodePanelURL(v); e == nil {
+		t.Fatal("node command issued for a plain-HTTP panel URL")
 	}
 	v.PanelURL = "https://panel.example.test/path"
 	if validateSettings(v) == nil {
 		t.Fatal("panel subpath accepted")
 	}
-	// The download settings are still required.
-	v.PanelURL = "https://panel.example.test"
-	v.InstallerURL = ""
-	if _, e := s.installReady(v, viaHTTPS); e == nil {
-		t.Fatal("install enabled without download settings")
-	}
-	v.InstallerURL, v.ReleaseBaseURL = "auto", "https://YOUR-OSS.example.com/releases"
-	if _, e := s.installReady(v, viaHTTPS); e == nil {
-		t.Fatal("placeholder download address accepted")
-	}
 	// /install.sh only exists on source builds.
-	v.ReleaseBaseURL = "auto"
+	v.PanelURL = "https://panel.example.test"
 	release.Version = "dev"
-	if _, e := s.installReady(v, viaHTTPS); e == nil || !strings.Contains(e.Error(), "hop9527/ny123") {
+	if _, e := nodePanelURL(v); e == nil || !strings.Contains(e.Error(), "hop9527/ny123") {
 		t.Fatal("install enabled without node downloads", e)
 	}
-	if _, e := s.nodePanelURL(v, viaHTTPS); e == nil {
-		t.Fatal("upgrade enabled without node downloads")
+}
+
+func TestNormalizePanelURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		" Https://Panel.Example.TEST/ ":     "https://panel.example.test",
+		"https://panel.example.test:8443//": "https://panel.example.test:8443",
+		"HTTP://192.0.2.10:8080":            "http://192.0.2.10:8080",
+		"":                                  "",
+	} {
+		if got := normalizePanelURL(raw); got != want {
+			t.Errorf("normalizePanelURL(%q) = %q, want %q", raw, got, want)
+		}
 	}
 }
 
 func TestNodeCommandsUseThePanelURL(t *testing.T) {
 	panel := "https://ny333.fluxapi.pro"
-	if got, want := installCommand(panel, "fixture-node-key"), `bash <(curl -fsSL 'https://ny333.fluxapi.pro/install.sh') -t 'fixture-node-key' -u 'https://ny333.fluxapi.pro'`; got != want {
+	if got, want := joinCommand(panel, "fixture-node-key"), `bash <(curl -fsSL 'https://ny333.fluxapi.pro/install.sh') -t 'fixture-node-key' -u 'https://ny333.fluxapi.pro'`; got != want {
 		t.Fatalf("install command\n got %s\nwant %s", got, want)
 	}
 	if got, want := upgradeCommand(panel), `bash <(curl -fsSL 'https://ny333.fluxapi.pro/install.sh') --upgrade-existing -u 'https://ny333.fluxapi.pro'`; got != want {
 		t.Fatalf("upgrade command\n got %s\nwant %s", got, want)
 	}
 	// Values stay single shell words.
-	command := installCommand("https://panel.example.test/x'$(id)", "key")
+	command := joinCommand("https://panel.example.test/x'$(id)", "key")
 	if !strings.Contains(command, `-u 'https://panel.example.test/x'"'"'$(id)'`) || strings.Contains(command, "\n") || strings.Contains(command, "sudo") {
 		t.Fatal("unsafe command quoting:", command)
 	}

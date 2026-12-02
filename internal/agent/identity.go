@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"regexp"
 	"strings"
@@ -86,3 +87,53 @@ func (s *State) SaveCredential(token string) error {
 		return meta.Put([]byte("credential"), []byte(token))
 	})
 }
+
+// ErrStateReset ends Run after the Agent archived the accounting it kept
+// from a previous server: the process must start again with a clean engine,
+// which restores its baselines from the panel.
+var ErrStateReset = errors.New("joined a new server: local accounting archived; restart the Agent to restore from the panel")
+
+// HasAccounting reports whether the state holds accounting or a stored
+// configuration from a server.
+func (s *State) HasAccounting() (bool, error) {
+	found := false
+	err := s.db.View(func(tx *bolt.Tx) error {
+		for _, name := range []string{"users", "rules", "retired_users", "forgotten_rules"} {
+			if k, _ := tx.Bucket([]byte(name)).Cursor().First(); k != nil {
+				found = true
+				return nil
+			}
+		}
+		// A fresh Agent stores the empty configuration it starts with.
+		found = len(tx.Bucket([]byte("meta")).Get([]byte("config"))) > 0
+		return nil
+	})
+	return found, err
+}
+
+// ResetForNewServer copies the state to backup, then empties its accounting
+// and stored configuration and marks it for a restore from the panel. The
+// instance, credential, endpoints and update state stay.
+func (s *State) ResetForNewServer(backup string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		if err := tx.CopyFile(backup, 0600); err != nil {
+			return err
+		}
+		for _, name := range []string{"users", "rules", "retired_users", "forgotten_rules"} {
+			if err := tx.DeleteBucket([]byte(name)); err != nil {
+				return err
+			}
+			if _, err := tx.CreateBucket([]byte(name)); err != nil {
+				return err
+			}
+		}
+		meta := tx.Bucket([]byte("meta"))
+		if err := meta.Delete([]byte("config")); err != nil {
+			return err
+		}
+		return meta.Put([]byte("restore_pending"), []byte("1"))
+	})
+}
+
+// Path is the state file's path.
+func (s *State) Path() string { return s.db.Path() }

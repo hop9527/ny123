@@ -155,6 +155,12 @@ message ControlMessage {
   string server_credential = 12;
   // Terminal sessions an administrator opened on this server.
   repeated TerminalRequest terminal_requests = 13;
+  // With server_credential: the credential belongs to a server this machine
+  // was not bound to before (a new server, or the node's unused first one).
+  // Accounting the machine kept from a previous server (e.g. one an
+  // administrator deleted) must not be reported for it, so an Agent holding
+  // such state archives it and restores from the panel.
+  bool fresh_server = 14;
 }
 
 message TerminalRequest {
