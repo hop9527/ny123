@@ -7,18 +7,23 @@ import (
 	"math/rand/v2"
 	"time"
 
-	pb "github.com/nekopass/nekopass/internal/protocol"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
+// Run keeps the Agent connected to its panel. server is the installed control
+// endpoint and token the installed node token, which may be a node's join
+// token: the panel then answers with this server's own credential, which is
+// stored and used from then on.
 func Run(ctx context.Context, e *Engine, server, token string) error {
 	if token == "" || server == "" {
 		return errors.New("server and node token required")
 	}
 	endpoints, err := e.controlEndpoints(server, time.Now)
+	if err != nil {
+		return err
+	}
+	credential, err := e.state.Credential()
 	if err != nil {
 		return err
 	}
@@ -36,19 +41,37 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 	redirects := 0
 	releaseIdle := false
 	for ctx.Err() == nil {
-		target, transport, err := controlEndpoint(endpoints.current)
-		if err != nil {
-			return err
-		}
-		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(transport), grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(16<<20), grpc.MaxCallSendMsgSize(16<<20)))
-		if err != nil {
-			return err
+		current := token
+		if credential != "" {
+			current = credential
 		}
 		started := time.Now()
-		exchanged, err := runSession(ctx, e, pb.NewControlClient(conn), token, endpoints, releaseIdle)
-		conn.Close()
+		exchanged := false
+		stream, err := dialControl(ctx, endpoints.current, current)
+		if err == nil {
+			exchanged, err = runSession(ctx, e, stream, endpoints, releaseIdle)
+			stream.Close()
+		}
 		if ctx.Err() != nil {
 			break
+		}
+		var issued *credentialIssued
+		if errors.As(err, &issued) {
+			if err = e.state.SaveCredential(issued.token); err != nil {
+				return err
+			}
+			credential = issued.token
+			slog.Info("server joined its node; reconnecting with its own credential")
+			continue
+		}
+		if credential != "" && status.Code(err) == codes.Unauthenticated {
+			// The panel no longer knows this server (it was deleted). The
+			// installed token can enrol it again if it is a join token.
+			slog.Warn("server credential refused; using the installed token", "error", err)
+			if err = e.state.SaveCredential(""); err != nil {
+				return err
+			}
+			credential = ""
 		}
 		// A panel that answers and then drops the stream at once must not be
 		// redialled every second.
@@ -62,7 +85,7 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 		var redirect *controlRedirect
 		if errors.As(err, &redirect) {
 			endpoints.redirect(redirect.endpoint)
-			slog.Info("panel advertised a new control endpoint; trying it", "server", redirect.endpoint)
+			slog.Info("panel advertised a new control endpoint; moving to it", "server", redirect.endpoint)
 			if redirects++; redirects == 1 {
 				continue
 			}
@@ -111,27 +134,43 @@ func (b *reconnectBackoff) delay() time.Duration {
 	return b.next/2 + rand.N(b.next/2+1)
 }
 
+// credentialIssued ends a session in which the panel issued this server its
+// own credential after it connected with its node's join token.
+type credentialIssued struct{ token string }
+
+func (c *credentialIssued) Error() string { return "server credential issued" }
+
+type probeResult struct {
+	endpoint string
+	err      error
+}
+
 // runSession reports whether the panel answered at least once before the
 // session ended. releaseIdle lets the first report return idle allowance;
 // later reports do once the panel has answered.
-func runSession(parent context.Context, e *Engine, client pb.ControlClient, token string, endpoints *controlEndpoints, releaseIdle bool) (bool, error) {
-	ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(parent, "authorization", "Bearer "+token))
-	defer cancel()
-	stream, err := client.Connect(ctx)
-	if err != nil {
-		return false, err
-	}
+func runSession(ctx context.Context, e *Engine, stream controlStream, endpoints *controlEndpoints, releaseIdle bool) (bool, error) {
 	exchanged := false
-	var applyError, invalidEndpoint string
+	var applyError, invalidEndpoint, probing string
+	probes := make(chan probeResult, 1)
 	for {
+		select {
+		case result := <-probes:
+			probing = ""
+			if result.err == nil {
+				return exchanged, &controlRedirect{endpoint: result.endpoint}
+			}
+			wait := endpoints.probeFailed(result.endpoint)
+			slog.Warn("advertised control endpoint unreachable; keeping the current one", "endpoint", result.endpoint, "server", endpoints.current, "error", result.err, "retry_after", wait)
+		default:
+		}
 		// Idle allowance goes back only to a panel that is answering, which
 		// can issue it again when the user returns.
 		report, err := e.reportUsage(releaseIdle)
 		if err != nil {
 			return exchanged, err
 		}
-		// Cancel an unresponsive stream rather than trusting TCP keepalive indefinitely.
-		watchdog := time.AfterFunc(8*time.Second, cancel)
+		// Close an unresponsive stream rather than trusting TCP keepalive indefinitely.
+		watchdog := time.AfterFunc(8*time.Second, stream.Close)
 		if err = stream.Send(report); err != nil {
 			watchdog.Stop()
 			return exchanged, err
@@ -140,6 +179,14 @@ func runSession(parent context.Context, e *Engine, client pb.ControlClient, toke
 		watchdog.Stop()
 		if err != nil {
 			return exchanged, err
+		}
+		if token := config.ServerCredential; token != "" {
+			// The answer to a join token carries no configuration: applying
+			// it would stop every listener.
+			if !credentialPattern.MatchString(token) {
+				return exchanged, errors.New("panel issued an invalid server credential")
+			}
+			return exchanged, &credentialIssued{token: token}
 		}
 		e.acknowledge(report)
 		if !exchanged {
@@ -164,14 +211,16 @@ func runSession(parent context.Context, e *Engine, client pb.ControlClient, toke
 			slog.Info("configuration applied", "revision", config.Revision)
 			applyError = ""
 		}
-		if endpoint := config.ControlEndpoint; endpoint != "" && endpoint != invalidEndpoint {
-			if _, _, err := controlEndpoint(endpoint); err != nil {
+		if endpoint := config.ControlEndpoint; endpoint != "" && endpoint != invalidEndpoint && endpoint != probing {
+			if err := validControlEndpoint(endpoint); err != nil {
 				slog.Warn("ignoring invalid control endpoint advertised by the panel", "endpoint", endpoint, "error", err)
 				invalidEndpoint = endpoint
 			} else if move, err := endpoints.advertised(endpoint); err != nil {
 				return exchanged, err
-			} else if move {
-				return exchanged, &controlRedirect{endpoint: endpoint}
+			} else if move && probing == "" {
+				// Check the new endpoint without leaving the working session.
+				probing = endpoint
+				go func() { probes <- probeResult{endpoint, probeControlEndpoint(ctx, endpoint)} }()
 			}
 		}
 		select {

@@ -40,6 +40,12 @@ type StreamServer struct {
 	duplicates rejectionLog
 }
 
+// nodeTransport carries one node's control stream, over gRPC or WebSocket.
+type nodeTransport interface {
+	Recv() (*pb.AgentMessage, error)
+	Send(*pb.ControlMessage) error
+}
+
 func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 	ctx := stream.Context()
 	md, _ := metadata.FromIncomingContext(ctx)
@@ -47,7 +53,13 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 	if len(tokens) != 1 || !strings.HasPrefix(tokens[0], "Bearer ") {
 		return status.Error(codes.Unauthenticated, "node token required")
 	}
-	presentedToken := strings.TrimPrefix(tokens[0], "Bearer ")
+	streamPeer, _ := peer.FromContext(ctx)
+	return s.serve(ctx, stream, strings.TrimPrefix(tokens[0], "Bearer "), s.Server.directStatusIP(streamPeer))
+}
+
+// serve runs one node's control stream. peerIP is the Agent's address when
+// known, shown as the node's control connection address.
+func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presentedToken, peerIP string) error {
 	node, e := s.Server.nodeForToken(ctx, presentedToken)
 	if e != nil {
 		// Only a token no node owns is an authentication failure. A database
@@ -126,8 +138,7 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 	// The Agent repeats its latest probe sample until the next one is taken.
 	// An identical sample changes nothing, so skip its row lock and decoding.
 	var lastProbe *pb.Probe
-	streamPeer, _ := peer.FromContext(ctx)
-	directIP := s.Server.directStatusIP(streamPeer)
+	directIP := peerIP
 	publishIP := directIP != ""
 	for {
 		mine.waiting(true)
@@ -169,7 +180,7 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 			publishIP = false
 		}
 		if report.ProtocolVersion >= 12 {
-			result.ControlEndpoint = s.Server.controlEndpoint()
+			result.ControlEndpoint = s.Server.advertisedEndpoint(report.ProtocolVersion)
 		}
 		// gRPC checks its send limit after marshaling. Reject an oversized
 		// snapshot here rather than allocating that entire wire buffer on each
@@ -251,7 +262,9 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			return nil, e
 		}
 	}
-	_, e = tx.Exec(ctx, "UPDATE nodes SET instance_id=$2,last_seen=now(),first_connected_at=COALESCE(first_connected_at,now()),applied_revision=$3,sync_error=$4,active_connections=$5,protocol_version=$6,acme_ack=$7 WHERE id=$1", nodeID, r.InstanceId, r.AppliedRevision, truncate(r.Error, 4000), r.ActiveConnections, r.ProtocolVersion, r.AcmeAck)
+	_, e = tx.Exec(ctx, `UPDATE nodes SET instance_id=$2,last_seen=now(),first_connected_at=COALESCE(first_connected_at,now()),applied_revision=$3,sync_error=$4,active_connections=$5,protocol_version=$6,acme_ack=$7,
+ hostname=CASE WHEN $8<>'' THEN $8 ELSE hostname END,machine_id=CASE WHEN $9<>'' THEN $9 ELSE machine_id END,terminal_supported=$10 WHERE id=$1`,
+		nodeID, r.InstanceId, r.AppliedRevision, truncate(r.Error, 4000), r.ActiveConnections, r.ProtocolVersion, r.AcmeAck, reportedHostname(r.Hostname), reportedMachineID(r.MachineId), r.TerminalSupported)
 	if e != nil {
 		return nil, e
 	}

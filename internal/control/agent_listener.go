@@ -15,7 +15,10 @@ import (
 // certificate the backend stays h2c; HTTP selects a directly accessible h2c port.
 type agentListenPlan struct {
 	address, mode, endpoint string
-	credentials             credentials.TransportCredentials
+	// panelEndpoint is the panel URL as an Agent WebSocket endpoint, used
+	// when no direct endpoint is configured.
+	panelEndpoint string
+	credentials   credentials.TransportCredentials
 }
 
 type agentListener struct {
@@ -27,7 +30,7 @@ type agentListener struct {
 }
 
 func (l *agentListener) prepare(v SystemSettings) (agentListenPlan, error) {
-	p := agentListenPlan{address: l.address, mode: "proxy", credentials: insecure.NewCredentials()}
+	p := agentListenPlan{address: l.address, mode: "proxy", credentials: insecure.NewCredentials(), panelEndpoint: panelControlEndpoint(v.PanelURL)}
 	if v.AgentHost != "" {
 		p.endpoint = controlInstallServer(v)
 	}

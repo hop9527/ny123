@@ -1,7 +1,19 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 41
+const CurrentVersion int32 = 42
+
+// PanelTransportVersion agents accept ws:// and wss:// control endpoints (the
+// panel URL) and probe an advertised endpoint before switching to it.
+const PanelTransportVersion int32 = 42
+
+// EnrollmentVersion agents store ControlMessage.server_credential and
+// reconnect with it, so a node's join token can enrol new servers.
+const EnrollmentVersion int32 = 42
+
+// TerminalVersion agents relay ControlMessage.terminal_requests to their root
+// terminal helper.
+const TerminalVersion int32 = 42
 
 // NodeServersVersion exits distinguish identical rule IDs on different ingress servers.
 const NodeServersVersion int32 = 41

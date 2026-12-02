@@ -149,7 +149,7 @@ func run() error {
 	defer ln.Close()
 	grpcOptions = append(grpcOptions, grpc.Creds(agentCredentials))
 	grpcServer := grpc.NewServer(grpcOptions...)
-	pb.RegisterControlServer(grpcServer, &control.StreamServer{Server: server})
+	pb.RegisterControlServer(grpcServer, server.Stream())
 	errCh := make(chan error, 2)
 	go func() { errCh <- grpcServer.Serve(ln) }()
 	go func() { errCh <- httpServer.ListenAndServe() }()

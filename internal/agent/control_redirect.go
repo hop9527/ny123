@@ -40,13 +40,13 @@ func (e *Engine) loadControlEndpoints(origin string) (trusted, candidate string,
 	}
 	trusted = origin
 	if saved.Endpoint != "" {
-		if _, _, err := controlEndpoint(saved.Endpoint); err != nil {
+		if err := validControlEndpoint(saved.Endpoint); err != nil {
 			return "", "", errors.New("invalid stored control endpoint")
 		}
 		trusted = saved.Endpoint
 	}
 	if saved.Candidate != "" && saved.Candidate != trusted {
-		if _, _, err := controlEndpoint(saved.Candidate); err == nil {
+		if err := validControlEndpoint(saved.Candidate); err == nil {
 			candidate = saved.Candidate
 		}
 	}
@@ -63,7 +63,7 @@ func (e *Engine) saveControlEndpoints(origin, trusted, candidate string) error {
 		if endpoint == "" {
 			continue
 		}
-		if _, _, err := controlEndpoint(endpoint); err != nil {
+		if err := validControlEndpoint(endpoint); err != nil {
 			return err
 		}
 	}
@@ -192,6 +192,18 @@ func (c *controlEndpoints) advertised(endpoint string) (bool, error) {
 // redirect moves to the endpoint advertised asked for.
 func (c *controlEndpoints) redirect(endpoint string) {
 	c.moveTo(endpoint, c.now())
+}
+
+// probeFailed records that an advertised endpoint did not reach the panel
+// while the current one works: it is left alone for an hour, doubling up to
+// a day, and the working session is kept.
+func (c *controlEndpoints) probeFailed(endpoint string) time.Duration {
+	wait := redirectRetryMin
+	if previous, ok := c.avoid[endpoint]; ok {
+		wait = min(2*previous.wait, redirectRetryMax)
+	}
+	c.avoid[endpoint] = avoidedEndpoint{until: c.now().Add(wait), wait: wait}
+	return wait
 }
 
 // ended records the end of a session through current. answered reports

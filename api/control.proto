@@ -33,6 +33,14 @@ message AgentMessage {
   bool restore_state = 15;
  PublicIPStatus public_ip = 16;
  IPRecoveryStatus ip_recovery_status = 17;
+  // Reported every exchange. hostname names a server that joins a node;
+  // connect_host is the address ingress nodes use for it (installer
+  // --connect-host); machine_id binds terminal tickets to this machine.
+  string hostname = 18;
+  string connect_host = 19;
+  string machine_id = 20;
+  // The root terminal helper is installed and its socket is present.
+  bool terminal_supported = 21;
 }
 message PublicIPStatus {
  string ipv4 = 1;
@@ -142,6 +150,19 @@ message ControlMessage {
   // Rule ids are never reused, so the Agent may drop such a counter once
   // the panel has recorded its value.
   repeated int64 forget_rule_usage = 11;
+  // Sent once to a server that connected with its node's join token: the
+  // server's own credential, which it stores and reconnects with.
+  string server_credential = 12;
+  // Terminal sessions an administrator opened on this server.
+  repeated TerminalRequest terminal_requests = 13;
+}
+
+message TerminalRequest {
+  string session_id = 1;
+  // Panel-signed authorization verified by the node's root terminal helper.
+  string ticket = 2;
+  // WebSocket URL the Agent dials to carry the session.
+  string relay_url = 3;
 }
 
 message UserStateBaseline {
@@ -341,6 +362,14 @@ message Probe {
  string boot_id = 26;
  repeated InterfaceTraffic network_counters = 27;
  bool network_counters_ready = 28;
+ string arch = 29;
+ string platform = 30;
+ string kernel = 31;
+ int32 cpu_cores = 32;
+ int64 process_count = 33;
+ int64 swap_total = 34;
+ int64 swap_used = 35;
+ bool system_ready = 36;
 }
 message InterfaceTraffic {
  string name = 1;

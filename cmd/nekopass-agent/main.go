@@ -24,7 +24,7 @@ func main() {
 	}
 }
 func run() error {
-	server := flag.String("server", os.Getenv("NEKOPASS_SERVER"), "control endpoint: https://host:port (verified TLS) or http://host:port (h2c)")
+	server := flag.String("server", os.Getenv("NEKOPASS_SERVER"), "control endpoint: wss://panel-host (through the panel URL), https://host:port (verified TLS) or http://host:port (h2c)")
 	statePath := flag.String("state", "/var/lib/nekopass-agent/state.db", "durable state; never delete or clone between nodes")
 	showVersion := flag.Bool("version", false, "show build version")
 	flag.Parse()
@@ -60,6 +60,8 @@ func run() error {
 			return err
 		}
 	}
+	// The installer's --connect-host and the root terminal helper's socket.
+	engine.SetIdentity(os.Getenv("NEKOPASS_CONNECT_HOST"), "/run/"+service+"-terminal.sock")
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	slog.Info("agent starting", "server", *server)

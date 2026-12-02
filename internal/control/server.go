@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,8 @@ type Server struct {
 	telegramStatus  atomic.Pointer[telegramStatus]
 	panelProbe      atomic.Pointer[pb.Probe]
 	statusPeers     sync.Map // physical node ID -> *string, for authenticated direct connections
+	streamOnce      sync.Once
+	stream          *StreamServer
 	mailWorkers     chan struct{}
 	sendMail        func(context.Context, registration.SMTP, string, string, string) error
 	payments        *payment.Registry
@@ -192,6 +195,20 @@ func (l *outageLog) succeeded(now time.Time) {
 	l.logged, l.suppressed = time.Time{}, 0
 }
 
+var cspHost = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?$`)
+
+// connectSources lists the page's own origin for fetch and its WebSocket
+// form, which older browsers do not count as 'self'.
+func (s *Server) connectSources(r *http.Request) string {
+	if !cspHost.MatchString(r.Host) {
+		return "'self'"
+	}
+	if s.requestHTTPS(r) {
+		return "'self' wss://" + r.Host
+	}
+	return "'self' ws://" + r.Host
+}
+
 func (s *Server) Handler(static http.Handler) http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/me", func(w http.ResponseWriter, r *http.Request) {
@@ -334,6 +351,9 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	root.HandleFunc("POST /api/v1/register", s.register)
 	root.HandleFunc("GET /api/v1/site", s.publicSite)
 	root.HandleFunc("POST /api/v1/node-install/redeem", s.redeemInstall)
+	// Agents authenticate with their node token, not a browser session.
+	root.HandleFunc("GET /api/v1/agent/connect", s.Stream().agentWebSocket)
+	root.HandleFunc("GET /api/v1/agent/probe", agentProbe)
 	root.HandleFunc("GET /api/v1/payments/notify/{interface}/{methodID}", s.paymentNotify)
 	root.HandleFunc("POST /api/v1/payments/notify/{interface}/{methodID}", s.paymentNotify)
 	root.HandleFunc("GET /api/v1/payments/return", func(w http.ResponseWriter, r *http.Request) {
@@ -355,7 +375,7 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src "+s.connectSources(r)+"; frame-ancestors 'none'")
 		if r.Method != "GET" && r.Method != "HEAD" && !paymentCallbackPath(r) {
 			if site := r.Header.Get("Sec-Fetch-Site"); site == "cross-site" || site == "same-site" {
 				fail(w, 403, "来源不匹配")

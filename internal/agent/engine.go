@@ -101,6 +101,8 @@ type Engine struct {
 	reportSequence uint64
 	// When the panel first listed a deleted rule's counter for dropping.
 	ruleRemovedAt map[int64]time.Time
+	// Machine details sent with every report; set before Run.
+	identity agentIdentity
 }
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, BufferSize); return &b }}
@@ -632,6 +634,7 @@ func (e *Engine) reportUsage(releaseIdle bool) (*pb.AgentMessage, error) {
 		defer a.mu.Unlock()
 	}
 	r := &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, AgentVersion: release.Version, UpdateSupported: e.updateDirectory != "", UpdateStatus: e.readUpdateStatus(), AcmeAck: e.acmeAck.Load(), Probe: e.probe.Load(), InstanceId: e.state.Instance, AppliedRevision: e.revision, Error: e.syncError, ActiveConnections: e.connections.Load(), DdnsStatus: e.ddnsStatus.Load(), PublicIp: e.publicIP.Load(), IpRecoveryStatus: e.ipRecoveryStatus.Load()}
+	e.fillIdentity(r)
 	pending, err := e.state.RestorePending()
 	if err != nil {
 		return nil, err
