@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"strconv"
 	"time"
@@ -40,12 +41,14 @@ func OpenState(path string) (*State, error) {
 		return nil, e
 	}
 	s := &State{db: db}
+	reset := ""
 	e = db.Update(func(tx *bolt.Tx) error {
 		for _, n := range []string{"meta", "users", "rules", "retired_users", "handshake_replay", "handshake_replay_expiry", "forgotten_rules"} {
 			if _, e := tx.CreateBucketIfNotExists([]byte(n)); e != nil {
 				return e
 			}
 		}
+		reset = resetReason(tx, path)
 		b := tx.Bucket([]byte("meta"))
 		s.Instance = string(b.Get([]byte("instance")))
 		if s.Instance == "" {
@@ -60,6 +63,14 @@ func OpenState(path string) (*State, error) {
 		}
 		return nil
 	})
+	if e == nil && reset != "" {
+		// Accounting of a server this machine no longer belongs to would be
+		// refused for its new one.
+		var backup string
+		if backup, e = resetAccounting(db, path, reset); e == nil {
+			slog.Warn("archived the previous server's accounting; restoring this server's state from the panel", "reason", reset, "backup", backup)
+		}
+	}
 	if e != nil {
 		db.Close()
 		return nil, e

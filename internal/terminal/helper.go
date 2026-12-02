@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bufio"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -44,6 +45,10 @@ type Config struct {
 	TicketTimeout time.Duration
 	// Now is the clock tickets are checked against.
 	Now func() time.Time
+
+	// InputStall ends a session whose program has not taken input for this
+	// long while the input queue is full; 0 means 30 s.
+	InputStall time.Duration
 
 	// start opens the shell; nil uses the PTY shell of this platform.
 	start func(cfg Config, cols, rows uint16) (process, error)
@@ -141,7 +146,7 @@ func Serve(cfg Config, conn net.Conn) error {
 	}
 	claims, err := cfg.authorize(string(payload))
 	if err != nil {
-		out.final(FrameError, refusal(err))
+		out.final(FrameError, Refusal(err))
 		return fmt.Errorf("terminal ticket refused: %w", err)
 	}
 	start := cfg.start
@@ -187,9 +192,34 @@ func (cfg Config) authorize(ticket string) (Claims, error) {
 	return claims, nil
 }
 
-// refusal is the reason shown to the administrator.
-func refusal(err error) string {
+func (cfg Config) inputStall() time.Duration {
+	if cfg.InputStall > 0 {
+		return cfg.InputStall
+	}
+	return 30 * time.Second
+}
+
+// LoadPublicKey reads the panel key the installer pinned at path. The Agent
+// checks terminal requests with it before connecting anything.
+func LoadPublicKey(path string) (ed25519.PublicKey, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errKeyMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ParsePublicKey(data)
+}
+
+// Refusal is the reason shown to the administrator for a ticket that err
+// refused.
+func Refusal(err error) string {
 	switch {
+	case errors.Is(err, ErrTicketRelay):
+		return "终端请求与授权不符，服务器未连接该中继地址：请重新连接"
+	case errors.Is(err, ErrTicketUnbound):
+		return "面板版本比节点端旧，节点端无法核对终端中转地址：请先更新面板"
 	case errors.Is(err, ErrTicketInvalid):
 		return "终端授权无效：服务器保存的面板公钥与当前面板不一致，请在服务器上重新运行升级命令"
 	case errors.Is(err, ErrTicketExpired):
@@ -225,7 +255,9 @@ func relay(cfg Config, proc process, in *bufio.Reader, out *frameWriter) string 
 		}
 	}()
 	// Input is queued so the end of the connection is seen even while a
-	// program does not read its terminal.
+	// program does not read its terminal. When the queue stays full, the
+	// session ends rather than stop reading the connection: an
+	// administrator who left must not leave a root shell behind.
 	inputs := make(chan []byte, 64)
 	stop := make(chan struct{})
 	defer close(stop)
@@ -242,7 +274,20 @@ func relay(cfg Config, proc process, in *bufio.Reader, out *frameWriter) string 
 			case FrameInput:
 				select {
 				case inputs <- payload:
+					continue
 				case <-stop:
+					return
+				default:
+				}
+				stalled := time.NewTimer(cfg.inputStall())
+				select {
+				case inputs <- payload:
+					stalled.Stop()
+				case <-stop:
+					stalled.Stop()
+					return
+				case <-stalled.C:
+					out.final(FrameError, "终端程序长时间未读取输入，会话已结束")
 					return
 				}
 			case FrameResize:

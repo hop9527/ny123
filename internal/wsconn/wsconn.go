@@ -278,6 +278,15 @@ func Receive(ws *Conn) (data []byte, text bool, err error) {
 // SendBinary writes one binary message.
 func SendBinary(ws *Conn, data []byte) error { return codec.Send(ws, message{data: data}) }
 
+// CloseNow closes ws within about a second. Close first writes a close
+// frame, which waits for any write in progress: with a peer that stopped
+// reading, both would wait until TCP gives up, minutes later. The deadline
+// makes such a write fail instead. Safe to call while a Send is in progress.
+func CloseNow(ws *Conn) error {
+	_ = ws.SetWriteDeadline(time.Now().Add(time.Second))
+	return ws.Close()
+}
+
 // SendText writes one text message.
 func SendText(ws *Conn, text string) error {
 	return codec.Send(ws, message{data: []byte(text), text: true})

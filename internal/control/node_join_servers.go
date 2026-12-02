@@ -58,8 +58,9 @@ func (s *Server) joinNode(ctx context.Context, node int64, joinToken string, r *
 		}
 	}()
 	// A machine that joined before and lost the credential it was given gets
-	// it again.
-	err = tx.QueryRow(ctx, "SELECT id,token FROM nodes WHERE COALESCE(parent_node_id,id)=$1 AND instance_id=$2 ORDER BY id LIMIT 1", node, r.InstanceId).Scan(&joined.id, &joined.token)
+	// it again. Until that server has reported, no accounting the machine
+	// holds can be its own: the answer to the first join may have been lost.
+	err = tx.QueryRow(ctx, "SELECT id,token,last_seen IS NULL FROM nodes WHERE COALESCE(parent_node_id,id)=$1 AND instance_id=$2 ORDER BY id LIMIT 1", node, r.InstanceId).Scan(&joined.id, &joined.token, &joined.fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 		if !primaryUsed && joins.claimPrimary(node, r.InstanceId, time.Now()) {

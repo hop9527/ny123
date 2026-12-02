@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/wsconn"
+	bolt "go.etcd.io/bbolt"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -99,7 +101,7 @@ func (p *fakePanel) awaitReport(t *testing.T, predicate func(*pb.AgentMessage) b
 
 func TestAgentConnectsThroughPanelWebSocket(t *testing.T) {
 	_, e := resilienceEngine(t)
-	e.SetIdentity("203.0.113.7", "")
+	e.SetIdentity("203.0.113.7", "", "")
 	panel := newFakePanel(t)
 	runAgent(t, e, panel.endpoint())
 	report := panel.awaitReport(t, func(r *pb.AgentMessage) bool { return r.AppliedRevision == 1 })
@@ -157,7 +159,7 @@ func TestJoinTokenIsExchangedForAStoredCredential(t *testing.T) {
 		<-done
 	}()
 	panel.awaitReport(t, func(r *pb.AgentMessage) bool { return r.AppliedRevision == 7 })
-	stored, err := state.Credential()
+	stored, err := state.Credential("node-join-token")
 	if err != nil || stored != "server-own-credential" {
 		t.Fatalf("credential not stored: %q %v", stored, err)
 	}
@@ -168,7 +170,7 @@ func TestJoinTokenIsExchangedForAStoredCredential(t *testing.T) {
 
 func TestRefusedCredentialFallsBackToInstalledToken(t *testing.T) {
 	state, e := resilienceEngine(t)
-	if err := state.SaveCredential("deleted-server-credential"); err != nil {
+	if err := state.SaveCredential("deleted-server-credential", "fixture-node-token"); err != nil {
 		t.Fatal(err)
 	}
 	panel := newFakePanel(t)
@@ -183,7 +185,7 @@ func TestRefusedCredentialFallsBackToInstalledToken(t *testing.T) {
 	}
 	runAgent(t, e, panel.endpoint())
 	panel.awaitReport(t, func(r *pb.AgentMessage) bool { return r.AppliedRevision == 9 })
-	if stored, _ := state.Credential(); stored != "new-server-credential" {
+	if stored, _ := state.Credential("fixture-node-token"); stored != "new-server-credential" {
 		t.Fatalf("stored credential %q", stored)
 	}
 }
@@ -250,4 +252,48 @@ func TestValidControlEndpoints(t *testing.T) {
 			t.Errorf("validControlEndpoint(%q) = %v, want %v", endpoint, got, want)
 		}
 	}
+}
+
+// A machine whose token is switched back to a node it served before gets
+// that server's credential with fresh_server unset, while it holds the
+// accounting of the server it served since: that accounting is archived at
+// the next start, not reported to the old server.
+func TestJoiningAnotherServerThanTheStoredCredentialResetsTheState(t *testing.T) {
+	state, e := resilienceEngine(t)
+	if err := state.SaveCredential("second-server-credential", "second-node-join-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SaveUser(424242, DiskUser{Issued: 1000, Spent: 100, Traffic: 80, Charged: 80, Metered: true}); err != nil {
+		t.Fatal(err)
+	}
+	panel := newFakePanel(t)
+	panel.answer = func(token string, r *pb.AgentMessage) (*pb.ControlMessage, codes.Code, string) {
+		if token == "first-node-join-token" {
+			return &pb.ControlMessage{ServerCredential: "first-server-credential"}, codes.OK, ""
+		}
+		return nil, codes.Unauthenticated, "invalid node token"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := Run(ctx, e, panel.endpoint(), "first-node-join-token"); !errors.Is(err, ErrStateReset) {
+		t.Fatalf("Run ended with %v, want ErrStateReset", err)
+	}
+	if got, _ := state.Credential("first-node-join-token"); got != "first-server-credential" {
+		t.Fatalf("credential %q", got)
+	}
+	if reason := resetRequest(t, state); reason != "join" {
+		t.Fatalf("reset request %q", reason)
+	}
+}
+
+func resetRequest(t *testing.T, s *State) string {
+	t.Helper()
+	var reason string
+	if err := s.db.View(func(tx *bolt.Tx) error {
+		reason = string(tx.Bucket([]byte("meta")).Get([]byte("reset_pending")))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return reason
 }

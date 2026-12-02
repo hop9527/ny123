@@ -84,7 +84,7 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
               <div class="form-grid"><el-form-item label="直连域名 / IP"><el-input v-model="form.agent_host" placeholder="留空则只用面板地址" clearable /></el-form-item>
               <el-form-item label="直连端口"><el-input-number v-model="form.agent_port" :min="1" :max="65535" /></el-form-item>
               </div>
-              <el-form-item label="直连方式"><el-select v-model="form.agent_transport"><el-option label="HTTPS（公共证书 / Nginx 代理）" value="tls"/><el-option label="HTTP（明文 HTTP/2）" value="plain"/></el-select><span class="field-tip">保存后立即切换控制端口的连接方式，无需重启。HTTP 会关闭控制端口 TLS；HTTPS 使用已配置的证书，或已有 Nginx TLS 代理。</span></el-form-item>
+              <el-form-item label="直连方式"><el-select v-model="form.agent_transport"><el-option label="HTTPS（公共证书 / Nginx 代理）" value="tls"/><el-option label="HTTP（明文 HTTP/2）" value="plain"/></el-select><span class="field-tip">保存后立即切换控制端口的连接方式，无需重启。HTTP 会关闭控制端口 TLS：节点密钥和终端会话请求以明文经过网络，只适合内网或测试；公网请用 HTTPS 或只用面板地址。HTTPS 使用已配置的证书，或已有 Nginx TLS 代理。</span></el-form-item>
               <p class="field-tip">控制端口始终保持监听：清空直连地址后，支持面板地址的节点自动改用面板地址，旧版本节点继续使用已保存的直连地址，不会断开。HTTP 直连需放行控制端口。</p>
               <p v-if="listener" class="field-tip">当前控制监听：{{listener.address}} · {{listener.mode==='tls'?'TLS':listener.mode==='proxy'?'Nginx TLS 代理后端':'HTTP'}}</p>
             </el-form>

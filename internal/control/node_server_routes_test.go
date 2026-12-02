@@ -50,7 +50,7 @@ func TestRuleSelectedNodeDistributesAcrossItsServers(t *testing.T) {
 	stream := &StreamServer{Server: f.s}
 	exchange := func(id int64, version int32, bytes int64) *pb.ControlMessage {
 		t.Helper()
-		report := &pb.AgentMessage{ProtocolVersion: version, InstanceId: Hash(fmt.Sprint(id)), AppliedRevision: 999}
+		report := &pb.AgentMessage{ProtocolVersion: version, InstanceId: Hash(fmt.Sprint(id)), AppliedRevision: appliedEverything}
 		if bytes > 0 {
 			report.RuleUsage = []*pb.RuleUsage{{RuleId: ruleID, Traffic: bytes}}
 		}
@@ -116,7 +116,7 @@ func TestRuleSelectedNodeDistributesAcrossItsServers(t *testing.T) {
 		t.Fatal("unaddressed server published as an exit")
 	}
 	if _, err := stream.exchange(ctx, f.p, exitMember, &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion,
-		InstanceId: Hash(fmt.Sprint(exitMember)), AppliedRevision: 999,
+		InstanceId: Hash(fmt.Sprint(exitMember)), AppliedRevision: appliedEverything,
 		PublicIp: &pb.PublicIPStatus{Ipv6: "2001:db8::7", CheckedUnix: time.Now().Unix()}}); err != nil {
 		t.Fatal(err)
 	}

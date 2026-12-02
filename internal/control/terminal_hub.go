@@ -94,6 +94,9 @@ type terminalSession struct {
 
 	agentCh, browserCh chan *terminalPeer
 	done               chan struct{}
+	// failed carries the reason the server's Agent gave for not carrying
+	// the session.
+	failed chan string
 
 	// authorized re-checks, while the session runs, that the browser's admin
 	// login still exists and is an enabled administrator. Set before the
@@ -107,7 +110,7 @@ type terminalSession struct {
 
 func newTerminalSession(id, token string) *terminalSession {
 	return &terminalSession{id: id, tokenHash: sha256.Sum256([]byte(token)), created: time.Now(),
-		agentCh: make(chan *terminalPeer, 1), browserCh: make(chan *terminalPeer, 1), done: make(chan struct{})}
+		agentCh: make(chan *terminalPeer, 1), browserCh: make(chan *terminalPeer, 1), done: make(chan struct{}), failed: make(chan string, 1)}
 }
 
 // add registers a session within the per-server and per-administrator
@@ -158,6 +161,46 @@ func (h *terminalHub) requests(serverID int64) []*pb.TerminalRequest {
 	// A stable order keeps repeated messages identical.
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionId < out[j].SessionId })
 	return out
+}
+
+// agentFailed ends the sessions serverID's Agent reports it cannot carry,
+// with its reason, instead of letting the administrator wait for it.
+func (h *terminalHub) agentFailed(serverID int64, failures []*pb.TerminalFailure) {
+	if h == nil || len(failures) == 0 || h.count.Load() == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, f := range failures[:min(len(failures), 16)] {
+		s := h.sessions[f.GetSessionId()]
+		if s == nil || s.serverID != serverID || s.agentClaimed {
+			continue
+		}
+		// Not offered again.
+		s.agentClaimed = true
+		select {
+		case s.failed <- terminalFailureText(f.GetMessage()):
+		default:
+		}
+	}
+}
+
+// terminalFailureText is an Agent's reason as shown to the administrator:
+// one line of printable text.
+func terminalFailureText(message string) string {
+	message = strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(message, ""))
+	if runes := []rune(message); len(runes) > 300 {
+		message = string(runes[:300]) + "…"
+	}
+	if strings.TrimSpace(message) == "" {
+		return "服务器无法打开终端"
+	}
+	return message
 }
 
 // awaitsAgent reports whether serverID's Agent may attach to session sid.
@@ -285,10 +328,7 @@ func (p *terminalPeer) idle(now time.Time, limit time.Duration) bool {
 
 // close sends a close frame, without waiting long on a peer that stopped
 // reading.
-func (p *terminalPeer) close() {
-	_ = p.ws.SetWriteDeadline(time.Now().Add(time.Second))
-	_ = p.ws.Close()
-}
+func (p *terminalPeer) close() { _ = wsconn.CloseNow(p.ws) }
 
 func gone(p *terminalPeer) <-chan struct{} {
 	if p == nil {
@@ -307,12 +347,14 @@ func (h *terminalHub) run(s *terminalSession) {
 	tick := time.NewTicker(h.keepalive)
 	defer tick.Stop()
 	agentLeft, browserLeft := gone(nil), gone(nil)
+	failure := ""
 	for agent == nil || browser == nil {
 		select {
 		case agent = <-s.agentCh:
 			agentLeft = agent.gone
 		case browser = <-s.browserCh:
 			browserLeft = browser.gone
+		case failure = <-s.failed:
 		case <-agentLeft:
 			// The Agent may have left with the reason (a refused ticket);
 			// the bridge delivers it once the browser arrives.
@@ -327,6 +369,11 @@ func (h *terminalHub) run(s *terminalSession) {
 			return
 		case <-tick.C:
 			s.keepalive(agent, browser)
+		}
+		if failure != "" && browser != nil {
+			_ = browser.sendJSON("error", failure)
+			reason = "the server could not carry the session"
+			return
 		}
 	}
 	connect.Stop()

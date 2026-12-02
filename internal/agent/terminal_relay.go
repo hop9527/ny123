@@ -25,9 +25,14 @@ import (
 // Web terminal sessions reach this Agent as ControlMessage.terminal_requests.
 // For each, the Agent connects the root terminal helper's socket to the
 // panel's relay URL and copies frames. It cannot open a shell by itself: the
-// helper starts one only for a ticket the panel signed for this machine.
+// helper starts one only for a ticket the panel signed for this machine. The
+// Agent first checks the same ticket with the pinned panel key: it connects
+// the helper only to the relay the ticket names, so an altered control
+// message cannot send the shell anywhere else.
 const (
 	maxTerminalRelays = 4
+	// Requests the Agent could not carry, reported with the next report.
+	maxTerminalFailures = 16
 	// A request is repeated until the Agent attaches, so handled sessions
 	// are remembered well past the panel's 60 s offer.
 	terminalSeenRetention = 5 * time.Minute
@@ -42,11 +47,34 @@ const (
 var terminalSessionID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type terminalRelays struct {
-	mu     sync.Mutex
-	active int
-	seen   map[string]time.Time
+	mu       sync.Mutex
+	active   int
+	seen     map[string]time.Time
+	failures []*pb.TerminalFailure
 	// dial connects to the helper; tests replace it.
 	dial func(ctx context.Context) (net.Conn, error)
+}
+
+// failLocked records why session id cannot be carried. t.mu is held.
+func (t *terminalRelays) failLocked(id, message string) {
+	if len(t.failures) < maxTerminalFailures {
+		t.failures = append(t.failures, &pb.TerminalFailure{SessionId: id, Message: message})
+	}
+}
+
+func (t *terminalRelays) fail(id, message string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.failLocked(id, message)
+}
+
+// takeFailures returns the failures to report and forgets them.
+func (t *terminalRelays) takeFailures() []*pb.TerminalFailure {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	failures := t.failures
+	t.failures = nil
+	return failures
 }
 
 // startTerminals starts a relay for each request not handled before. token
@@ -58,6 +86,7 @@ func (e *Engine) startTerminals(ctx context.Context, requests []*pb.TerminalRequ
 	}
 	t := &e.terminals
 	now := time.Now()
+	key, keyErr := terminal.LoadPublicKey(e.identity.terminalKey)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.seen == nil {
@@ -70,13 +99,24 @@ func (e *Engine) startTerminals(ctx context.Context, requests []*pb.TerminalRequ
 	}
 	for _, r := range requests {
 		id := r.GetSessionId()
+		if !terminalSessionID.MatchString(id) {
+			continue
+		}
 		if _, handled := t.seen[id]; handled || len(t.seen) >= maxTerminalSeen {
 			continue
 		}
 		t.seen[id] = now
 		relayURL, err := terminalRelayURL(r.GetRelayUrl(), id)
+		if err == nil {
+			err = keyErr
+		}
+		if err == nil {
+			err = terminal.CheckRequest(key, r.GetTicket(), id, relayURL, now, e.identity.machineID)
+		}
 		if err != nil {
-			slog.Warn("ignoring terminal request", "session_id", id, "error", err)
+			// Nothing is dialled for a request the panel did not sign.
+			slog.Warn("terminal request refused before connecting its relay", "session_id", id, "error", err)
+			t.failLocked(id, terminal.Refusal(err))
 			continue
 		}
 		if t.active >= maxTerminalRelays {
@@ -126,16 +166,9 @@ func refuseTerminal(ctx context.Context, relayURL, token, reason string) {
 	if err != nil {
 		return
 	}
-	defer closeTerminalSocket(ws)
+	defer wsconn.CloseNow(ws)
 	_ = ws.SetWriteDeadline(time.Now().Add(terminalWriteTimeout))
 	_ = wsconn.SendBinary(ws, append([]byte{terminal.FrameError}, reason...))
-}
-
-// closeTerminalSocket closes ws without waiting on a peer that stopped
-// reading: the close frame waits for any write in progress.
-func closeTerminalSocket(ws *wsconn.Conn) {
-	_ = ws.SetWriteDeadline(time.Now().Add(time.Second))
-	_ = ws.Close()
 }
 
 func (t *terminalRelays) dialHelper(ctx context.Context, socket string) (net.Conn, error) {
@@ -156,9 +189,10 @@ func (e *Engine) relayTerminal(ctx context.Context, id, relayURL, ticket, token 
 	ws, err := dialTerminalRelay(ctx, relayURL, token)
 	if err != nil {
 		slog.Warn("terminal relay unreachable", "session_id", id, "error", err)
+		e.terminals.fail(id, "服务器无法连接面板的终端地址："+err.Error()+"（请检查服务器的网络、DNS 或代理设置）")
 		return
 	}
-	defer closeTerminalSocket(ws)
+	defer wsconn.CloseNow(ws)
 	helper, err := e.terminals.dialHelper(ctx, e.identity.terminalSocket)
 	if err != nil {
 		reason := "无法连接终端服务：" + err.Error()
@@ -193,7 +227,7 @@ func copyTerminal(ctx context.Context, ws *wsconn.Conn, helper net.Conn) (input,
 	// and write below.
 	context.AfterFunc(ctx, func() {
 		helper.Close()
-		closeTerminalSocket(ws)
+		wsconn.CloseNow(ws)
 	})
 	var in, out atomic.Int64
 	var sendMu sync.Mutex

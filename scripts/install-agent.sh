@@ -19,7 +19,7 @@ if [[ -n $SOURCE_COMMIT ]]; then VERSION=$SOURCE_COMMIT; DOWNLOAD_BASE=''; fi
 SERVICE='nekopass-agent'
 UPGRADE_EXISTING=0
 NO_TERMINAL=0
-NO_START=0; DRY_RUN=0; WORK=''; CHANGED=0; WAS_ACTIVE=0; WAS_ENABLED=0; STATE_BACKUP=''; RESET_STATE=0
+NO_START=0; DRY_RUN=0; WORK=''; CHANGED=0; WAS_ACTIVE=0; WAS_ENABLED=0; STATE_BACKUP=''; RESET_STATE=0; RESET_MARKER=''
 usage() {
  if [[ -n $SOURCE_COMMIT ]]; then
   cat <<HELP
@@ -259,6 +259,7 @@ cleanup() {
    rm -rf -- "$WORK"
    exit "$status"
   fi
+  if [[ -n "$RESET_MARKER" ]]; then rm -f -- "$RESET_MARKER"; fi
   if [[ -n "$STATE_BACKUP" && -f "$STATE_BACKUP" ]]; then
    if [[ -f "$STATE_DIR/state.db" ]]; then
     mv -- "$STATE_DIR/state.db" "$STATE_DIR/state.db.failed-install-$(date +%Y%m%d%H%M%S)-$$"
@@ -414,7 +415,20 @@ if ((UPGRADE_EXISTING && WAS_ACTIVE)); then
 fi
 CHANGED=1
 systemctl stop "$SERVICE" 2>/dev/null || true
-if ((RESET_STATE)); then
+if ((RESET_STATE)) && [[ -n $URL && -n $SOURCE_COMMIT ]]; then
+ # A new connect command: the Agent archives and empties its accounting at
+ # its next start and keeps its instance, so that the panel gives this
+ # machine back the server it joined before. The Agent owns this directory:
+ # nothing in it is followed, and an untouched copy of the state is kept
+ # until the installation succeeds, for the rollback.
+ [[ -f $STATE_DIR/state.db && ! -L $STATE_DIR/state.db ]] || die "Refusing non-regular state file: $STATE_DIR/state.db"
+ STATE_BACKUP=$(mktemp "$STATE_DIR/state.db.before-install-XXXXXXXX")
+ cp -p -- "$STATE_DIR/state.db" "$STATE_BACKUP"
+ RESET_MARKER="$STATE_DIR/state.db.reset"
+ rm -f -- "$RESET_MARKER"
+ (set -C; : > "$RESET_MARKER")
+ log 'New token: the Agent archives its accounting state at start and restores it from the panel.'
+elif ((RESET_STATE)); then
  STATE_BACKUP="$STATE_DIR/state.db.before-reconfigure-$(date +%Y%m%d%H%M%S)-$$"
  mv -- "$STATE_DIR/state.db" "$STATE_BACKUP"
  log 'Connection settings changed; previous accounting state archived for recovery.'
@@ -624,6 +638,9 @@ if [[ -f "$WORK/nekopassctl" ]]; then
  log 'Service menu installed. Run: nekopassctl'
 fi
 CHANGED=0
+# The Agent archives the previous state itself; the copy kept for a
+# rollback is no longer needed.
+if [[ -n $RESET_MARKER && -n $STATE_BACKUP ]]; then rm -f -- "$STATE_BACKUP"; fi
 # A running service can still be refused by the panel (wrong token, endpoint
 # or firewall). Wait briefly for the Agent to report a session; never fail here.
 # Source builds log the session; older release binaries do not.

@@ -162,12 +162,14 @@ func (w *webSocketControl) Recv() (*pb.ControlMessage, error) {
 	return m, nil
 }
 
+// Close ends the session at once, also while a Send waits on a stalled
+// connection: the watchdog and shutdown rely on it.
 func (w *webSocketControl) Close() {
 	w.once.Do(func() {
 		if w.stop != nil {
 			w.stop()
 		}
-		w.ws.Close()
+		wsconn.CloseNow(w.ws)
 	})
 }
 

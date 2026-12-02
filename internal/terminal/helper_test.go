@@ -336,3 +336,54 @@ func TestRootShellLookup(t *testing.T) {
 		}
 	}
 }
+
+// A program that stops reading its terminal fills the shell's input and then
+// the helper's queue. The helper must keep seeing the connection: it ends
+// the session and hangs up the shell instead of leaving a root shell behind
+// an administrator who left.
+func TestHelperEndsASessionWhoseProgramStopsReading(t *testing.T) {
+	f := newHelperFixture(t)
+	f.cfg.InputStall = 200 * time.Millisecond
+	shell := newFakeShell()
+	f.cfg.start = func(Config, uint16, uint16) (process, error) { return shell, nil }
+	conn, done := f.serve(t)
+	if err := WriteFrame(conn, FrameTicket, f.ticket(t, nil)); err != nil {
+		t.Fatal(err)
+	}
+	// The fake shell takes 16 writes, one more blocks, then 64 are queued.
+	go func() {
+		for range 16 + 1 + 64 + 2 {
+			if WriteFrame(conn, FrameInput, []byte("x")) != nil {
+				return
+			}
+		}
+	}()
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		typ, payload, err := ReadFrame(conn)
+		if err != nil {
+			t.Fatalf("session not ended: %v", err)
+		}
+		if typ == FrameError {
+			if !strings.Contains(string(payload), "未读取输入") {
+				t.Fatalf("reason %q", payload)
+			}
+			break
+		}
+	}
+	select {
+	case kill := <-shell.signals:
+		if kill {
+			t.Fatal("first signal was SIGKILL")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shell not hung up")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// Let the blocked write finish.
+	for len(shell.input) > 0 {
+		<-shell.input
+	}
+}

@@ -162,6 +162,21 @@ class InstallerPanelURLTests(unittest.TestCase):
         block = SCRIPT.split('if [[ -f "$STATE_DIR/state.db" ]]; then', 1)[1].split("<<'PY_COMPARE_ENDPOINTS'", 1)[0]
         self.assertIn('if [[ -z "$OLD_TOKEN" || "$TOKEN" != "$OLD_TOKEN" ]]; then RESET_STATE=1', block)
         self.assertIn('elif [[ -z $URL && "$SERVER" != "$OLD_SERVER" ]]; then', block)
+        # With a new connect command the Agent archives its accounting itself
+        # and keeps its instance, so the panel gives the machine its server
+        # back; the installer only leaves the marker (removed on failure).
+        reset = SCRIPT.split('if ((RESET_STATE)) && [[ -n $URL && -n $SOURCE_COMMIT ]]; then', 1)[1].split('\nfi\n', 1)[0]
+        self.assertIn('RESET_MARKER="$STATE_DIR/state.db.reset"', reset)
+        # Root creates the marker in the Agent's directory without following
+        # a planted link, and keeps an untouched copy for the rollback.
+        self.assertIn('rm -f -- "$RESET_MARKER"\n (set -C; : > "$RESET_MARKER")', reset)
+        self.assertIn('STATE_BACKUP=$(mktemp "$STATE_DIR/state.db.before-install-XXXXXXXX")', reset)
+        self.assertNotIn(': > "$RESET_MARKER"\n', reset.replace('(set -C; : > "$RESET_MARKER")', ''))
+        self.assertIn('mv -- "$STATE_DIR/state.db" "$STATE_BACKUP"', reset.split('elif ((RESET_STATE)); then', 1)[1])
+        self.assertIn('if [[ -n "$RESET_MARKER" ]]; then rm -f -- "$RESET_MARKER"; fi', SCRIPT)
+        self.assertIn('if [[ -n $RESET_MARKER && -n $STATE_BACKUP ]]; then rm -f -- "$STATE_BACKUP"; fi', SCRIPT.split('\nCHANGED=0\n', 1)[1])
+        agent = (ROOT / 'internal/agent/identity.go').read_text(encoding='utf-8')
+        self.assertIn('const resetMarkerSuffix = ".reset"', agent)
 
     def test_env_file_keeps_connect_host(self):
         self.assertIn("printf 'NEKOPASS_CONNECT_HOST=%s\\n' \"$CONNECT_HOST\"", SCRIPT)
@@ -185,10 +200,19 @@ class InstallerPanelURLTests(unittest.TestCase):
                            ('https://control.example.test:9443/', '?wss://control.example.test:9443\thttps://control.example.test:9443')]:
             self.assertEqual(configure(raw), saved, raw)
         choose = menu.split(" if [[ $server == '?'* ]]; then\n", 1)[1].split('\n fi\n', 1)[0]
-        for answer, saved in [('', 'wss://control.example.test:9443'), ('1', 'wss://control.example.test:9443'), ('2', 'https://control.example.test:9443')]:
-            script = 'fail() { echo "$1"; }; f() { local server=$1\n' + choose + '\n printf %s "$server"; }; f "$1"'
-            p = subprocess.run([BASH, '-c', script, '_', configure('https://control.example.test:9443')], input=(answer + '\n').encode(), capture_output=True, timeout=30)
-            self.assertTrue(p.stdout.decode().endswith(saved), (answer, p.stdout))
+        # https://host:port needs an answer; http://IP:port defaults to the
+        # documented direct control port.
+        for raw, answer, saved in [('https://control.example.test:9443', '', None), ('https://control.example.test:9443', '1', 'wss://control.example.test:9443'),
+                                   ('https://control.example.test:9443', '2', 'https://control.example.test:9443'),
+                                   ('http://192.0.2.10:9443', '', 'http://192.0.2.10:9443'), ('http://192.0.2.10:9443', '1', 'ws://192.0.2.10:9443')]:
+            script = 'fail() { echo "FAIL $1"; }; f() { local server=$1\n' + choose + '\n printf "SAVED %s" "$server"; }; f "$1"'
+            p = subprocess.run([BASH, '-c', script, '_', configure(raw)], input=(answer + '\n').encode(), capture_output=True, timeout=30)
+            out = p.stdout.decode()
+            if saved is None:
+                self.assertIn('FAIL', out, (raw, answer))
+                self.assertNotIn('SAVED', out, (raw, answer))
+            else:
+                self.assertTrue(out.endswith('SAVED ' + saved), (raw, answer, out))
         for raw in ['panel.example.test', 'https://user@panel.example.test', 'https://panel.example.test?x',
                     'ftp://panel.example.test', 'https://panel.example.test:0', 'https://panel example.test']:
             self.assertIsNone(configure(raw), raw)

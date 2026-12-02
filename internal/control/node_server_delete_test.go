@@ -165,12 +165,51 @@ func TestNodeServerWeightsAndDeletion(t *testing.T) {
 	wantRoutes(online)
 }
 
+// appliedEverything is an applied revision above any configuration revision:
+// the shared test database's revision counter keeps growing across runs.
+const appliedEverything = 1 << 40
+
 // exchangeForTest runs one report of node through the exchange.
 func (s *StreamServer) exchangeForTest(t *testing.T, node int64) *pb.ControlMessage {
 	t.Helper()
-	out, err := s.exchange(t.Context(), s.Server.Pool, node, &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, InstanceId: Hash(fmt.Sprint(node)), AppliedRevision: 999})
+	out, err := s.exchange(t.Context(), s.Server.Pool, node, &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, InstanceId: Hash(fmt.Sprint(node)), AppliedRevision: appliedEverything})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// Weights are free on a node that is not an exit, but it cannot become one
+// while none of its servers forwards: ingress nodes would tunnel to a server
+// with no route for the rule.
+func TestEnablingExitNeedsAForwardingServer(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+	var node int64
+	if err := f.p.QueryRow(ctx, `INSERT INTO nodes(name,token,token_hash,ingress_enabled,tunnel_exit_enabled,tunnel_listen_port)
+		VALUES($1,$2,$3,true,false,16221) RETURNING id`, Secret(), Secret(), Secret()).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", node) })
+	weight := fmt.Sprintf("admin/nodes/%d/servers/%d/weight", node, node)
+	securityStatus(t, f.request(f.admin, weight, "PUT", map[string]int{"weight": 0}), 200)
+	v, _, err := loadNodeInput(ctx, f.p, node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.TunnelExitEnabled = true
+	path := fmt.Sprintf("admin/nodes/%d", node)
+	refused := f.request(f.admin, path, "PUT", v)
+	securityStatus(t, refused, 409)
+	if !strings.Contains(refused.Body.String(), "权重大于 0") {
+		t.Fatalf("missing explanation: %s", refused.Body.String())
+	}
+	var exit bool
+	if err = f.p.QueryRow(ctx, "SELECT tunnel_exit_enabled FROM nodes WHERE id=$1", node).Scan(&exit); err != nil || exit {
+		t.Fatal("refused change was saved", err)
+	}
+	securityStatus(t, f.request(f.admin, weight, "PUT", map[string]int{"weight": 1}), 200)
+	securityStatus(t, f.request(f.admin, path, "PUT", v), 200)
+	// Saving the exit again is not refused for its weights.
+	securityStatus(t, f.request(f.admin, path, "PUT", v), 200)
 }

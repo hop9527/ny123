@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/terminal"
 	"github.com/nekopass/nekopass/internal/wsconn"
 )
@@ -399,4 +400,39 @@ func TestTerminalText(t *testing.T) {
 	if got := terminalText([]byte(strings.Repeat("终", 600))); len([]rune(got)) != 500 {
 		t.Fatalf("long message kept %d runes", len([]rune(got)))
 	}
+}
+
+// An Agent that cannot carry a session reports why in its next report: the
+// administrator sees the reason at once, whether the browser is already
+// there or arrives later, and the session is no longer offered. Reports from
+// another server change nothing.
+func TestTerminalFailureReportedByTheAgentEndsTheSession(t *testing.T) {
+	h := testTerminalHub()
+	h.connectWithin = 10 * time.Second
+	_, dialBrowser := terminalTestServer(t, h)
+
+	waiting, token := addTerminalSession(t, h, 7, 1)
+	browser := dialBrowser(waiting.id, token)
+	time.Sleep(100 * time.Millisecond)
+	h.agentFailed(8, []*pb.TerminalFailure{{SessionId: waiting.id, Message: "其他服务器"}})
+	if len(h.requests(7)) != 1 {
+		t.Fatal("another server's report changed the session")
+	}
+	h.agentFailed(7, []*pb.TerminalFailure{{SessionId: waiting.id, Message: "未启用终端：请在服务器上重新运行升级命令\x1b[2J"}})
+	if ev := browserEvent(t, browser); ev["type"] != "error" || ev["message"] != "未启用终端：请在服务器上重新运行升级命令[2J" {
+		t.Fatalf("event %v", ev)
+	}
+	expectClosed(t, browser)
+	waitTerminalSessions(t, h, 0)
+
+	late, lateToken := addTerminalSession(t, h, 7, 1)
+	h.agentFailed(7, []*pb.TerminalFailure{{SessionId: late.id, Message: ""}})
+	if len(h.requests(7)) != 0 {
+		t.Fatal("failed session still offered")
+	}
+	browser = dialBrowser(late.id, lateToken)
+	if ev := browserEvent(t, browser); ev["type"] != "error" || ev["message"] != "服务器无法打开终端" {
+		t.Fatalf("late browser %v", ev)
+	}
+	waitTerminalSessions(t, h, 0)
 }

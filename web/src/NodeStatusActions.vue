@@ -19,7 +19,7 @@ const upgradeHint = computed(() => upgradeBlocker(props.server))
     <button v-if="node.tunnel_exit_enabled" type="button" class="status-action" title="调整权重" :aria-label="`调整 ${title} 的权重，当前 ${server.weight}`" @click="emit('weight')">权重 {{ server.weight }}</button>
     <button type="button" class="status-action" :class="{ 'is-disabled': !!upgradeHint }" :aria-disabled="!!upgradeHint || busy" :title="upgradeHint || '升级此服务器的节点端'"
       :aria-label="`升级 ${title} 的节点端`" @click="!busy && emit('upgrade')">{{ updating(server) ? '升级中' : '升级' }}</button>
-    <button v-if="server.deletable" type="button" class="status-action danger" title="删除离线服务器" :aria-disabled="busy" :aria-label="`删除离线服务器 ${title}`" @click="!busy && emit('remove')">删除</button>
+    <button v-if="server.deletable" type="button" class="status-action danger" title="删除已停用或离线的服务器" :aria-disabled="busy" :aria-label="`删除已停用或离线的服务器 ${title}`" @click="!busy && emit('remove')">删除</button>
     <button v-if="info" type="button" class="status-action" title="信息 / 本地备注" :aria-label="`${title} 的信息与本地备注`" @click="emit('info')">信息</button>
   </div>
 </template>

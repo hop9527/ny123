@@ -159,7 +159,7 @@ func TestNodeJoinTokenEnrolsServers(t *testing.T) {
 	defer srv.Close()
 	endpoint := strings.Replace(srv.URL, "http", "ws", 1) + "/api/v1/agent/connect"
 	config, err := webSocketJoin(t, endpoint, token, joinReport(machineB, "edge-b", "b.example.test"))
-	if err != nil || config.ServerCredential == "" || config.Node != nil {
+	if err != nil || config.ServerCredential == "" || config.Node != nil || !config.FreshServer {
 		t.Fatalf("second machine: %v %v", config, err)
 	}
 	credentialB := config.ServerCredential
@@ -174,7 +174,9 @@ func TestNodeJoinTokenEnrolsServers(t *testing.T) {
 	if name != "edge-b" || hash != Hash(credentialB) || weight != 1 || !enabled || tunnelHost != "b.example.test" || hostname != "edge-b" || instance != machineB || probeInterval != 11 || tunnelPort != 31234 || !exit {
 		t.Fatalf("new server %q weight %d enabled %v host %q instance %q policy %d/%d/%v", name, weight, enabled, tunnelHost, instance, probeInterval, tunnelPort, exit)
 	}
-	if again, err := webSocketJoin(t, endpoint, token, joinReport(machineB, "edge-b", "b.example.test")); err != nil || again.ServerCredential != credentialB || servers() != 2 {
+	// Joining again before its server reported (the first answer was lost)
+	// still says the server is new to the machine.
+	if again, err := webSocketJoin(t, endpoint, token, joinReport(machineB, "edge-b", "b.example.test")); err != nil || again.ServerCredential != credentialB || !again.FreshServer || servers() != 2 {
 		t.Fatalf("second machine joined again: %v %v", again, err)
 	}
 
@@ -239,6 +241,11 @@ func TestNodeJoinTokenEnrolsServers(t *testing.T) {
 	serveReport(t, stream, primaryToken, joinReport(machineA, "edge-a", ""))
 	if _, err = serveJoin(t, stream, next, joinReport(Secret(), "edge-d", "")); err != nil || servers() != 4 {
 		t.Fatalf("new command did not join: %v (%d servers)", err, servers())
+	}
+	// A machine that reported with its server and runs the new command gets
+	// the same server back, which owns the accounting it holds.
+	if again, err := webSocketJoin(t, endpoint, next, joinReport(machineB, "edge-b", "")); err != nil || again.ServerCredential != credentialB || again.FreshServer || servers() != 4 {
+		t.Fatalf("reported machine joined again: %v %v", again, err)
 	}
 	// A join token never becomes the management API key.
 	securityStatus(t, f.request(f.admin, "admin/settings/api-key", "POST", map[string]string{"key": next}), 400)

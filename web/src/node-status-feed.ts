@@ -4,7 +4,7 @@
 // interval after the answer. While the socket is unavailable the page polls
 // with GET and reconnects with backoff. Nothing is fetched while the tab is
 // hidden.
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { api, type StatusNode } from './api'
 
 export type FeedMode = 'connecting' | 'socket' | 'polling'
@@ -26,6 +26,9 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
 
   let socket: WebSocket | undefined
   let open = false, waiting = false, polling = false, disposed = false
+  // again: fresh data was asked for while a fetch was in flight, which may
+  // have read the database before the change the caller wants to see.
+  let again = false
   let failures = 0
   let pullTimer: ReturnType<typeof setTimeout> | undefined
   let answerTimer: ReturnType<typeof setTimeout> | undefined
@@ -79,12 +82,17 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
       failures = 0
       clearTimeout(answerTimer)
       try { accept(JSON.parse(event.data)) } catch { /* not JSON: ignore */ }
-      schedulePull()
+      if (again) {
+        again = false
+        pull()
+      } else schedulePull()
     }
     ws.onclose = () => {
       clearTimeout(giveUp)
       if (socket !== ws) return
       socket = undefined
+      // A pending refresh is kept: the poll in flight or about to start
+      // answers it.
       open = waiting = false
       clearTimeout(pullTimer)
       clearTimeout(answerTimer)
@@ -125,15 +133,21 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
       error.value = (e as Error).message
     } finally {
       polling = false
-      if (!open && !disposed && !document.hidden) pollTimer = setTimeout(poll, delay())
+      // A refresh asked for while the socket pull is waiting is that pull's.
+      if (!open && !disposed && !document.hidden) {
+        pollTimer = setTimeout(poll, again ? 0 : delay())
+        again = false
+      }
     }
   }
 
-  // refresh asks for fresh data now.
+  // refresh asks for fresh data now, or right after the fetch in flight.
   function refresh() {
     if (open) {
-      if (!waiting) pull()
-    } else void poll()
+      if (waiting) again = true
+      else pull()
+    } else if (polling) again = true
+    else void poll()
   }
 
   function visibility() {
@@ -163,6 +177,9 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
       pollTimer = setTimeout(poll, delay())
     }
   }
+
+  // New intervals apply to the fetch already scheduled too.
+  watch(() => { const v = intervals(); return `${v.foreground}/${v.background}` }, focusChanged)
 
   onMounted(() => {
     document.addEventListener('visibilitychange', visibility)

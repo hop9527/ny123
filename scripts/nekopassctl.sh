@@ -117,10 +117,13 @@ else:sys.exit('主控地址格式无效')
 PY
 ) || return 1
  if [[ $server == '?'* ]]; then
-  local kind
-  printf '该地址带端口，请选择：1) 面板网址（经网站 WebSocket 连接，推荐）  2) 直连控制端口（gRPC）[1]：'
+  # http://IP:port is the documented direct form; a panel is normally
+  # reached over HTTPS, so https://host:port needs an explicit answer.
+  local kind default=''
+  if [[ ${server#*$'\t'} == http://* ]]; then default=2; fi
+  printf '该地址带端口，请选择：1) 面板网址（经网站 WebSocket 连接）  2) 直连控制端口（gRPC）%s：' "${default:+[$default]}"
   read -r kind || return 1
-  case "${kind:-1}" in
+  case "${kind:-$default}" in
    1) server=${server#?}; server=${server%%$'\t'*};;
    2) server=${server#*$'\t'};;
    *) fail '请输入 1 或 2。'; return 1;;

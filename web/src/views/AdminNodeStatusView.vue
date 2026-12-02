@@ -158,7 +158,7 @@ function clearAll() {
           </div>
           <div class="status-node-actions">
             <el-button size="small" :loading="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-button>
-            <el-button v-if="deletable(group.node)" size="small" type="danger" plain :disabled="busy === group.node.id" @click="actions.removeOffline(group.node)">删除所有离线服务器（{{ deletable(group.node) }}）</el-button>
+            <el-button v-if="deletable(group.node)" size="small" type="danger" plain :disabled="busy === group.node.id" @click="actions.removeOffline(group.node)">删除已停用/离线服务器（{{ deletable(group.node) }}）</el-button>
           </div>
         </div>
         <div v-show="!collapsed.has(group.node.id)" :id="`status-node-${group.node.id}`">

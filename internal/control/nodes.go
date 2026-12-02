@@ -287,7 +287,7 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 		fail(w, 400, "节点密钥不能与节点对接命令中的密钥相同，请使用独立节点密钥")
 		return
 	}
-	var tokenChanged bool
+	var tokenChanged, wasExit bool
 	if id == 0 {
 		tokenChanged = true
 		e = tx.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,token) VALUES($1,$2,$3) RETURNING id", v.Name, tokenHash, token).Scan(&id)
@@ -300,7 +300,7 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 		}
 		var previousHash string
 		if e == nil {
-			e = tx.QueryRow(ctx, "SELECT token_hash FROM nodes WHERE id=$1 FOR UPDATE", id).Scan(&previousHash)
+			e = tx.QueryRow(ctx, "SELECT token_hash,tunnel_exit_enabled FROM nodes WHERE id=$1 FOR UPDATE", id).Scan(&previousHash, &wasExit)
 		}
 		tokenChanged = e == nil && previousHash != tokenHash
 	}
@@ -321,6 +321,11 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 	}
 	if tag.RowsAffected() == 0 {
 		fail(w, 404, "节点不存在")
+		return
+	}
+	// Weights are free on a node that is not an exit; becoming one, it needs
+	// a server that forwards.
+	if v.TunnelExitEnabled && !wasExit && !s.exitStillForwards(ctx, tx, id, w) {
 		return
 	}
 	if _, err := tx.Exec(ctx, "UPDATE nodes SET udp_idle_timeout_seconds=$2 WHERE id=$1", id, v.UDPIdleTimeoutSeconds); err != nil {

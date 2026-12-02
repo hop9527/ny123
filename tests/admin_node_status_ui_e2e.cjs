@@ -158,14 +158,24 @@ async function main() {
     await page.getByText('共 6 个服务器，3 个在线').waitFor();
     assert.equal(await hk.getByText('2 / 4 台在线').count(), 1);
     assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24]);
-    // Faster refreshes for the rest of the test, kept in this browser.
     const settings = page.getByRole('dialog', {name: '状态页设置'});
-    await page.getByRole('button', {name: '设置'}).click();
-    await settings.getByRole('spinbutton', {name: '前台刷新间隔（毫秒）'}).fill('1000');
-    await settings.getByRole('spinbutton', {name: '后台刷新间隔（毫秒）'}).fill('1000');
-    await settings.getByRole('button', {name: '保存', exact: true}).click();
-    await settings.waitFor({state: 'hidden'});
+    const setIntervals = async ms => {
+      await page.getByRole('button', {name: '设置'}).click();
+      await settings.getByRole('spinbutton', {name: '前台刷新间隔（毫秒）'}).fill(String(ms));
+      await settings.getByRole('spinbutton', {name: '后台刷新间隔（毫秒）'}).fill(String(ms));
+      await settings.getByRole('button', {name: '保存', exact: true}).click();
+      await settings.waitFor({state: 'hidden'});
+    };
+    // New intervals apply to the pull already scheduled: a long one delays
+    // it, a short one brings it forward.
+    await setIntervals(600000);
+    const scheduled = state.pulls;
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.ok(state.pulls <= scheduled + 1, `pulled ${state.pulls - scheduled} times with a 10-minute interval`);
+    // Faster refreshes for the rest of the test, kept in this browser.
+    await setIntervals(1000);
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.background')), '1000');
+    await until(() => state.pulls >= scheduled + 3, 'the shorter interval applied to the scheduled pull', 5000);
 
     // The node filter.
     await choose(page, '按节点筛选', '东京入口');
@@ -282,13 +292,14 @@ async function main() {
     assert.deepEqual(await rows(), [24, 23, 10, 22]);
 
     // Deleting offline servers, one and then all of a node.
-    await hk.getByRole('button', {name: '删除离线服务器 hk-edge-3'}).click();
-    await page.getByRole('dialog', {name: '删除服务器'}).getByText(/hk-edge-3/).waitFor();
+    // The dialogs say that a server whose Agent still runs joins again.
+    await hk.getByRole('button', {name: '删除已停用或离线的服务器 hk-edge-3'}).click();
+    await page.getByRole('dialog', {name: '删除服务器'}).getByText(/hk-edge-3.*作为新服务器重新加入/).waitFor();
     await confirm(page, '删除服务器', '删除');
     await hk.locator('tr[data-server-id="23"]').waitFor({state: 'detached'});
-    await hk.getByRole('button', {name: '删除所有离线服务器（1）'}).click();
-    await page.getByRole('dialog', {name: '删除所有离线服务器'}).getByText(/hk-edge-4/).waitFor();
-    await confirm(page, '删除所有离线服务器', '全部删除');
+    await hk.getByRole('button', {name: '删除已停用/离线服务器（1）'}).click();
+    await page.getByRole('dialog', {name: '删除已停用或离线的服务器'}).getByText(/hk-edge-4.*作为新服务器重新加入/).waitFor();
+    await confirm(page, '删除已停用或离线的服务器', '全部删除');
     await hk.locator('tr[data-server-id="24"]').waitFor({state: 'detached'});
     assert.deepEqual(state.writes.filter(w => w[0] === 'DELETE'), [['DELETE', 'admin/nodes/10/servers/23'], ['DELETE', 'admin/nodes/10/servers/24']]);
     assert.equal(await hk.getByRole('button', {name: /删除/}).count(), 0);

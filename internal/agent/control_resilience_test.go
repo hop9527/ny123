@@ -541,3 +541,157 @@ func TestStoredConfigurationFailureDoesNotStopAgent(t *testing.T) {
 	}
 	awaitReport(t, fixture, func(r *pb.AgentMessage) bool { return r.Error == "" && r.AppliedRevision == 6 })
 }
+
+// An Agent installed with the panel URL that moved to a direct endpoint goes
+// back to the panel URL while that endpoint stays unanswered (the panel moved
+// or the port was closed), and returns to the endpoint if the panel URL fails
+// too. An Agent installed with a direct address never falls back to it.
+func TestPanelURLIsTriedAgainWhileTheDirectEndpointFails(t *testing.T) {
+	origin, direct := "wss://panel.example.test", "http://203.0.113.10:9443"
+	e, clock, load := endpointFixture(t, origin)
+	if err := e.saveControlEndpoints(origin, direct, ""); err != nil {
+		t.Fatal(err)
+	}
+	c := load()
+	if c.current != direct {
+		t.Fatalf("remembered endpoint not used: %q", c.current)
+	}
+	for range 3 {
+		*clock = clock.Add(30 * time.Second)
+		c.ended(false)
+	}
+	if c.current != direct {
+		t.Fatal("left the remembered endpoint before candidateRetryAfter")
+	}
+	*clock = clock.Add(candidateRetryAfter)
+	c.ended(false)
+	if c.current != origin {
+		t.Fatalf("panel URL not tried while the direct endpoint fails: %q", c.current)
+	}
+	for range 3 {
+		*clock = clock.Add(time.Minute)
+		c.ended(false)
+	}
+	if c.current != direct {
+		t.Fatalf("did not return to the remembered endpoint: %q", c.current)
+	}
+	for range 3 {
+		*clock = clock.Add(time.Minute)
+		c.ended(false)
+	}
+	if c.current != origin {
+		t.Fatalf("panel URL not tried again: %q", c.current)
+	}
+	if err := c.answered(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.redirectedControlEndpoint(origin); err != nil || got != origin {
+		t.Fatalf("answering panel URL not remembered: %q %v", got, err)
+	}
+
+	// Installed with a direct address: no fallback to it.
+	legacy, moved := "http://198.51.100.20:9443", "https://panel.example.test:9443"
+	e2, clock2, load2 := endpointFixture(t, legacy)
+	if err := e2.saveControlEndpoints(legacy, moved, ""); err != nil {
+		t.Fatal(err)
+	}
+	c2 := load2()
+	for range 20 {
+		*clock2 = clock2.Add(time.Minute)
+		c2.ended(false)
+	}
+	if c2.current != moved {
+		t.Fatalf("fell back to the installed direct address: %q", c2.current)
+	}
+}
+
+// fail ends sessions through c without an answer, one per step, until
+// current changes or n sessions are over; it returns the endpoints dialled.
+func failSessions(c *controlEndpoints, clock *time.Time, step time.Duration, n int) []string {
+	var dialled []string
+	for range n {
+		dialled = append(dialled, c.current)
+		*clock = clock.Add(step)
+		c.ended(false)
+	}
+	return dialled
+}
+
+// An advertised candidate that does not work either must not keep the Agent
+// away from the panel URL: the cycle goes through all three.
+func TestPanelURLIsTriedAlsoWhileACandidateIsStored(t *testing.T) {
+	origin, direct, next := "wss://panel.example.test", "http://203.0.113.10:9443", "https://203.0.113.10:9443"
+	e, clock, load := endpointFixture(t, origin)
+	if err := e.saveControlEndpoints(origin, direct, next); err != nil {
+		t.Fatal(err)
+	}
+	c := load()
+	if c.candidate != next {
+		t.Fatalf("candidate %q", c.candidate)
+	}
+	dialled := failSessions(c, clock, 20*time.Second, 60)
+	seen := map[string]bool{}
+	for _, endpoint := range dialled {
+		seen[endpoint] = true
+	}
+	if !seen[direct] || !seen[next] || !seen[origin] {
+		t.Fatalf("endpoints dialled: %v", seen)
+	}
+}
+
+// A panel that moved the Agent to a new panel URL makes the installed one
+// stale: it is never dialled again, also once a direct endpoint is used.
+func TestStalePanelURLIsNotDialled(t *testing.T) {
+	old, moved, direct := "wss://old-panel.example.test", "wss://new-panel.example.test", "http://203.0.113.10:9443"
+	_, clock, load := endpointFixture(t, old)
+	c := load()
+	if move, err := c.advertised(moved); err != nil || !move {
+		t.Fatal("new panel URL not followed", move, err)
+	}
+	c.redirect(moved)
+	if err := c.answered(); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range failSessions(c, clock, time.Minute, 40) {
+		if endpoint == old {
+			t.Fatal("dialled the panel URL the panel moved the Agent away from")
+		}
+	}
+	// Later the panel advertises a direct endpoint: the fallback is the panel
+	// URL that answered last.
+	c = load()
+	if move, err := c.advertised(direct); err != nil || !move {
+		t.Fatal("direct endpoint not followed", move, err)
+	}
+	c.redirect(direct)
+	if err := c.answered(); err != nil {
+		t.Fatal(err)
+	}
+	dialled := failSessions(c, clock, time.Minute, 40)
+	seen := map[string]bool{}
+	for _, endpoint := range dialled {
+		seen[endpoint] = true
+	}
+	if seen[old] || !seen[moved] || !seen[direct] {
+		t.Fatalf("endpoints dialled: %v", seen)
+	}
+	// It survives a restart.
+	c = load()
+	if c.panel != moved || c.fallback() != moved {
+		t.Fatalf("panel URL after restart %q, fallback %q", c.panel, c.fallback())
+	}
+}
+
+// A plain-text (test) panel URL is not a fallback for an encrypted endpoint.
+func TestPlainPanelURLIsNoFallbackForTLS(t *testing.T) {
+	origin, tls := "ws://192.0.2.10:8080", "https://control.example.test:9443"
+	e, clock, load := endpointFixture(t, origin)
+	if err := e.saveControlEndpoints(origin, tls, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range failSessions(load(), clock, time.Minute, 30) {
+		if endpoint != tls {
+			t.Fatalf("left the TLS endpoint for %q", endpoint)
+		}
+	}
+}

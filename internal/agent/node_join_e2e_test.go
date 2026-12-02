@@ -71,7 +71,7 @@ func TestMachinesJoinNodeThroughPanelURL(t *testing.T) {
 			var server int64
 			var token string
 			if pool.QueryRow(ctx, query, append(args, state.Instance)...).Scan(&server, &token) == nil {
-				if stored, _ := state.Credential(); stored == token {
+				if stored, _ := state.Credential(join); stored == token {
 					return server
 				}
 			}
@@ -91,7 +91,7 @@ func TestMachinesJoinNodeThroughPanelURL(t *testing.T) {
 	if err = pool.QueryRow(ctx, "SELECT server_weight,enabled FROM nodes WHERE id=$1", child).Scan(&weight, &enabled); err != nil || weight != 1 || !enabled {
 		t.Fatalf("joined server weight %d enabled %v: %v", weight, enabled, err)
 	}
-	if credential, _ := first.Credential(); credential != primary {
+	if credential, _ := first.Credential(join); credential != primary {
 		t.Fatal("first machine lost its credential")
 	}
 }
@@ -182,8 +182,8 @@ func TestDeletedServerRejoinsWithCleanAccounting(t *testing.T) {
 	if _, err = pool.Exec(ctx, "DELETE FROM nodes WHERE id=$1", first); err != nil {
 		t.Fatal(err)
 	}
-	// The machine re-joins as a new server, archives the old accounting and
-	// stops so that it starts again with a clean engine.
+	// The machine re-joins as a new server and stops; its next start archives
+	// the old accounting before anything is forwarded.
 	_, done, cancel = run()
 	select {
 	case err = <-done:
@@ -194,18 +194,21 @@ func TestDeletedServerRejoinsWithCleanAccounting(t *testing.T) {
 		t.Fatal("rejoining machine kept running with the deleted server's accounting")
 	}
 	cancel()
-	backups, _ := filepath.Glob(path + ".before-join-*")
-	if len(backups) != 1 {
-		t.Fatalf("previous state not backed up: %v", backups)
+	if backups, _ := filepath.Glob(path + ".before-join-*"); len(backups) != 0 {
+		t.Fatalf("state archived while the old configuration was running: %v", backups)
 	}
 	state, err = OpenState(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if backups, _ := filepath.Glob(path + ".before-join-*"); len(backups) != 1 {
+		t.Fatalf("previous state not backed up: %v", backups)
+	}
 	users, _ := state.LoadUsers()
 	pending, _ := state.RestorePending()
-	if len(users) != 0 || !pending || state.Instance != instance {
-		t.Fatalf("state not reset for the new server: users %v, restore pending %v", users, pending)
+	credential, _ := state.Credential(join)
+	if len(users) != 0 || !pending || state.Instance != instance || credential == "" {
+		t.Fatalf("state not reset for the new server: users %v, restore pending %v, credential kept %v", users, pending, credential != "")
 	}
 	state.Close()
 	// After the restart it restores from the panel and comes online.

@@ -229,3 +229,50 @@ func TestDialHonoursContextAndRejectsBadURLs(t *testing.T) {
 		t.Fatalf("Dial ignored its context for %v", time.Since(started))
 	}
 }
+
+// A Send blocked on a peer that stopped reading holds the write lock that
+// Close needs for its close frame. CloseNow must end the connection anyway,
+// so that the Agent's watchdog and shutdown work.
+func TestCloseNowEndsASendBlockedOnAStalledPeer(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Accept(w, r, AcceptOptions{}, func(ws *Conn) { <-release }) // never reads
+	}))
+	defer srv.Close()
+	defer close(release)
+	ws, err := Dial(context.Background(), wsURL(srv, "/stalled"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan error, 1)
+	go func() {
+		chunk := make([]byte, 1<<20)
+		for {
+			if err := SendBinary(ws, chunk); err != nil {
+				sent <- err
+				return
+			}
+		}
+	}()
+	// Wait until the socket buffers are full and a Send is blocked.
+	select {
+	case err := <-sent:
+		t.Fatalf("send failed before the peer stalled: %v", err)
+	case <-time.After(time.Second):
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- CloseNow(ws) }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CloseNow waited for the blocked Send")
+	}
+	select {
+	case err := <-sent:
+		if err == nil {
+			t.Fatal("blocked Send succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked Send did not end")
+	}
+}

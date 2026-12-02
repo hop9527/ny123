@@ -38,6 +38,10 @@ type Claims struct {
 	Expires int64 `json:"exp"`
 	// Nonce makes the ticket usable once (32 hex digits).
 	Nonce string `json:"nonce"`
+	// Relay is the WebSocket URL the panel asks the Agent to carry the
+	// session to. The Agent dials only a relay the ticket names, so whoever
+	// can alter its control messages cannot send the shell elsewhere.
+	Relay string `json:"relay"`
 }
 
 var (
@@ -106,6 +110,31 @@ func Verify(public ed25519.PublicKey, ticket string, now time.Time, machineID st
 		return c, ErrTicketMachine
 	}
 	return c, nil
+}
+
+// ErrTicketRelay: the request's session or relay is not the one its ticket
+// was signed for. ErrTicketUnbound: the ticket names no relay at all, as from
+// a panel older than this Agent.
+var (
+	ErrTicketRelay   = errors.New("terminal ticket is for another session or relay")
+	ErrTicketUnbound = errors.New("terminal ticket names no relay: the panel is older than this Agent")
+)
+
+// CheckRequest verifies, on the Agent, a terminal request before anything
+// is dialled: the ticket must be valid for this machine (as Verify checks)
+// and signed for sessionID and relayURL. The nonce is left for the helper.
+func CheckRequest(public ed25519.PublicKey, ticket, sessionID, relayURL string, now time.Time, machineID string) error {
+	c, err := Verify(public, ticket, now, machineID)
+	if err != nil {
+		return err
+	}
+	if c.Relay == "" {
+		return ErrTicketUnbound
+	}
+	if c.SessionID != sessionID || c.Relay != relayURL {
+		return ErrTicketRelay
+	}
+	return nil
 }
 
 // EncodePublicKey is the text form of a public key: standard base64 of the

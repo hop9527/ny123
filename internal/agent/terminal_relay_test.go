@@ -3,10 +3,15 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -22,13 +27,17 @@ import (
 )
 
 // terminalPanel is a panel that asks for terminal sessions in every control
-// message and accepts the Agent's relay connections.
+// message, signed with its key, and accepts the Agent's relay connections.
 type terminalPanel struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
 	requests []*pb.TerminalRequest
 	relays   chan terminalRelayConn
 	attempts atomic.Int32
+	key      ed25519.PrivateKey
+	// keyPath holds the public key, as the installer pins it.
+	keyPath  string
+	failures chan *pb.TerminalFailure
 }
 
 type terminalRelayConn struct {
@@ -39,13 +48,28 @@ type terminalRelayConn struct {
 
 func newTerminalPanel(t *testing.T) *terminalPanel {
 	t.Helper()
-	p := &terminalPanel{relays: make(chan terminalRelayConn, 16)}
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &terminalPanel{relays: make(chan terminalRelayConn, 16), key: private, keyPath: filepath.Join(t.TempDir(), "terminal.pub"),
+		failures: make(chan *pb.TerminalFailure, 16)}
+	if err = os.WriteFile(p.keyPath, []byte(base64.StdEncoding.EncodeToString(public)), 0644); err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/agent/connect", func(w http.ResponseWriter, r *http.Request) {
 		wsconn.Accept(w, r, wsconn.AcceptOptions{MaxMessage: maxControlSize}, func(ws *wsconn.Conn) {
 			for {
-				if _, _, err := wsconn.Receive(ws); err != nil {
+				data, _, err := wsconn.Receive(ws)
+				if err != nil {
 					return
+				}
+				report := &pb.AgentMessage{}
+				if proto.Unmarshal(data, report) == nil {
+					for _, f := range report.TerminalFailures {
+						p.failures <- f
+					}
 				}
 				p.mu.Lock()
 				requests := p.requests
@@ -78,13 +102,43 @@ func (p *terminalPanel) endpoint() string { return strings.Replace(p.srv.URL, "h
 
 func (p *terminalPanel) request(n int) []string {
 	ids := make([]string, n)
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	for i := range ids {
 		ids[i] = fmt.Sprintf("%032x", time.Now().UnixNano()+int64(i))
-		p.requests = append(p.requests, &pb.TerminalRequest{SessionId: ids[i], Ticket: "v1.ticket-" + ids[i], RelayUrl: p.endpoint() + "/api/v1/agent/terminal/" + ids[i]})
+		relay := p.endpoint() + "/api/v1/agent/terminal/" + ids[i]
+		p.add(&pb.TerminalRequest{SessionId: ids[i], Ticket: p.ticket(ids[i], relay), RelayUrl: relay})
 	}
 	return ids
+}
+
+func (p *terminalPanel) add(r *pb.TerminalRequest) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, r)
+}
+
+// ticket signs a ticket for session sid carried to relay.
+func (p *terminalPanel) ticket(sid, relay string) string {
+	nonce := make([]byte, 16)
+	_, _ = rand.Read(nonce)
+	ticket, err := terminal.Sign(p.key, terminal.Claims{SessionID: sid, ServerID: 1, Expires: time.Now().Add(time.Minute).Unix(), Nonce: hex.EncodeToString(nonce), Relay: relay})
+	if err != nil {
+		panic(err)
+	}
+	return ticket
+}
+
+// trust gives e the panel's key, as the installer pins it.
+func (p *terminalPanel) trust(e *Engine) { e.identity.terminalKey = p.keyPath }
+
+func (p *terminalPanel) awaitFailure(t *testing.T) *pb.TerminalFailure {
+	t.Helper()
+	select {
+	case f := <-p.failures:
+		return f
+	case <-time.After(10 * time.Second):
+		t.Fatal("the Agent did not report the failure")
+	}
+	return nil
 }
 
 func (p *terminalPanel) awaitRelay(t *testing.T) terminalRelayConn {
@@ -134,6 +188,7 @@ func TestTerminalRequestIsRelayedOnce(t *testing.T) {
 	_, e := resilienceEngine(t)
 	helpers := pipeHelpers(e)
 	panel := newTerminalPanel(t)
+	panel.trust(e)
 	sid := panel.request(1)[0]
 	runAgent(t, e, panel.endpoint())
 	relay := panel.awaitRelay(t)
@@ -143,7 +198,10 @@ func TestTerminalRequestIsRelayedOnce(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("helper not dialled")
 	}
-	if relay.sid != sid || string(helperFrame(t, helper, terminal.FrameTicket)) != "v1.ticket-"+sid {
+	panel.mu.Lock()
+	ticket := panel.requests[0].Ticket
+	panel.mu.Unlock()
+	if relay.sid != sid || string(helperFrame(t, helper, terminal.FrameTicket)) != ticket {
 		t.Fatal("ticket not handed to the helper")
 	}
 	// Panel to helper: input, resize and keepalive pass; anything else is dropped.
@@ -194,8 +252,8 @@ func TestTerminalRequestIsRelayedOnce(t *testing.T) {
 
 func TestTerminalWithoutHelperIsReported(t *testing.T) {
 	_, e := resilienceEngine(t)
-	e.SetIdentity("", filepath.Join(t.TempDir(), "nekopass-agent-terminal.sock"))
 	panel := newTerminalPanel(t)
+	e.SetIdentity("", filepath.Join(t.TempDir(), "nekopass-agent-terminal.sock"), panel.keyPath)
 	panel.request(1)
 	runAgent(t, e, panel.endpoint())
 	relay := panel.awaitRelay(t)
@@ -212,6 +270,7 @@ func TestTerminalRelaysAreLimited(t *testing.T) {
 	_, e := resilienceEngine(t)
 	helpers := pipeHelpers(e)
 	panel := newTerminalPanel(t)
+	panel.trust(e)
 	panel.request(maxTerminalRelays + 1)
 	runAgent(t, e, panel.endpoint())
 	refused := 0
@@ -245,8 +304,8 @@ func TestTerminalRelayThroughHelperSocket(t *testing.T) {
 		}
 	}()
 	_, e := resilienceEngine(t)
-	e.SetIdentity("", socket)
 	panel := newTerminalPanel(t)
+	e.SetIdentity("", socket, panel.keyPath)
 	panel.request(1)
 	runAgent(t, e, panel.endpoint())
 	relay := panel.awaitRelay(t)
@@ -273,5 +332,69 @@ func TestTerminalRelayURLs(t *testing.T) {
 	}
 	if _, err := terminalRelayURL("wss://panel.example/api/v1/agent/terminal/../x", "../x"); err == nil {
 		t.Error("invalid session id accepted")
+	}
+}
+
+// A control message altered on the way, naming another relay than the one
+// its ticket was signed for, must not get the helper connected anywhere: the
+// Agent dials nothing and tells the panel why.
+func TestTerminalRequestForAnotherRelayIsNotDialled(t *testing.T) {
+	_, e := resilienceEngine(t)
+	helpers := pipeHelpers(e)
+	panel := newTerminalPanel(t)
+	panel.trust(e)
+	var dialled atomic.Int32
+	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { dialled.Add(1) }))
+	defer attacker.Close()
+	sid := fmt.Sprintf("%032x", time.Now().UnixNano())
+	signed := panel.endpoint() + "/api/v1/agent/terminal/" + sid
+	forged := strings.Replace(attacker.URL, "http://", "ws://", 1) + "/api/v1/agent/terminal/" + sid
+	panel.add(&pb.TerminalRequest{SessionId: sid, Ticket: panel.ticket(sid, signed), RelayUrl: forged})
+	runAgent(t, e, panel.endpoint())
+	failure := panel.awaitFailure(t)
+	if failure.SessionId != sid || !strings.Contains(failure.Message, "不符") {
+		t.Fatalf("failure %+v", failure)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if dialled.Load() != 0 || panel.attempts.Load() != 0 || len(helpers) != 0 {
+		t.Fatalf("dialled the forged relay %d times, the panel %d times, the helper %d times", dialled.Load(), panel.attempts.Load(), len(helpers))
+	}
+}
+
+// Without the pinned key nothing can be checked: nothing is dialled and the
+// administrator is told to run the upgrade command.
+func TestTerminalRequestWithoutPinnedKeyIsReported(t *testing.T) {
+	_, e := resilienceEngine(t)
+	helpers := pipeHelpers(e)
+	panel := newTerminalPanel(t)
+	e.identity.terminalKey = filepath.Join(t.TempDir(), "missing.pub")
+	sid := panel.request(1)[0]
+	runAgent(t, e, panel.endpoint())
+	if failure := panel.awaitFailure(t); failure.SessionId != sid || !strings.Contains(failure.Message, "未启用终端") {
+		t.Fatalf("failure %+v", failure)
+	}
+	if panel.attempts.Load() != 0 || len(helpers) != 0 {
+		t.Fatal("relay or helper dialled without a key")
+	}
+}
+
+// A relay the Agent cannot reach is reported, not left to the panel's timeout.
+func TestUnreachableTerminalRelayIsReported(t *testing.T) {
+	_, e := resilienceEngine(t)
+	pipeHelpers(e)
+	panel := newTerminalPanel(t)
+	panel.trust(e)
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := dead.Addr().String()
+	dead.Close()
+	sid := fmt.Sprintf("%032x", time.Now().UnixNano())
+	relay := "ws://" + address + "/api/v1/agent/terminal/" + sid
+	panel.add(&pb.TerminalRequest{SessionId: sid, Ticket: panel.ticket(sid, relay), RelayUrl: relay})
+	runAgent(t, e, panel.endpoint())
+	if failure := panel.awaitFailure(t); failure.SessionId != sid || !strings.Contains(failure.Message, "无法连接面板的终端地址") {
+		t.Fatalf("failure %+v", failure)
 	}
 }

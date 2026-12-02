@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -42,10 +43,17 @@ func (s *StreamServer) agentWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		if st, ok := status.FromError(err); ok && err != nil {
 			data, _ := json.Marshal(map[string]any{"code": int(st.Code()), "message": st.Message()})
+			_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			_ = wsconn.SendText(ws, string(data))
 		}
 	})
 }
+
+// controlSendTimeout bounds one configuration sent over a WebSocket. An
+// Agent that stopped reading would otherwise keep the stream, and with it
+// the node, until TCP gives up: the node's new connections are refused
+// while it lasts. It allows a 16 MiB configuration at about 300 KB/s.
+const controlSendTimeout = time.Minute
 
 // agentProbe lets an Agent check that this panel URL reaches the panel
 // before it moves its control connection here.
@@ -83,6 +91,7 @@ func (t *webSocketTransport) Send(m *pb.ControlMessage) error {
 	if err != nil {
 		return err
 	}
+	_ = t.ws.SetWriteDeadline(time.Now().Add(controlSendTimeout))
 	return wsconn.SendBinary(t.ws, data)
 }
 

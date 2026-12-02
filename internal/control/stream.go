@@ -186,6 +186,7 @@ func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presente
 			result.ControlEndpoint = s.Server.advertisedEndpoint(report.ProtocolVersion)
 		}
 		if report.ProtocolVersion >= pb.TerminalVersion {
+			s.Server.terminals.agentFailed(node.ID, report.TerminalFailures)
 			result.TerminalRequests = s.Server.terminals.requests(node.ID)
 		}
 		// gRPC checks its send limit after marshaling. Reject an oversized

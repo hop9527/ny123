@@ -116,7 +116,7 @@ export function useServerActions(refresh: () => void, title: (s: StatusServer) =
     if (!s.deletable) return
     busy.value = s.id
     try {
-      await ElMessageBox.confirm(`删除离线服务器「${title(s)}」？它的密钥随即失效，历史用量保留。再次运行节点的对接命令可重新加入。`, '删除服务器',
+      await ElMessageBox.confirm(`删除服务器「${title(s)}」？它的密钥随即失效，用量记录归档保留。若服务器上的 Agent 仍在运行，它会用对接命令作为新服务器重新加入本节点（已启用、权重 1）；要彻底移除，请先在服务器上卸载 Agent，或重置对接命令。`, '删除服务器',
         { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
       await api(`admin/nodes/${node.id}/servers/${s.id}`, 'DELETE', {})
       ElMessage.success('服务器已删除')
@@ -133,8 +133,8 @@ export function useServerActions(refresh: () => void, title: (s: StatusServer) =
     if (!targets.length) return
     busy.value = node.id
     try {
-      await ElMessageBox.confirm(`删除「${node.name}」的 ${targets.length} 台离线或已停用的服务器：${targets.map(title).join('、')}？它们的密钥随即失效，历史用量保留。`,
-        '删除所有离线服务器', { confirmButtonText: '全部删除', cancelButtonText: '取消', type: 'warning' })
+      await ElMessageBox.confirm(`删除「${node.name}」的 ${targets.length} 台已停用或离线的服务器：${targets.map(title).join('、')}？它们的密钥随即失效，用量记录归档保留。若服务器上的 Agent 仍在运行，它会用对接命令作为新服务器重新加入本节点（已启用、权重 1）；要彻底移除，请先在服务器上卸载 Agent，或重置对接命令。`,
+        '删除已停用或离线的服务器', { confirmButtonText: '全部删除', cancelButtonText: '取消', type: 'warning' })
       const errors: string[] = []
       for (const s of targets) {
         try {

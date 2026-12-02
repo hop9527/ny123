@@ -123,3 +123,51 @@ func TestPublicKeyText(t *testing.T) {
 		}
 	}
 }
+
+// The Agent dials only the relay a ticket was signed for: a control message
+// altered on the way cannot send the session elsewhere.
+func TestCheckRequestBindsSessionAndRelay(t *testing.T) {
+	public, private := testKey(t)
+	_, otherPrivate := testKey(t)
+	now := time.Unix(1_800_000_000, 0)
+	relay := "wss://panel.example.test/api/v1/agent/terminal/" + strings.Repeat("ab", 16)
+	claims := testClaims(now)
+	claims.Relay = relay
+	ticket, err := Sign(private, claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = CheckRequest(public, ticket, claims.SessionID, relay, now, testMachine); err != nil {
+		t.Fatalf("valid request refused: %v", err)
+	}
+	for name, check := range map[string]func() error{
+		"other relay": func() error {
+			return CheckRequest(public, ticket, claims.SessionID, "ws://attacker.example/api/v1/agent/terminal/"+claims.SessionID, now, testMachine)
+		},
+		"other session": func() error {
+			return CheckRequest(public, ticket, strings.Repeat("ef", 16), relay, now, testMachine)
+		},
+		"no relay signed": func() error {
+			c := testClaims(now)
+			unsigned, _ := Sign(private, c)
+			if err := CheckRequest(public, unsigned, c.SessionID, relay, now, testMachine); !errors.Is(err, ErrTicketUnbound) {
+				t.Errorf("ticket of an older panel: %v", err)
+			}
+			return CheckRequest(public, unsigned, c.SessionID, "", now, testMachine)
+		},
+		"other key": func() error {
+			forged, _ := Sign(otherPrivate, claims)
+			return CheckRequest(public, forged, claims.SessionID, relay, now, testMachine)
+		},
+		"other machine": func() error {
+			return CheckRequest(public, ticket, claims.SessionID, relay, now, strings.Repeat("0", 32))
+		},
+		"expired": func() error {
+			return CheckRequest(public, ticket, claims.SessionID, relay, now.Add(2*time.Minute), testMachine)
+		},
+	} {
+		if err := check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

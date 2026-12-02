@@ -118,7 +118,7 @@ func (s *Server) openTerminal(w http.ResponseWriter, r *http.Request) {
 		machineID = ""
 	}
 	session.ticket, err = terminal.Sign(key, terminal.Claims{SessionID: session.id, ServerID: member, MachineID: machineID,
-		Expires: session.created.Add(hub.offerFor).Unix(), Nonce: randomHex(16)})
+		Expires: session.created.Add(hub.offerFor).Unix(), Nonce: randomHex(16), Relay: session.relayURL})
 	if err != nil {
 		slog.Error("terminal ticket not signed", "error", err)
 		fail(w, 500, "无法签发终端授权")

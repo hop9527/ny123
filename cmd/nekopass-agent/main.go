@@ -71,8 +71,9 @@ func run() error {
 			return err
 		}
 	}
-	// The installer's --connect-host and the root terminal helper's socket.
-	engine.SetIdentity(os.Getenv("NEKOPASS_CONNECT_HOST"), "/run/"+service+"-terminal.sock")
+	// The installer's --connect-host and the root terminal helper's socket
+	// and pinned panel key.
+	engine.SetIdentity(os.Getenv("NEKOPASS_CONNECT_HOST"), "/run/"+service+"-terminal.sock", terminal.DefaultKeyPath(service))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	slog.Info("agent starting", "server", *server)

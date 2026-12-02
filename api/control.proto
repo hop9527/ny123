@@ -41,6 +41,9 @@ message AgentMessage {
   string machine_id = 20;
   // The root terminal helper is installed and its socket is present.
   bool terminal_supported = 21;
+  // Terminal requests this Agent could not carry, with the reason for the
+  // administrator; each is reported once.
+  repeated TerminalFailure terminal_failures = 22;
 }
 message PublicIPStatus {
  string ipv4 = 1;
@@ -163,11 +166,17 @@ message ControlMessage {
   bool fresh_server = 14;
 }
 
+message TerminalFailure {
+  string session_id = 1;
+  string message = 2;
+}
+
 message TerminalRequest {
   string session_id = 1;
   // Panel-signed authorization verified by the node's root terminal helper.
   string ticket = 2;
-  // WebSocket URL the Agent dials to carry the session.
+  // WebSocket URL the Agent dials to carry the session. The ticket signs it:
+  // the Agent dials only the relay the panel signed.
   string relay_url = 3;
 }
 

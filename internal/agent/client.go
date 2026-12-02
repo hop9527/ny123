@@ -23,7 +23,10 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 	if err != nil {
 		return err
 	}
-	credential, err := e.state.Credential()
+	// A credential issued for another installed token is not used: the
+	// machine was installed with a new connect command and enrols with it
+	// again, keeping its instance, so the panel finds the server it joined.
+	credential, err := e.state.Credential(token)
 	if err != nil {
 		return err
 	}
@@ -57,26 +60,33 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 		}
 		var issued *credentialIssued
 		if errors.As(err, &issued) {
-			if err = e.state.SaveCredential(issued.token); err != nil {
+			stored, err := e.state.StoredCredential()
+			if err != nil {
 				return err
 			}
-			credential = issued.token
-			if issued.fresh {
-				// Accounting kept from a server this machine no longer
-				// belongs to would be refused for the new one.
+			// Accounting kept from a server this machine no longer belongs
+			// to would be refused for the new one: a server the panel says
+			// is new to this machine, or another server than the one whose
+			// credential the state holds (the token was switched back). The
+			// running configuration keeps recording, so the accounting is
+			// archived at the next start, before anything is forwarded.
+			if issued.fresh || stored != "" && stored != issued.token {
 				held, err := e.state.HasAccounting()
 				if err != nil {
 					return err
 				}
 				if held {
-					backup := e.state.Path() + ".before-join-" + time.Now().UTC().Format("20060102T150405Z")
-					if err = e.state.ResetForNewServer(backup); err != nil {
+					if err = e.state.SaveCredentialForNewServer(issued.token, token); err != nil {
 						return err
 					}
-					slog.Warn("joined as a new server; archived the previous server's accounting and restarting", "backup", backup)
+					slog.Warn("joined as a new server; restarting to archive the previous server's accounting")
 					return ErrStateReset
 				}
 			}
+			if err = e.state.SaveCredential(issued.token, token); err != nil {
+				return err
+			}
+			credential = issued.token
 			slog.Info("server joined its node; reconnecting with its own credential")
 			continue
 		}
@@ -84,7 +94,7 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 			// The panel no longer knows this server (it was deleted). The
 			// installed token can enrol it again if it is a join token.
 			slog.Warn("server credential refused; using the installed token", "error", err)
-			if err = e.state.SaveCredential(""); err != nil {
+			if err = e.state.SaveCredential("", ""); err != nil {
 				return err
 			}
 			credential = ""
@@ -189,6 +199,8 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, token stri
 		if err != nil {
 			return exchanged, err
 		}
+		// The administrator learns at once why a terminal cannot open.
+		report.TerminalFailures = e.terminals.takeFailures()
 		// Close an unresponsive stream rather than trusting TCP keepalive indefinitely.
 		watchdog := time.AfterFunc(8*time.Second, stream.Close)
 		if err = stream.Send(report); err != nil {
