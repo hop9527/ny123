@@ -241,6 +241,7 @@ func (e *Engine) apply(c *pb.ControlMessage) error {
 				// The panel's ledger went back in time, e.g. after a database
 				// restore. Keep the newer local state and refuse only this user's
 				// traffic until the panel catches up.
+				a.hold = true
 				a.mu.Unlock()
 				errs = append(errs, fmt.Sprintf("user %d: quota epoch regressed", p.Id))
 				continue

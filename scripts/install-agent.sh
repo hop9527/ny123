@@ -262,12 +262,20 @@ if [[ -z "$BINARY_URL" ]]; then
  check_url "$DOWNLOAD_BASE"
  [[ "$DOWNLOAD_BASE" != *YOUR-OSS.example.com* ]] || die 'Configure a real download URL via --download-base or panel settings'
 fi
-# A different node key must not use cached policies or accounting from the
-# previous connection. Archive its state and let the controller restore it.
-# The key identifies the node, so a new address for the same panel keeps the
-# state: archiving it would settle every user's unused allowance as spent.
+# A different key/controller must not use cached policies or accounting from
+# the previous connection. Archive its state and let the controller restore it.
 if [[ -f "$STATE_DIR/state.db" ]]; then
- if [[ -z "$OLD_TOKEN" || "$TOKEN" != "$OLD_TOKEN" ]]; then RESET_STATE=1; fi
+ if [[ -z "$OLD_TOKEN" || "$TOKEN" != "$OLD_TOKEN" ]]; then RESET_STATE=1
+ elif [[ "$SERVER" != "$OLD_SERVER" ]]; then
+  if ! python3 - "$OLD_SERVER" "$SERVER" <<'PY_COMPARE_ENDPOINTS'
+import sys,urllib.parse
+def authority(raw):
+ u=urllib.parse.urlsplit(raw if '://' in raw else '//'+raw)
+ return (u.hostname,u.port)
+sys.exit(0 if authority(sys.argv[1])==authority(sys.argv[2]) else 1)
+PY_COMPARE_ENDPOINTS
+  then RESET_STATE=1; fi
+ fi
 fi
 FILE="nekopass-agent-linux-$ARCH"
 if [[ -z "$BINARY_URL" ]]; then
@@ -398,7 +406,8 @@ fi
 CHANGED=0
 # A running service can still be refused by the panel (wrong token, endpoint
 # or firewall). Wait briefly for the Agent to report a session; never fail here.
-if [[ -n ${STARTED_AT:-} ]] && command -v journalctl >/dev/null 2>&1; then
+# Source builds log the session; older release binaries do not.
+if [[ -n ${STARTED_AT:-} && -n $SOURCE_COMMIT ]] && command -v journalctl >/dev/null 2>&1; then
  CONNECTED=0
  for _ in $(seq 1 15); do
   AGENT_LOG=$(journalctl -u "$SERVICE" --since "$STARTED_AT" -o cat --no-pager 2>/dev/null || true)

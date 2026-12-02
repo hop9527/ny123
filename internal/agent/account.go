@@ -33,6 +33,10 @@ type Account struct {
 	wanted          time.Time
 	fatal           error
 	ips             map[string]int
+	// hold keeps idle allowance from being released while the panel's quota
+	// period for this user is behind the local one: the panel has no grant
+	// to record the release against and would refuse the node's reports.
+	hold bool
 }
 
 func newAccount(id int64, d DiskUser, s *State) *Account {
@@ -48,6 +52,7 @@ func (a *Account) configure(p *pb.UserPolicy) error {
 	if p.QuotaEpoch != a.disk.Epoch {
 		return errors.New("quota epoch requires a new account instance")
 	}
+	a.hold = false
 	if a.unlimitedMode != p.QuotaUnlimited {
 		a.credit = 0
 		a.unlimitedCredit = 0
@@ -183,7 +188,7 @@ func (a *Account) report(release bool) (*pb.Usage, bool, error) {
 	}
 	wanted := a.validLocked() && (active > 0 || time.Since(a.wanted) < 10*time.Second)
 	unlimited := a.policy != nil && a.policy.QuotaUnlimited
-	if unlimited || (release && !wanted && time.Since(a.wanted) > 30*time.Second) {
+	if unlimited || (release && !a.hold && !wanted && time.Since(a.wanted) > 30*time.Second) {
 		available := a.disk.Issued - a.disk.Spent - a.disk.Released
 		if available > 0 {
 			a.disk.Released += available

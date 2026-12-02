@@ -213,7 +213,7 @@ func TestRuleScopedSyncErrorFailsOnlyThatRule(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()
 	var entry int64
-	if err := f.p.QueryRow(ctx, `INSERT INTO nodes(name,token_hash,protocol_version,last_seen,applied_revision) VALUES($1,$2,35,now(),1000000) RETURNING id`, Secret(), Secret()).Scan(&entry); err != nil {
+	if err := f.p.QueryRow(ctx, `INSERT INTO nodes(name,token_hash,protocol_version,last_seen,applied_revision) VALUES($1,$2,$3,now(),1000000) RETURNING id`, Secret(), Secret(), pb.ScopedSyncErrorVersion).Scan(&entry); err != nil {
 		t.Fatal(err)
 	}
 	testAuthorize(t, f.p, f.user, entry)
@@ -268,5 +268,13 @@ func TestRuleScopedSyncErrorFailsOnlyThatRule(t *testing.T) {
 		if got := statuses(syncError); got != want {
 			t.Errorf("sync error %q: statuses %v, want %v", syncError, got, want)
 		}
+	}
+	// Older agents hold their revision back on any error, so every rule on
+	// such a node still shows the failure rather than "pending".
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET protocol_version=$2 WHERE id=$1", entry, pb.ScopedSyncErrorVersion-1); err != nil {
+		t.Fatal(err)
+	}
+	if got := statuses(fmt.Sprintf("rule %d: listen tcp :80: bind: address already in use", ids[0])); got != [2]string{"failed", "failed"} {
+		t.Errorf("old Agent with a rule error: statuses %v, want both failed", got)
 	}
 }

@@ -9,18 +9,19 @@ import (
 
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func Run(ctx context.Context, e *Engine, server, token string) error {
 	if token == "" || server == "" {
 		return errors.New("server and node token required")
 	}
-	saved, err := e.redirectedControlEndpoint(server)
+	endpoints, err := e.controlEndpoints(server, time.Now)
 	if err != nil {
 		return err
 	}
-	endpoints := newControlEndpoints(server, saved, time.Now)
 	c, err := e.state.Config()
 	if err != nil {
 		return err
@@ -33,9 +34,9 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 	go e.collectProbe(ctx)
 	var backoff reconnectBackoff
 	redirects := 0
+	releaseIdle := false
 	for ctx.Err() == nil {
-		server := endpoints.current
-		target, transport, err := controlEndpoint(server)
+		target, transport, err := controlEndpoint(endpoints.current)
 		if err != nil {
 			return err
 		}
@@ -44,11 +45,7 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 			return err
 		}
 		started := time.Now()
-		exchanged, err := runSession(ctx, e, pb.NewControlClient(conn), token, controlSession{
-			server:      server,
-			follow:      endpoints.follow,
-			established: func() error { return endpoints.established(e) },
-		})
+		exchanged, err := runSession(ctx, e, pb.NewControlClient(conn), token, endpoints, releaseIdle)
 		conn.Close()
 		if ctx.Err() != nil {
 			break
@@ -59,6 +56,9 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 			backoff.reset()
 		}
 		endpoints.ended(exchanged)
+		// The panel stores a report before refusing a configuration too large
+		// to send, so idle allowance can still be returned through it.
+		releaseIdle = status.Code(err) == codes.ResourceExhausted
 		var redirect *controlRedirect
 		if errors.As(err, &redirect) {
 			endpoints.redirect(redirect.endpoint)
@@ -111,29 +111,22 @@ func (b *reconnectBackoff) delay() time.Duration {
 	return b.next/2 + rand.N(b.next/2+1)
 }
 
-type controlSession struct {
-	server string
-	// follow reports whether an endpoint advertised by the panel may be tried.
-	follow func(endpoint string) bool
-	// established runs once, after the first configuration is applied.
-	established func() error
-}
-
 // runSession reports whether the panel answered at least once before the
-// session ended.
-func runSession(parent context.Context, e *Engine, client pb.ControlClient, token string, s controlSession) (bool, error) {
+// session ended. releaseIdle lets the first report return idle allowance;
+// later reports do once the panel has answered.
+func runSession(parent context.Context, e *Engine, client pb.ControlClient, token string, endpoints *controlEndpoints, releaseIdle bool) (bool, error) {
 	ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(parent, "authorization", "Bearer "+token))
 	defer cancel()
 	stream, err := client.Connect(ctx)
 	if err != nil {
 		return false, err
 	}
-	exchanged, established, applied := false, false, false
+	exchanged := false
 	var applyError, invalidEndpoint string
 	for {
-		// Idle allowance goes back only while the panel's configurations are
-		// being applied, so the panel can issue it again when the user returns.
-		report, err := e.reportUsage(applied)
+		// Idle allowance goes back only to a panel that is answering, which
+		// can issue it again when the user returns.
+		report, err := e.reportUsage(releaseIdle)
 		if err != nil {
 			return exchanged, err
 		}
@@ -148,7 +141,14 @@ func runSession(parent context.Context, e *Engine, client pb.ControlClient, toke
 		if err != nil {
 			return exchanged, err
 		}
-		exchanged = true
+		if !exchanged {
+			exchanged = true
+			slog.Info("control session established", "server", endpoints.current)
+			if err := endpoints.answered(); err != nil {
+				return exchanged, err
+			}
+		}
+		releaseIdle = true
 		if err = e.Apply(config); err != nil {
 			if errors.Is(err, errEngineClosed) {
 				return exchanged, err
@@ -159,28 +159,17 @@ func runSession(parent context.Context, e *Engine, client pb.ControlClient, toke
 				slog.Warn("configuration not applied; keeping the running configuration", "revision", config.Revision, "error", err)
 				applyError = err.Error()
 			}
-			applied = false
-		} else {
-			if applyError != "" {
-				slog.Info("configuration applied", "revision", config.Revision)
-				applyError = ""
-			}
-			applied = true
-			if !established {
-				established = true
-				slog.Info("control session established", "server", s.server)
-				if s.established != nil {
-					if err := s.established(); err != nil {
-						return exchanged, err
-					}
-				}
-			}
+		} else if applyError != "" {
+			slog.Info("configuration applied", "revision", config.Revision)
+			applyError = ""
 		}
-		if endpoint := config.ControlEndpoint; endpoint != "" && endpoint != s.server && endpoint != invalidEndpoint && (s.follow == nil || s.follow(endpoint)) {
+		if endpoint := config.ControlEndpoint; endpoint != "" && endpoint != invalidEndpoint {
 			if _, _, err := controlEndpoint(endpoint); err != nil {
 				slog.Warn("ignoring invalid control endpoint advertised by the panel", "endpoint", endpoint, "error", err)
 				invalidEndpoint = endpoint
-			} else {
+			} else if move, err := endpoints.advertised(endpoint); err != nil {
+				return exchanged, err
+			} else if move {
 				return exchanged, &controlRedirect{endpoint: endpoint}
 			}
 		}

@@ -1,7 +1,13 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 37
+const CurrentVersion int32 = 38
+
+// ScopedSyncErrorVersion agents advance their applied revision when every
+// error names one rule or user ("rule 5: ...", "UDP rule 5: ...",
+// "TLS rule 5: ...", "user 7: ..."), so the panel can fail only what an error
+// names. Older agents hold the revision back on any error.
+const ScopedSyncErrorVersion int32 = 38
 
 // SourceUpdateProtocol identifies agents using the panel's commit-pinned binary distribution.
 const SourceUpdateProtocol int32 = 37

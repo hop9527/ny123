@@ -150,6 +150,30 @@ func TestQuotaEpochRegressionBlocksOnlyThatUser(t *testing.T) {
 	if !strings.Contains(r.Error, "user 7: quota epoch regressed") || r.AppliedRevision != 2 {
 		t.Fatalf("regression not reported: %q revision %d", r.Error, r.AppliedRevision)
 	}
+	// The panel has no grant for the newer period to record a release
+	// against, so idle allowance stays put instead of getting the node refused.
+	a := e.users[7]
+	a.mu.Lock()
+	a.wanted = time.Now().Add(-time.Minute)
+	a.mu.Unlock()
+	if r, err = e.reportUsage(true); err != nil {
+		t.Fatal(err)
+	}
+	if u := usageOf(r, 7); u == nil || u.Released != 0 {
+		t.Fatalf("allowance of a user behind the panel released: %v", u)
+	}
+	if err := e.Apply(&pb.ControlMessage{Revision: 3, Users: []*pb.UserPolicy{{Id: 7, Enabled: true, Issued: 1000, QuotaEpoch: 2}, {Id: 8, Enabled: true, Issued: 2000}}}); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.wanted = time.Now().Add(-time.Minute)
+	a.mu.Unlock()
+	if r, err = e.reportUsage(true); err != nil {
+		t.Fatal(err)
+	}
+	if u := usageOf(r, 7); u == nil || u.Released != 1000 || r.Error != "" {
+		t.Fatalf("hold not lifted once the panel caught up: %v %q", u, r.Error)
+	}
 }
 
 func TestScopedSyncErrors(t *testing.T) {
@@ -236,102 +260,182 @@ func TestSaveConfigIgnoresIssuedAllowance(t *testing.T) {
 	}
 }
 
-func TestUnconfirmedControlRedirectFallsBackAndIsAvoided(t *testing.T) {
+// endpointFixture tracks endpoints for the installed endpoint origin with a
+// controllable clock.
+func endpointFixture(t *testing.T, origin string) (*Engine, *time.Time, func() *controlEndpoints) {
+	t.Helper()
 	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer state.Close()
+	t.Cleanup(func() { state.Close() })
 	e := &Engine{state: state}
 	clock := time.Unix(1_000_000, 0)
-	now := func() time.Time { return clock }
-	origin, wrong, good := "http://control.example.test:9443", "https://wrong.example.test:9443", "http://good.example.test:9443"
-	c := newControlEndpoints(origin, origin, now)
-	c.redirect(wrong)
-	for range 3 {
-		clock = clock.Add(5 * time.Second)
-		c.ended(false)
+	load := func() *controlEndpoints {
+		t.Helper()
+		c, err := e.controlEndpoints(origin, func() time.Time { return clock })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
 	}
+	return e, &clock, load
+}
+
+func TestUnconfirmedControlRedirectFallsBackAndIsAvoided(t *testing.T) {
+	origin, wrong, good := "http://control.example.test:9443", "https://wrong.example.test:9443", "http://good.example.test:9443"
+	e, clock, load := endpointFixture(t, origin)
+	c := load()
+	fail := func(times int, every time.Duration) {
+		for range times {
+			*clock = clock.Add(every)
+			c.ended(false)
+		}
+	}
+	if move, err := c.advertised(wrong); err != nil || !move {
+		t.Fatal("advertised endpoint not followed", move, err)
+	}
+	c.redirect(wrong)
+	fail(3, 5*time.Second)
 	if c.current != wrong {
 		t.Fatal("redirect abandoned before its trial period")
 	}
-	clock = clock.Add(20 * time.Second)
-	c.ended(false)
-	if c.current != origin || c.trial {
+	fail(1, 20*time.Second)
+	if c.current != origin {
 		t.Fatalf("unreachable redirect kept: current %q", c.current)
 	}
 	if got, err := e.redirectedControlEndpoint(origin); err != nil || got != origin {
 		t.Fatal("unconfirmed redirect persisted", got, err)
 	}
-	if c.follow(wrong) {
-		t.Fatal("failed endpoint followed again at once")
+	// The working endpoint answers: the failed one is not followed again at once.
+	if err := c.answered(); err != nil {
+		t.Fatal(err)
 	}
-	clock = clock.Add(redirectRetryMin + time.Second)
-	if !c.follow(wrong) {
+	if move, err := c.advertised(wrong); err != nil || move {
+		t.Fatal("failed endpoint followed again at once", move, err)
+	}
+	*clock = clock.Add(redirectRetryMin + time.Second)
+	if move, _ := c.advertised(wrong); !move {
 		t.Fatal("failed endpoint never retried")
 	}
 	c.redirect(wrong)
-	for range 4 {
-		clock = clock.Add(10 * time.Second)
-		c.ended(false)
+	fail(4, 10*time.Second)
+	if err := c.answered(); err != nil {
+		t.Fatal(err)
 	}
 	if c.current != origin || c.avoid[wrong].wait != 2*redirectRetryMin {
 		t.Fatalf("repeated failure not backed off: %q %v", c.current, c.avoid[wrong].wait)
 	}
+	if move, _ := c.advertised(good); !move {
+		t.Fatal("new advertised endpoint not followed")
+	}
 	c.redirect(good)
-	if err := c.established(e); err != nil {
+	if err := c.answered(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := e.redirectedControlEndpoint(origin); err != nil || got != good || c.trusted != good || c.trial {
-		t.Fatal("confirmed redirect not persisted", got, err)
+	if got, err := e.redirectedControlEndpoint(origin); err != nil || got != good || c.trusted != good || c.candidate != "" {
+		t.Fatal("confirmed redirect not persisted", got, err, c.candidate)
+	}
+	// The panel now advertises the endpoint in use: nothing is pending.
+	if move, err := c.advertised(good); err != nil || move || c.candidate != "" {
+		t.Fatal("advertised current endpoint treated as a redirect", move, err)
 	}
 }
 
-// A remembered endpoint that stops working must not strand the node when the
-// endpoint it was installed with still reaches the panel.
-func TestRememberedControlEndpointFallsBackToOrigin(t *testing.T) {
-	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
+// A settings change can advertise a new endpoint and disable the one in use
+// at once, e.g. moving the Agent listener from HTTP to TLS. If the new
+// endpoint is not reachable yet when its trial ends, it must be tried again
+// rather than leaving the node on a dead endpoint, also after a restart.
+func TestAdvertisedEndpointRetriedWhileRememberedOneFails(t *testing.T) {
+	origin, next := "http://203.0.113.10:9443", "https://panel.example.test:9443"
+	e, clock, load := endpointFixture(t, origin)
+	c := load()
+	if move, err := c.advertised(next); err != nil || !move {
+		t.Fatal("advertised endpoint not followed", move, err)
 	}
-	defer state.Close()
-	e := &Engine{state: state}
-	clock := time.Unix(1_000_000, 0)
-	origin, saved := "http://control.example.test:9443", "http://retired.example.test:9443"
-	c := newControlEndpoints(origin, saved, func() time.Time { return clock })
-	clock = clock.Add(5 * time.Minute)
-	c.ended(false)
-	if c.current != saved {
-		t.Fatal("remembered endpoint abandoned too early")
-	}
-	clock = clock.Add(originFallbackAfter)
-	c.ended(false)
-	if c.current != origin || !c.trial {
-		t.Fatalf("installed endpoint not tried: %q", c.current)
-	}
-	for range 3 {
-		clock = clock.Add(15 * time.Second)
+	c.redirect(next)
+	for range 4 {
+		*clock = clock.Add(10 * time.Second)
 		c.ended(false)
 	}
-	if c.current != saved || !c.follow(origin) {
-		t.Fatal("failed origin retry did not return to the remembered endpoint")
+	if c.current != origin {
+		t.Fatal("trial of the advertised endpoint never ended")
 	}
-	// A long session through the remembered endpoint proves it works; its
-	// first failure afterwards is not a reason to leave it.
-	clock = clock.Add(2 * originFallbackAfter)
-	c.ended(true)
-	clock = clock.Add(time.Second)
-	c.ended(false)
-	if c.current != saved {
-		t.Fatal("left a working endpoint after one failure")
+	for range 3 {
+		*clock = clock.Add(30 * time.Second)
+		c.ended(false)
 	}
-	clock = clock.Add(originFallbackAfter)
+	if c.current != origin {
+		t.Fatal("remembered endpoint left before candidateRetryAfter")
+	}
+	*clock = clock.Add(candidateRetryAfter)
 	c.ended(false)
-	if err := c.established(e); err != nil {
+	if c.current != next {
+		t.Fatalf("advertised endpoint not retried while the remembered one fails: %q", c.current)
+	}
+	// A restart in the meantime keeps the advertised endpoint in reach.
+	restarted := load()
+	if restarted.current != origin || restarted.candidate != next {
+		t.Fatalf("advertised endpoint lost on restart: current %q candidate %q", restarted.current, restarted.candidate)
+	}
+	for range 3 {
+		*clock = clock.Add(time.Minute)
+		restarted.ended(false)
+	}
+	if restarted.current != next {
+		t.Fatalf("advertised endpoint not retried after restart: %q", restarted.current)
+	}
+	if err := restarted.answered(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := e.redirectedControlEndpoint(origin); err != nil || got != origin {
-		t.Fatal("working origin not remembered", got, err)
+	if got, err := e.redirectedControlEndpoint(origin); err != nil || got != next {
+		t.Fatal("working endpoint not remembered", got, err)
+	}
+	if _, ok := restarted.avoid[next]; ok {
+		t.Fatal("working endpoint left on the avoid list")
+	}
+}
+
+// A panel outage is nobody's endpoint fault: a session that answers again
+// resets the failure count, and nothing is avoided without a working
+// alternative having answered.
+func TestPanelOutageDoesNotPenaliseEndpoints(t *testing.T) {
+	origin, saved := "http://control.example.test:9443", "https://new.example.test:9443"
+	e, clock, load := endpointFixture(t, origin)
+	if err := e.saveControlEndpoints(origin, saved, ""); err != nil {
+		t.Fatal(err)
+	}
+	c := load()
+	for range 20 {
+		*clock = clock.Add(30 * time.Second)
+		c.ended(false)
+	}
+	if c.current != saved {
+		t.Fatalf("remembered endpoint left without anything to try: %q", c.current)
+	}
+	*clock = clock.Add(time.Second)
+	c.ended(true)
+	if c.failures != 0 || len(c.avoid) != 0 {
+		t.Fatal("failures kept after an answer", c.failures, c.avoid)
+	}
+}
+
+func TestStoredControlEndpointsIgnoreInvalidCandidate(t *testing.T) {
+	origin := "http://control.example.test:9443"
+	e, _, load := endpointFixture(t, origin)
+	if err := e.saveControlEndpoints(origin, "", "https://next.example.test:9443"); err != nil {
+		t.Fatal(err)
+	}
+	if c := load(); c.current != origin || c.candidate != "https://next.example.test:9443" {
+		t.Fatalf("stored candidate lost: %q %q", c.current, c.candidate)
+	}
+	if err := e.state.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("meta")).Put([]byte("control-endpoint"), []byte(`{"Origin":"`+origin+`","Endpoint":"","Candidate":"ftp://bad"}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if c := load(); c.current != origin || c.candidate != "" {
+		t.Fatalf("invalid stored candidate used: %q %q", c.current, c.candidate)
 	}
 }
 

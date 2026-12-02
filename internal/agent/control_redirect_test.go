@@ -97,7 +97,7 @@ func TestControlRedirectPersistsWithoutReplacingManualConfiguration(t *testing.T
 	}
 	e := &Engine{state: state}
 	origin, destination := "https://control.example.test:9443", "http://control.example.test:9443"
-	if err := e.saveControlEndpoint(origin, destination); err != nil {
+	if err := e.saveControlEndpoints(origin, destination, ""); err != nil {
 		t.Fatal(err)
 	}
 	state.Close()
@@ -114,7 +114,7 @@ func TestControlRedirectPersistsWithoutReplacingManualConfiguration(t *testing.T
 	if got, err := e.redirectedControlEndpoint(manual); err != nil || got != manual {
 		t.Fatal("saved endpoint replaced explicit configuration", got, err)
 	}
-	if err := e.saveControlEndpoint(origin, "http://control.example.test:9443/path"); err == nil {
+	if err := e.saveControlEndpoints(origin, "http://control.example.test:9443/path", ""); err == nil {
 		t.Fatal("invalid redirect accepted")
 	}
 }
