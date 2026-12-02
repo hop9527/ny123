@@ -25,11 +25,11 @@ const percent = (s: StatusServer, kind: 'memory' | 'disk') => {
       </thead>
       <tbody>
         <tr v-for="(row, i) in rows" :key="row.server.id" :data-server-id="row.server.id" @dragover="props.drag.over(node.id, $event)" @drop="props.drag.drop(node.id, i, $event)">
-          <td class="status-order">
+          <td><div class="status-order">
             <span class="status-grip" draggable="true" title="拖动调整顺序" aria-hidden="true" @dragstart="props.drag.start(node.id, i, $event)" @dragend="props.drag.end()">⠿</span>
             <button type="button" :disabled="i === 0" :aria-label="`上移 ${row.title}`" @click="emit('move', i, i - 1)">↑</button>
             <button type="button" :disabled="i === rows.length - 1" :aria-label="`下移 ${row.title}`" @click="emit('move', i, i + 1)">↓</button>
-          </td>
+          </div></td>
           <th scope="row" class="status-name">
             <strong>{{ row.title }}</strong>
             <small v-if="row.subtitle">{{ row.subtitle }}</small>

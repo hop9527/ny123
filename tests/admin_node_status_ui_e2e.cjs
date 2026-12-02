@@ -333,6 +333,11 @@ async function main() {
     assert.ok(await fits(page), 'the cards overflow the phone screen');
     const lefts = await hk.locator('article.status-card').evaluateAll(cards => cards.map(c => Math.round(c.getBoundingClientRect().left)));
     assert.equal(new Set(lefts).size, 1, 'cards are not stacked in one column');
+    // Cards follow the manual order and can be moved as well.
+    assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22]);
+    await hk.getByRole('button', {name: '下移 hk-edge-1'}).click();
+    await until(async () => JSON.stringify(await idsOf(hk.locator('article.status-card'))) === '[22,10]', 'card moved down');
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[22,10]}');
     await page.setViewportSize({width: 1366, height: 900});
 
     // Clearing the local preferences removes everything this page stored.
