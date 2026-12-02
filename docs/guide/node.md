@@ -6,21 +6,34 @@
 
 在后台「节点管理」创建节点，打开该行的「对接服务器」，复制首台服务器的「安装命令」，以 root 在对应机器执行。接入更多服务器时，在同一个窗口点击「添加服务器」，为每台机器生成独立的安装命令。
 
-命令使用 `wget … -O nekopass-install-agent.sh && bash nekopass-install-agent.sh …`，参数直接包含主控 gRPC 地址与端口、节点密钥、版本和下载源。节点地址使用 `https://`（公共 CA 可信证书）或测试用 `http://`（明文 HTTP/2），不附带 CA 参数。命令可重复使用，自动判断首次安装或覆盖安装；传入的连接参数会覆盖配置文件，已有状态文件保留。
+安装命令只有一行：
+
+```bash
+bash <(curl -fsSL 'https://面板域名/install.sh') -t '节点密钥' -u 'https://面板域名'
+```
+
+`/install.sh` 跳转到面板当前提交的安装脚本。`-u` 是「系统设置」中的面板对外地址：节点经这个地址连接面板（`wss://面板域名`，与网页共用 Nginx 和 CDN），并从 `https://面板域名/downloads/ny123` 下载程序，不需要填写或放行单独的控制端口。反向代理需转发 WebSocket，见 [反向代理](./proxy.md)。
+
+命令可重复执行，自动判断首次安装或覆盖安装。使用同一密钥重新执行会保留原状态文件。
+
+出口服务器可在命令末尾加 `--connect-host 域名或IP`，指定入口连接这台服务器时使用的地址（如专线地址）。该值写入 `agent.env` 的 `NEKOPASS_CONNECT_HOST`，之后重新安装时保留，传入新值才会替换。
 
 节点显示「在线 / 已同步」后即可使用。端口范围、入口出口和探针设置均在后台修改。
 
+## 直连地址（可选）
+
+「系统设置 → 站点与连接」可选填节点直连地址（独立的控制端口，不经过 CDN，上报更快）。在线节点会收到该地址，先探测，能连通才切换；连不通的节点继续使用面板地址。配置方法见 [节点直连地址](./proxy.md#节点直连地址)。
+
 ## 下载配置
 
-面板发布时会从同一份源码构建 Linux amd64 和 arm64 节点程序。默认安装命令从面板的 HTTPS 地址下载，程序、安装器和校验清单都对应同一提交。在「系统设置 → 节点安装」可以检查下载配置。
+面板发布时会从同一份源码构建 Linux amd64 和 arm64 节点程序。安装命令从面板的 HTTPS 地址下载，程序、安装器和校验清单都对应同一提交。
 
-| 设置 | 示例 |
+| 文件 | 地址 |
 | --- | --- |
-| 安装脚本地址 | `https://面板域名/downloads/ny123/<提交SHA>/install-agent.sh` |
+| 安装脚本 | `https://面板域名/install.sh`，跳转到 `https://面板域名/downloads/ny123/<提交SHA>/install-agent.sh` |
 | 版本下载根地址 | `https://面板域名/downloads/ny123` |
-| Agent 版本 | 面板当前部署的 40 位提交 SHA |
 
-节点连接信息由安装参数写入 `/etc/nekopass/agent.env`。规则和限速等运行配置通过 gRPC 下发，下载更新时节点需要访问面板的 HTTPS 地址。
+节点连接信息由安装参数写入 `/etc/nekopass/agent.env`：经面板地址连接时 `NEKOPASS_SERVER=wss://面板域名`。规则和限速等运行配置通过控制连接下发，下载更新时节点需要访问面板的 HTTPS 地址。测试用的 `http://` 面板地址对应 `ws://` 连接，下载仍需 HTTPS，须另加 `--download-base https://…/downloads/ny123`。
 
 ## 密钥与连接
 
@@ -31,7 +44,7 @@ sudo nekopassctl agent configure
 sudo nekopassctl agent restart
 ```
 
-生产环境填写 `https://域名:端口`，证书由公共 CA 签发并覆盖该域名；测试环境填写 `http://IP:端口`。`NEKOPASS_SERVER` 未带协议的旧地址仍按 TLS 连接。
+主控地址填写面板地址 `https://面板域名`（保存为 `wss://面板域名`），或直连地址：生产环境 `https://域名:端口`，证书由公共 CA 签发并覆盖该域名；测试环境 `http://IP:端口`。`NEKOPASS_SERVER` 未带协议的旧地址仍按 TLS 连接。也可以用新密钥重新执行安装命令。
 
 ## 升级
 
@@ -46,7 +59,13 @@ sudo nekopassctl agent update
 
 只能经内网访问更新站点时，可在节点的 `agent.env` 同级放置由 root 管理的 `ny123-agent-mirror.json` 和 `ny123-agent-mirror.crt`。JSON 的 `origin` 填发布站 HTTPS 地址，`mirror` 填内网镜像的 HTTPS 地址，两者均只含协议、主机和可选端口。证书文件只供节点更新器验证镜像。手动检查和后台任务都会保留原站路径，从镜像读取同一份版本文件和程序。
 
-使用旧版 GitHub Releases 更新器的节点，在节点页复制迁移命令，到对应主机执行一次。该操作保留节点身份、配置及计费状态。迁移后，节点可接收面板的在线更新任务并回报实际运行的提交。
+使用旧版 GitHub Releases 更新器的节点，在节点页复制迁移命令，到对应主机执行一次：
+
+```bash
+bash <(curl -fsSL 'https://面板域名/install.sh') --upgrade-existing -u 'https://面板域名'
+```
+
+该命令只从面板地址下载程序，保留节点身份、连接配置及计费状态；重新执行也可补装网页终端。迁移后，节点可接收面板的在线更新任务并回报实际运行的提交。
 
 目标 IP 限制使用 v0.15.2 或以上节点；raw(udp) 中转使用 v0.17.1 或以上的面板及节点。
 
@@ -58,7 +77,7 @@ sudo nekopassctl agent update
 
 状态文件丢失时，节点使用原密钥获取主控保存的计数并恢复上线。历史已上报流量保留，旧节点尚未结算的有限流量授权按已消耗处理。
 
-重新安装时，传入参数覆盖连接配置。更换密钥或主控地址会将原状态归档为 `state.db.before-reconfigure-*`；切换同一地址的 HTTP / HTTPS 会保留状态。
+重新安装时，传入参数覆盖连接配置。更换密钥会将原状态归档为 `state.db.before-reconfigure-*`；使用 `-u` 时同一密钥即保留状态。使用 `--server` 直连地址时，更换主控地址也会归档，切换同一地址的 HTTP / HTTPS 会保留状态。
 
 ## 主控暂时离线
 

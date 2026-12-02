@@ -25,11 +25,11 @@ wget https://github.com/hajidishu/nekopass/releases/latest/download/install-pane
 | 默认入口 | 端口 |
 | --- | --- |
 | 网页 HTTP | `8080` |
-| 节点控制连接 | `9443` |
+| 节点直连端口（可选） | `9443` |
 
 打开 `http://服务器地址:8080`。云服务器还需放行安全组端口。
 
-节点连接可选 `plain`（测试明文 HTTP/2）、`existing`（已有公共 CA 证书）或 `proxy`（Nginx 终止 TLS）；默认 `plain`，不生成自签 CA。网页 HTTPS 使用 [反向代理](./proxy.md)。
+节点默认经面板对外地址连接（WebSocket），安装后在「系统设置」填写面板的 HTTPS 地址，并按 [反向代理](./proxy.md) 配置网页 HTTPS 和 WebSocket 转发。直连端口为可选的加速通道，可选 `plain`（测试明文 HTTP/2）、`existing`（已有公共 CA 证书）或 `proxy`（Nginx 终止 TLS）；默认 `plain`，不生成自签 CA。
 
 常用参数：
 
@@ -37,7 +37,7 @@ wget https://github.com/hajidishu/nekopass/releases/latest/download/install-pane
 | --- | --- |
 | `--host` | 用户和节点能访问的域名 / IP。 |
 | `--http-port` / `--grpc-port` | 网页和节点控制监听端口。 |
-| `--agent-host` / `--agent-port` | 节点连接的外部地址 / 端口，适用于代理或 NAT。 |
+| `--agent-host` / `--agent-port` | 节点直连地址 / 端口，适用于代理或 NAT；可在「系统设置」清空，只用面板地址。 |
 | `--postgres-source` / `--postgres-version` | 数据库来源和主版本。 |
 | `--admin` / `--site-name` | 初始管理员和站点名称。 |
 | `--reinstall` | 清空该服务的面板数据库并全新安装。 |

@@ -1,3 +1,12 @@
+# Nodes connect through the panel URL over WebSocket (/api/v1/agent/), and the
+# admin node status (/api/v1/admin/node-status/ws) and web terminals
+# (/api/v1/admin/terminal/) use WebSocket too, so the proxy must pass upgrades.
+# Define this map once in the http block (Baota: nginx.conf), if not present:
+# map $http_upgrade $connection_upgrade {
+#     default upgrade;
+#     ''      close;
+# }
+
 # Include inside your own TLS server block. Certificates are managed by Nginx.
 location / {
     proxy_pass http://127.0.0.1:8080;
@@ -5,10 +14,18 @@ location / {
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    # Node connections and terminals stay open for hours.
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
 }
 
-# On a separate Agent TLS virtual host/port, use this location instead.
-# Agent server must be configured with that public host:port.
+# Optional direct control endpoint ("节点直连地址" in the system settings),
+# faster than the panel URL: on a separate TLS virtual host/port, use this
+# location instead and enter that public host:port in the settings. Nodes
+# probe it first; those that cannot reach it keep using the panel URL.
 # The gRPC backend is plaintext when no legacy gRPC certificates are configured.
 # Nginx answers the panel's keepalive pings, so the panel itself closes a node
 # stream that sends no report for 30 s, and a reconnecting node replaces its
