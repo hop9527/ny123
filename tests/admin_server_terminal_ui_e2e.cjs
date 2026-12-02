@@ -6,6 +6,8 @@ const { chromium } = require('playwright');
 const dist = path.resolve(__dirname, '../web/dist');
 const base = 'http://terminal.example.test';
 const terminalPath = '/admin/nodes/10/servers/22/terminal';
+// The policy the panel sends with every page (internal/control/server.go).
+const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://terminal.example.test; frame-ancestors 'none'";
 
 async function until(check, message, timeout = 5000) {
   const deadline = Date.now() + timeout;
@@ -23,6 +25,7 @@ async function main() {
     const page = await browser.newPage({viewport: {width: 1100, height: 640}});
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
+    page.on('console', m => { if (m.type() === 'error' && /Content Security Policy/i.test(m.text())) errors.push(m.text()); });
     const posts = [];
     let refusal = '', sessions = 0;
     await page.route(base + '/**', async route => {
@@ -39,8 +42,10 @@ async function main() {
         const responses = {me: {id: 1, username: 'admin', is_admin: true}, site: {site_name: 'Terminal test'}};
         return route.fulfill({json: responses[api] ?? {}});
       }
-      if (/^\/admin\/nodes\/\d+\/servers\/\d+\/terminal$/.test(url.pathname)) return route.fulfill({path: path.join(dist, 'index.html')});
-      if (/^\/assets\/[\w.-]+$/.test(url.pathname)) return route.fulfill({path: path.join(dist, url.pathname)});
+      if (/^\/admin\/nodes\/\d+\/servers\/\d+\/terminal$/.test(url.pathname)) {
+        return route.fulfill({path: path.join(dist, 'index.html'), headers: {'Content-Security-Policy': csp}});
+      }
+      if (/^\/assets\/[\w.-]+$/.test(url.pathname)) return route.fulfill({path: path.join(dist, url.pathname), headers: {'Content-Security-Policy': csp}});
       return route.fulfill({status: 404});
     });
     // The panel side of the terminal WebSocket.
