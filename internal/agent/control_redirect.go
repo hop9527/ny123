@@ -54,6 +54,10 @@ func (e *Engine) loadControlEndpoints(origin string) (savedControlEndpoints, err
 	if !webSocketEndpoint(saved.Panel) || validControlEndpoint(saved.Panel) != nil {
 		saved.Panel = ""
 	}
+	// Saved before Panel was: a panel URL that answered is the panel URL.
+	if saved.Panel == "" && webSocketEndpoint(saved.Endpoint) {
+		saved.Panel = saved.Endpoint
+	}
 	return saved, nil
 }
 
@@ -245,7 +249,9 @@ func (c *controlEndpoints) ended(answered bool) {
 	// endpoint, the advertised candidate and the panel URL.
 	failing := now.Sub(c.lastAnswer) >= candidateRetryAfter
 	switch fallback := c.fallback(); {
-	case c.current == c.candidate:
+	// An endpoint that is neither remembered nor the panel URL is on trial,
+	// like the candidate, also when the panel advertised another since.
+	case c.current == c.candidate || c.current != c.trusted && c.current != fallback:
 		if now.Sub(c.since) < redirectTrialTime {
 			return
 		}

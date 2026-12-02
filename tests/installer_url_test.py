@@ -170,7 +170,9 @@ class InstallerPanelURLTests(unittest.TestCase):
         # Root creates the marker in the Agent's directory without following
         # a planted link, and keeps an untouched copy for the rollback.
         self.assertIn('rm -f -- "$RESET_MARKER"\n (set -C; : > "$RESET_MARKER")', reset)
-        self.assertIn('STATE_BACKUP=$(mktemp "$STATE_DIR/state.db.before-install-XXXXXXXX")', reset)
+        self.assertIn('copy=$(mktemp "$STATE_DIR/state.db.before-install-XXXXXXXX")', reset)
+        # Only a complete copy may replace state.db in a rollback.
+        self.assertLess(reset.index('then rm -f -- "$copy"; die'), reset.index('STATE_BACKUP=$copy'))
         self.assertNotIn(': > "$RESET_MARKER"\n', reset.replace('(set -C; : > "$RESET_MARKER")', ''))
         self.assertIn('mv -- "$STATE_DIR/state.db" "$STATE_BACKUP"', reset.split('elif ((RESET_STATE)); then', 1)[1])
         self.assertIn('if [[ -n "$RESET_MARKER" ]]; then rm -f -- "$RESET_MARKER"; fi', SCRIPT)

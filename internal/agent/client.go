@@ -60,17 +60,15 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 		}
 		var issued *credentialIssued
 		if errors.As(err, &issued) {
-			stored, err := e.state.StoredCredential()
+			other, err := e.joinedAnotherServer(issued)
 			if err != nil {
 				return err
 			}
 			// Accounting kept from a server this machine no longer belongs
-			// to would be refused for the new one: a server the panel says
-			// is new to this machine, or another server than the one whose
-			// credential the state holds (the token was switched back). The
-			// running configuration keeps recording, so the accounting is
-			// archived at the next start, before anything is forwarded.
-			if issued.fresh || stored != "" && stored != issued.token {
+			// to would be refused for the new one. The running configuration
+			// keeps recording, so the accounting is archived at the next
+			// start, before anything is forwarded.
+			if other {
 				held, err := e.state.HasAccounting()
 				if err != nil {
 					return err
@@ -160,11 +158,33 @@ func (b *reconnectBackoff) delay() time.Duration {
 	return b.next/2 + rand.N(b.next/2+1)
 }
 
+// joinedAnotherServer reports whether the server a join gave this machine is
+// another server than the one whose accounting the state holds: the panel
+// says the server is new to this machine, the stored configuration names
+// another server, or, without IDs to compare, the stored credential is
+// another one (the token was switched back to a node served before).
+func (e *Engine) joinedAnotherServer(issued *credentialIssued) (bool, error) {
+	if issued.fresh {
+		return true, nil
+	}
+	config, err := e.state.Config()
+	if err != nil {
+		return false, err
+	}
+	if held := config.GetNode().GetNodeId(); held != 0 && issued.server != 0 {
+		return held != issued.server, nil
+	}
+	stored, err := e.state.StoredCredential()
+	return stored != "" && stored != issued.token, err
+}
+
 // credentialIssued ends a session in which the panel issued this server its
 // own credential after it connected with its node's join token.
 type credentialIssued struct {
 	token string
 	fresh bool
+	// server is the joined server's ID; 0 from panels that do not send it.
+	server int64
 }
 
 func (c *credentialIssued) Error() string { return "server credential issued" }
@@ -186,11 +206,15 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, token stri
 		select {
 		case result := <-probes:
 			probing = ""
-			if result.err == nil {
+			switch {
+			case result.err != nil:
+				wait := endpoints.probeFailed(result.endpoint)
+				slog.Warn("advertised control endpoint unreachable; keeping the current one", "endpoint", result.endpoint, "server", endpoints.current, "error", result.err, "retry_after", wait)
+			case result.endpoint == endpoints.candidate:
 				return exchanged, &controlRedirect{endpoint: result.endpoint}
 			}
-			wait := endpoints.probeFailed(result.endpoint)
-			slog.Warn("advertised control endpoint unreachable; keeping the current one", "endpoint", result.endpoint, "server", endpoints.current, "error", result.err, "retry_after", wait)
+			// The panel advertised another endpoint meanwhile: the next
+			// answer probes that one.
 		default:
 		}
 		// Idle allowance goes back only to a panel that is answering, which
@@ -218,7 +242,7 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, token stri
 			if !credentialPattern.MatchString(token) {
 				return exchanged, errors.New("panel issued an invalid server credential")
 			}
-			return exchanged, &credentialIssued{token: token, fresh: config.FreshServer}
+			return exchanged, &credentialIssued{token: token, fresh: config.FreshServer, server: config.GetNode().GetNodeId()}
 		}
 		e.acknowledge(report)
 		if !exchanged {

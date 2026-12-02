@@ -112,6 +112,8 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
     clearTimeout(pullTimer)
     if (!open || waiting || document.hidden || !socket) return
     waiting = true
+    // This pull answers a refresh asked for until now.
+    again = false
     socket.send('pull')
     const current = socket
     answerTimer = setTimeout(() => current.close(), answerTimeout)
@@ -127,6 +129,7 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
     pollTimer = undefined
     if (open || polling || disposed || document.hidden) return
     polling = true
+    again = false
     try {
       accept(await api<StatusNode[]>('admin/node-status'))
     } catch (e) {

@@ -1619,7 +1619,8 @@ type ControlMessage struct {
 	// the panel has recorded its value.
 	ForgetRuleUsage []int64 `protobuf:"varint,11,rep,packed,name=forget_rule_usage,json=forgetRuleUsage,proto3" json:"forget_rule_usage,omitempty"`
 	// Sent once to a server that connected with its node's join token: the
-	// server's own credential, which it stores and reconnects with.
+	// server's own credential, which it stores and reconnects with. That answer
+	// carries no configuration except node.node_id, the server's ID.
 	ServerCredential string `protobuf:"bytes,12,opt,name=server_credential,json=serverCredential,proto3" json:"server_credential,omitempty"`
 	// Terminal sessions an administrator opened on this server.
 	TerminalRequests []*TerminalRequest `protobuf:"bytes,13,rep,name=terminal_requests,json=terminalRequests,proto3" json:"terminal_requests,omitempty"`

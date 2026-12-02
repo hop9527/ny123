@@ -168,8 +168,9 @@ func (s *StreamServer) enroll(ctx context.Context, stream nodeTransport, token, 
 	}
 	slog.Info("server joined node", "node_id", node, "server_id", joined.id, "hostname", reportedHostname(report.Hostname), "created", joined.created, "fresh", joined.fresh, "peer_ip", peerIP)
 	// The answer carries no configuration: the Agent stores the credential
-	// and reconnects with it at once.
-	return stream.Send(&pb.ControlMessage{ServerCredential: joined.token, FreshServer: joined.fresh})
+	// and reconnects with it at once. The server's ID tells it whether the
+	// accounting it holds is that server's.
+	return stream.Send(&pb.ControlMessage{ServerCredential: joined.token, FreshServer: joined.fresh, Node: &pb.NodeConfig{NodeId: joined.id}})
 }
 
 // firstReport waits for a joining Agent's first report. Recv blocks until the

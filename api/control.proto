@@ -154,7 +154,8 @@ message ControlMessage {
   // the panel has recorded its value.
   repeated int64 forget_rule_usage = 11;
   // Sent once to a server that connected with its node's join token: the
-  // server's own credential, which it stores and reconnects with.
+  // server's own credential, which it stores and reconnects with. That answer
+  // carries no configuration except node.node_id, the server's ID.
   string server_credential = 12;
   // Terminal sessions an administrator opened on this server.
   repeated TerminalRequest terminal_requests = 13;

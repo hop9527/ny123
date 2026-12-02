@@ -422,8 +422,10 @@ if ((RESET_STATE)) && [[ -n $URL && -n $SOURCE_COMMIT ]]; then
  # nothing in it is followed, and an untouched copy of the state is kept
  # until the installation succeeds, for the rollback.
  [[ -f $STATE_DIR/state.db && ! -L $STATE_DIR/state.db ]] || die "Refusing non-regular state file: $STATE_DIR/state.db"
- STATE_BACKUP=$(mktemp "$STATE_DIR/state.db.before-install-XXXXXXXX")
- cp -p -- "$STATE_DIR/state.db" "$STATE_BACKUP"
+ copy=$(mktemp "$STATE_DIR/state.db.before-install-XXXXXXXX")
+ if ! cp -p -- "$STATE_DIR/state.db" "$copy"; then rm -f -- "$copy"; die 'Could not copy the state for the rollback; nothing was changed'; fi
+ # Only a complete copy may replace state.db in a rollback.
+ STATE_BACKUP=$copy
  RESET_MARKER="$STATE_DIR/state.db.reset"
  rm -f -- "$RESET_MARKER"
  (set -C; : > "$RESET_MARKER")

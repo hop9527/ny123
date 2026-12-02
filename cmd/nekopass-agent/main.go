@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -49,7 +50,24 @@ func run() error {
 	if err := os.MkdirAll(filepath.Dir(*statePath), 0700); err != nil {
 		return err
 	}
-	state, err := agent.OpenState(*statePath)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	for restarts := 0; ; restarts++ {
+		err := runAgent(ctx, *server, *statePath)
+		// After joining a new server the state is archived when it is opened
+		// again. That happens here, in this process: the service stays up,
+		// and nothing that restarts it can bring back an older build that
+		// would not archive it.
+		if !errors.Is(err, agent.ErrStateReset) || ctx.Err() != nil || restarts >= 3 {
+			return err
+		}
+		slog.Info("restarting the Agent with the previous server's accounting archived")
+	}
+}
+
+// runAgent opens the state and runs the Agent until ctx ends or Run returns.
+func runAgent(ctx context.Context, server, statePath string) error {
+	state, err := agent.OpenState(statePath)
 	if err != nil {
 		return err
 	}
@@ -60,22 +78,23 @@ func run() error {
 	}
 	defer engine.Close()
 	// The privileged updater is installed separately; Agent retains its normal user.
-	service := filepath.Base(filepath.Dir(*statePath))
+	service := filepath.Base(filepath.Dir(statePath))
 	configDir := "/etc/" + service
 	if service == "nekopass-agent" {
 		configDir = "/etc/nekopass"
 	}
 	_, sourceErr := os.Stat(filepath.Join(configDir, "ny123-agent-source"))
 	if _, err := os.Stat("/etc/systemd/system/" + service + "-update.path"); err == nil && (!release.ValidCommit(release.Version) || sourceErr == nil) {
-		if err = engine.SetUpdateDirectory(filepath.Dir(*statePath)); err != nil {
+		if err = engine.SetUpdateDirectory(filepath.Dir(statePath)); err != nil {
 			return err
 		}
 	}
 	// The installer's --connect-host and the root terminal helper's socket
 	// and pinned panel key.
 	engine.SetIdentity(os.Getenv("NEKOPASS_CONNECT_HOST"), "/run/"+service+"-terminal.sock", terminal.DefaultKeyPath(service))
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	slog.Info("agent starting", "server", *server)
-	return agent.Run(ctx, engine, *server, os.Getenv("NEKOPASS_NODE_TOKEN"))
+	// What Run starts ends with it, before the engine closes.
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	slog.Info("agent starting", "server", server)
+	return agent.Run(runCtx, engine, server, os.Getenv("NEKOPASS_NODE_TOKEN"))
 }

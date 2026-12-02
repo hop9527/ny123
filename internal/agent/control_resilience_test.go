@@ -695,3 +695,54 @@ func TestPlainPanelURLIsNoFallbackForTLS(t *testing.T) {
 		}
 	}
 }
+
+// A probe that finished after the panel advertised another endpoint can
+// leave the Agent on an endpoint that is neither remembered, candidate nor
+// panel URL. Failing there, it is given up like a candidate.
+func TestStrayEndpointIsLeft(t *testing.T) {
+	origin, stray, next := "http://203.0.113.10:9443", "https://proxy.example.test:443", "https://203.0.113.10:9443"
+	_, clock, load := endpointFixture(t, origin)
+	c := load()
+	if _, err := c.advertised(next); err != nil {
+		t.Fatal(err)
+	}
+	c.redirect(stray)
+	dialled := failSessions(c, clock, 15*time.Second, 6)
+	if c.current == stray {
+		t.Fatalf("stayed on the stray endpoint: %v", dialled)
+	}
+	for _, endpoint := range failSessions(c, clock, time.Minute, 20) {
+		if endpoint == stray {
+			t.Fatal("stray endpoint dialled again")
+		}
+	}
+}
+
+// A state saved before the panel URL was remembered: the panel URL that
+// answered last is its Endpoint, not the installed one.
+func TestPanelURLFromStateSavedByThePreviousVersion(t *testing.T) {
+	old, moved, direct := "wss://old-panel.example.test", "wss://new-panel.example.test", "http://203.0.113.10:9443"
+	e, clock, load := endpointFixture(t, old)
+	if err := e.state.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("meta")).Put([]byte("control-endpoint"), []byte(`{"Origin":"`+old+`","Endpoint":"`+moved+`","Candidate":"`+direct+`"}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c := load()
+	if c.panel != moved {
+		t.Fatalf("panel URL %q", c.panel)
+	}
+	// The candidate answers after the new panel URL failed for a while.
+	failSessions(c, clock, time.Minute, 4)
+	if c.current != direct {
+		t.Fatalf("candidate not tried: %q", c.current)
+	}
+	if err := c.answered(); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range failSessions(load(), clock, time.Minute, 40) {
+		if endpoint == old {
+			t.Fatal("dialled the stale installed panel URL")
+		}
+	}
+}

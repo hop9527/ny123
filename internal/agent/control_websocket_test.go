@@ -297,3 +297,54 @@ func resetRequest(t *testing.T, s *State) string {
 	}
 	return reason
 }
+
+// The join answer names the server; the stored configuration names the
+// server whose accounting the state holds. Another server resets the state
+// even when the panel does not call it new and no credential is stored (a
+// refused one was dropped); the same server keeps it.
+func TestJoinAnswerServerIDDecidesTheReset(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		joined int64
+		reset  bool
+	}{{"another server", 9, true}, {"the same server", 7, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, e := resilienceEngine(t)
+			if err := state.SaveConfig(&pb.ControlMessage{Revision: 3, Node: &pb.NodeConfig{NodeId: 7, Enabled: true}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := state.SaveUser(424242, DiskUser{Issued: 1000, Spent: 100, Traffic: 80, Charged: 80, Metered: true}); err != nil {
+				t.Fatal(err)
+			}
+			panel := newFakePanel(t)
+			panel.answer = func(token string, r *pb.AgentMessage) (*pb.ControlMessage, codes.Code, string) {
+				switch token {
+				case "node-join-token":
+					return &pb.ControlMessage{ServerCredential: "joined-server-credential", Node: &pb.NodeConfig{NodeId: tc.joined}}, codes.OK, ""
+				case "joined-server-credential":
+					return &pb.ControlMessage{Revision: 4, Node: &pb.NodeConfig{NodeId: tc.joined, Enabled: true}}, codes.OK, ""
+				}
+				return nil, codes.Unauthenticated, "invalid node token"
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- Run(ctx, e, panel.endpoint(), "node-join-token") }()
+			if tc.reset {
+				if err := <-done; !errors.Is(err, ErrStateReset) {
+					t.Fatalf("Run ended with %v, want ErrStateReset", err)
+				}
+				if reason := resetRequest(t, state); reason != "join" {
+					t.Fatalf("reset request %q", reason)
+				}
+				return
+			}
+			panel.awaitReport(t, func(r *pb.AgentMessage) bool { return r.AppliedRevision == 4 })
+			cancel()
+			<-done
+			if reason := resetRequest(t, state); reason != "" {
+				t.Fatalf("state reset for its own server: %q", reason)
+			}
+		})
+	}
+}

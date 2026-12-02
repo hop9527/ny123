@@ -159,7 +159,8 @@ func TestNodeJoinTokenEnrolsServers(t *testing.T) {
 	defer srv.Close()
 	endpoint := strings.Replace(srv.URL, "http", "ws", 1) + "/api/v1/agent/connect"
 	config, err := webSocketJoin(t, endpoint, token, joinReport(machineB, "edge-b", "b.example.test"))
-	if err != nil || config.ServerCredential == "" || config.Node != nil || !config.FreshServer {
+	// The answer carries only the credential and the server's ID.
+	if err != nil || config.ServerCredential == "" || !config.FreshServer || len(config.Rules) > 0 || config.Node.GetListenHost() != "" || config.Node.GetEnabled() {
 		t.Fatalf("second machine: %v %v", config, err)
 	}
 	credentialB := config.ServerCredential
@@ -170,6 +171,9 @@ func TestNodeJoinTokenEnrolsServers(t *testing.T) {
 	if err = f.p.QueryRow(ctx, `SELECT id,name,token_hash,server_weight,enabled,tunnel_public_host,hostname,instance_id,probe_interval_seconds,tunnel_listen_port,tunnel_exit_enabled
 		FROM nodes WHERE parent_node_id=$1 AND token=$2`, node, credentialB).Scan(&childB, &name, &hash, &weight, &enabled, &tunnelHost, &hostname, &instance, &probeInterval, &tunnelPort, &exit); err != nil {
 		t.Fatal("no server created for the second machine", err)
+	}
+	if config.Node.GetNodeId() != childB {
+		t.Fatalf("join answer names server %d, want %d", config.Node.GetNodeId(), childB)
 	}
 	if name != "edge-b" || hash != Hash(credentialB) || weight != 1 || !enabled || tunnelHost != "b.example.test" || hostname != "edge-b" || instance != machineB || probeInterval != 11 || tunnelPort != 31234 || !exit {
 		t.Fatalf("new server %q weight %d enabled %v host %q instance %q policy %d/%d/%v", name, weight, enabled, tunnelHost, instance, probeInterval, tunnelPort, exit)
