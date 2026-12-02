@@ -100,6 +100,11 @@ fi
 if ((UPGRADE_EXISTING)); then
  [[ -n $SOURCE_COMMIT && -z $SERVER$TOKEN$TOKEN_FILE$PANEL_URL$INSTALL_TOKEN && $NO_START == 0 ]] || die '--upgrade-existing uses only the installed configuration'
 fi
+# The web terminal runs through the Agent: stopping the Agent ends the session
+# and kills this script midway, possibly leaving the Agent stopped.
+if [[ ${NEKOPASS_WEB_TERMINAL:-} == 1 ]] && ((!DRY_RUN)); then
+ die 'Do not run the installer in the panel web terminal: it restarts the Agent, which ends this session. Use SSH, or the panel upgrade button for upgrades.'
+fi
 case "$(uname -m)" in x86_64|amd64) MACHINE=amd64;; aarch64|arm64) MACHINE=arm64;; *) die 'Only Linux amd64/arm64 are supported';; esac
 [[ "$(uname -s)" == Linux ]] || die 'Linux is required'
 [[ "$ARCH" != auto ]] || ARCH=$MACHINE
@@ -469,6 +474,7 @@ SocketGroup=$SERVICE
 SocketMode=0660
 Accept=yes
 MaxConnections=4
+RemoveOnStop=yes
 
 [Install]
 WantedBy=sockets.target
@@ -505,7 +511,8 @@ remove_terminal() {
  if [[ -e $TERMINAL_SOCKET_UNIT || -e $TERMINAL_SERVICE_UNIT || -e $TERMINAL_KEY ]]; then
   systemctl disable --now "$SERVICE-terminal.socket" >/dev/null 2>&1 || true
   systemctl stop "$SERVICE-terminal@*.service" >/dev/null 2>&1 || true
-  rm -f -- "$TERMINAL_SOCKET_UNIT" "$TERMINAL_SERVICE_UNIT" "$TERMINAL_KEY"
+  # The Agent reports a terminal while this socket exists.
+  rm -f -- "$TERMINAL_SOCKET_UNIT" "$TERMINAL_SERVICE_UNIT" "$TERMINAL_KEY" "/run/$SERVICE-terminal.sock"
   systemctl daemon-reload || true
   log 'Web terminal helper removed (--no-terminal).'
  fi

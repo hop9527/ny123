@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -179,7 +180,19 @@ func (s *Server) terminalBrowser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sid, token, adminID := r.PathValue("sid"), r.URL.Query().Get("token"), current(r).ID
+	cookie, _ := r.Cookie(s.sessionCookieName(r))
+	loginHash := Hash(cookie.Value)
+	// A database error keeps the session: a terminal is most needed while the
+	// panel's database is in trouble. Only a login that is gone, or a user who
+	// is no longer an enabled administrator, ends it.
+	authorized := func(ctx context.Context) bool {
+		session, err := s.query.FindSession(ctx, loginHash)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		return err != nil || session.User.ID == adminID && session.User.Enabled && session.User.IsAdmin
+	}
 	wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true, MaxMessage: 1 << 20}, func(ws *wsconn.Conn) {
-		s.terminals.serveBrowser(ws, sid, adminID, token)
+		s.terminals.serveBrowser(ws, sid, adminID, token, authorized)
 	})
 }

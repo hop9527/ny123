@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -124,8 +125,13 @@ func TestTerminalHubBrowserClaims(t *testing.T) {
 }
 
 // terminalTestServer serves the hub's two endpoints without authentication:
-// the Agent of server 7 and the browser of administrator 1.
+// the Agent of server 7 and the browser of administrator 1, whose login is
+// valid while adminValid is true.
 func terminalTestServer(t *testing.T, h *terminalHub) (agent, browser func(sid, token string) *wsconn.Conn) {
+	return terminalTestServerWithLogin(t, h, nil)
+}
+
+func terminalTestServerWithLogin(t *testing.T, h *terminalHub, adminValid *atomic.Bool) (agent, browser func(sid, token string) *wsconn.Conn) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /agent/{sid}", func(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +141,8 @@ func terminalTestServer(t *testing.T, h *terminalHub) (agent, browser func(sid, 
 	})
 	mux.HandleFunc("GET /browser/{sid}", func(w http.ResponseWriter, r *http.Request) {
 		wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true}, func(ws *wsconn.Conn) {
-			h.serveBrowser(ws, r.PathValue("sid"), 1, r.URL.Query().Get("token"))
+			authorized := func(context.Context) bool { return adminValid == nil || adminValid.Load() }
+			h.serveBrowser(ws, r.PathValue("sid"), 1, r.URL.Query().Get("token"), authorized)
 		})
 	})
 	srv := httptest.NewServer(mux)
@@ -342,6 +349,44 @@ func TestTerminalSilentAgentTimesOut(t *testing.T) {
 		t.Fatalf("event %v", ev)
 	}
 	if ev := browserEvent(t, browser); ev["type"] != "error" || ev["message"] != "服务器连接超时" {
+		t.Fatalf("event %v", ev)
+	}
+	waitTerminalSessions(t, h, 0)
+}
+
+// Logging out, being forced out, disabled or demoted ends an open terminal.
+func TestTerminalEndsWhenTheAdminLoginIsRevoked(t *testing.T) {
+	h := testTerminalHub()
+	h.keepalive = 100 * time.Millisecond
+	var valid atomic.Bool
+	valid.Store(true)
+	s, token := addTerminalSession(t, h, 7, 1)
+	dialAgent, dialBrowser := terminalTestServerWithLogin(t, h, &valid)
+	browser := dialBrowser(s.id, token)
+	agent := dialAgent(s.id, "")
+	if ev := browserEvent(t, browser); ev["type"] != "ready" {
+		t.Fatalf("event %v", ev)
+	}
+	// Keepalive answers keep both sides alive while the login is checked.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+				_ = wsconn.SendBinary(agent, []byte{terminal.FrameKeepalive})
+				_ = wsconn.SendText(browser, `{"type":"ping"}`)
+			}
+		}
+	}()
+	time.Sleep(400 * time.Millisecond)
+	if n := h.count.Load(); n != 1 {
+		t.Fatalf("session ended while the login was valid (%d open)", n)
+	}
+	valid.Store(false)
+	if ev := browserEvent(t, browser); ev["type"] != "error" || ev["message"] != "管理员登录已失效，终端已关闭" {
 		t.Fatalf("event %v", ev)
 	}
 	waitTerminalSessions(t, h, 0)

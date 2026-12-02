@@ -360,6 +360,9 @@ func shellEnvironment(shell string) []string {
 		"SHELL=" + shell,
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"LANG=C.UTF-8",
+		// The installer stops the Agent, which carries this session, and
+		// would be killed with it; it refuses to run here.
+		"NEKOPASS_WEB_TERMINAL=1",
 	}
 }
 

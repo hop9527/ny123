@@ -1,12 +1,14 @@
 package control
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,6 +95,11 @@ type terminalSession struct {
 	agentCh, browserCh chan *terminalPeer
 	done               chan struct{}
 
+	// authorized re-checks, while the session runs, that the browser's admin
+	// login still exists and is an enabled administrator. Set before the
+	// browser is handed to the session.
+	authorized func(context.Context) bool
+
 	// Used only by the session's own goroutine.
 	opened        time.Time
 	input, output int64
@@ -148,6 +155,8 @@ func (h *terminalHub) requests(serverID int64) []*pb.TerminalRequest {
 			out = append(out, &pb.TerminalRequest{SessionId: s.id, Ticket: s.ticket, RelayUrl: s.relayURL})
 		}
 	}
+	// A stable order keeps repeated messages identical.
+	sort.Slice(out, func(i, j int) bool { return out[i].SessionId < out[j].SessionId })
 	return out
 }
 
@@ -197,13 +206,16 @@ func (h *terminalHub) serveAgent(ws *wsconn.Conn, sid string, serverID int64) {
 
 // serveBrowser attaches an administrator's browser connection to session
 // sid until the session ends, or tells it the session is unknown.
-func (h *terminalHub) serveBrowser(ws *wsconn.Conn, sid string, adminID int64, token string) {
+// serveBrowser attaches an administrator's browser. authorized reports
+// whether that admin login is still valid; the session ends when it is not.
+func (h *terminalHub) serveBrowser(ws *wsconn.Conn, sid string, adminID int64, token string, authorized func(context.Context) bool) {
 	s := h.claimBrowser(sid, adminID, token)
 	if s == nil {
 		p := &terminalPeer{ws: ws}
 		_ = p.sendJSON("error", "终端会话不存在或已过期，请重新连接")
 		return
 	}
+	s.authorized = authorized
 	s.attach(s.browserCh, ws)
 }
 
@@ -332,8 +344,19 @@ func (h *terminalHub) run(s *terminalSession) {
 	}
 	limit := time.NewTimer(h.maxDuration)
 	defer limit.Stop()
+	// Logging out, being forced out, disabled or demoted ends the session.
+	// The check runs beside the relay so a slow database never stalls it.
+	authResult := make(chan bool, 1)
+	checking := false
 	for {
 		select {
+		case ok := <-authResult:
+			checking = false
+			if !ok {
+				_ = browser.sendJSON("error", "管理员登录已失效，终端已关闭")
+				reason = "admin login no longer valid"
+				return
+			}
 		case m := <-agent.in:
 			if end, why := s.fromAgent(m, browser); end {
 				reason = why
@@ -362,6 +385,14 @@ func (h *terminalHub) run(s *terminalSession) {
 				return
 			}
 			s.keepalive(agent, browser)
+			if s.authorized != nil && !checking {
+				checking = true
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					authResult <- s.authorized(ctx)
+				}()
+			}
 		case <-limit.C:
 			_ = browser.sendJSON("error", "终端会话已达 12 小时上限")
 			reason = "time limit"

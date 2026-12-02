@@ -121,6 +121,10 @@ func storedConfig(c *pb.ControlMessage) ([]byte, error) {
 	saved.StateRestore = nil
 	saved.AcknowledgedUsage = nil
 	saved.ForgetRuleUsage = nil
+	// One-time terminal tickets and an enrolment credential belong to the
+	// exchange that carried them.
+	saved.TerminalRequests = nil
+	saved.ServerCredential = ""
 	if len(c.Users) > 0 {
 		saved.Users = make([]*pb.UserPolicy, len(c.Users))
 		for i, p := range c.Users {

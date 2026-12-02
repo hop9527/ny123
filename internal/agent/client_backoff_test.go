@@ -90,3 +90,28 @@ func TestSaveConfigSkipsUnchangedConfiguration(t *testing.T) {
 		t.Fatal("usage acknowledgements were persisted")
 	}
 }
+
+// Terminal tickets and an enrolment credential are one-time and never stored.
+func TestSaveConfigLeavesOutOneTimeFields(t *testing.T) {
+	state, err := OpenState(t.TempDir() + "/state.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	config := &pb.ControlMessage{Revision: 3, Node: &pb.NodeConfig{NodeId: 1, Enabled: true},
+		TerminalRequests: []*pb.TerminalRequest{{SessionId: "s", Ticket: "v1.secret", RelayUrl: "wss://panel.example.test/x"}},
+		ServerCredential: "server-credential"}
+	if err := state.SaveConfig(config); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := state.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.TerminalRequests) != 0 || loaded.ServerCredential != "" || loaded.Revision != 3 {
+		t.Fatalf("stored configuration kept one-time fields: %v", loaded)
+	}
+	if len(config.TerminalRequests) != 1 || config.ServerCredential == "" {
+		t.Fatal("SaveConfig modified the caller's message")
+	}
+}
