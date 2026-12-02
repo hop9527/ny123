@@ -470,13 +470,7 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]any{"error": "此节点有历史用量或额度授权，请二次确认强制删除；已用流量和未归还额度会保留", "code": "node_delete_confirmation_required"})
 		return
 	}
-	if hasLedger {
-		if e = archiveNodeAccounting(ctx, tx, id, current(r).ID); e != nil {
-			s.dbError(w, e)
-			return
-		}
-	}
-	if _, e = tx.Exec(ctx, "DELETE FROM nodes WHERE id=$1", id); e != nil {
+	if e = deleteNodeRow(ctx, tx, id, current(r).ID, hasLedger); e != nil {
 		s.dbError(w, e)
 		return
 	}
@@ -485,6 +479,18 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// deleteNodeRow deletes one server row, a node's or one of its servers'. With
+// a ledger (grants, rule counters) the accounting is archived first.
+func deleteNodeRow(ctx context.Context, tx pgx.Tx, id, actor int64, ledger bool) error {
+	if ledger {
+		if err := archiveNodeAccounting(ctx, tx, id, actor); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, "DELETE FROM nodes WHERE id=$1", id)
+	return err
 }
 
 func archiveNodeAccounting(ctx context.Context, tx pgx.Tx, node, actor int64) error {

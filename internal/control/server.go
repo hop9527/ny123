@@ -225,6 +225,7 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/v1/admin/nodes/{id}/servers", s.saveNodeServer)
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/strategy", s.nodeServerScheduling)
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/{serverID}", s.saveNodeServer)
+	api.HandleFunc("DELETE /api/v1/admin/nodes/{id}/servers/{serverID}", s.deleteNodeServer)
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/{serverID}/weight", s.nodeServerScheduling)
 	api.HandleFunc("POST /api/v1/admin/nodes/{id}/servers/{serverID}/terminal", s.openTerminal)
 	api.HandleFunc("GET /api/v1/admin/terminal/{sid}/ws", s.terminalBrowser)
