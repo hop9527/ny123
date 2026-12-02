@@ -276,6 +276,17 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 		fail(w, 400, "节点密钥不能复用管理 API 密钥，请使用独立节点密钥")
 		return
 	}
+	// A server token equal to a join token would stop that join token from
+	// adding servers: server tokens are looked up first.
+	var joinKey bool
+	if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM nodes WHERE join_token_hash=$1 AND join_token_hash<>'')", tokenHash).Scan(&joinKey); e != nil {
+		s.dbError(w, e)
+		return
+	}
+	if joinKey {
+		fail(w, 400, "节点密钥不能与节点对接命令中的密钥相同，请使用独立节点密钥")
+		return
+	}
 	var tokenChanged bool
 	if id == 0 {
 		tokenChanged = true

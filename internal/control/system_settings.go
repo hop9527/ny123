@@ -335,7 +335,7 @@ func (s *Server) rotateAPIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	var reused bool
-	if e := tx.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM nodes WHERE token_hash=$1)", Hash(in.Key)).Scan(&reused); e != nil {
+	if e := tx.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM nodes WHERE token_hash=$1 OR (join_token_hash=$1 AND join_token_hash<>''))", Hash(in.Key)).Scan(&reused); e != nil {
 		s.dbError(w, e)
 		return
 	}
@@ -428,39 +428,12 @@ func installCommand(v SystemSettings, token string, _ bool) string {
 	}
 	return "wget " + shellQuote(v.InstallerURL) + " -O nekopass-install-agent.sh && bash nekopass-install-agent.sh " + strings.Join(quoted, " ")
 }
+
+// nodeInstallCommand answers the node's connect command (see joinCommand):
+// every machine that runs it joins the node as a server with its own
+// credential. {id} may be any server of the node.
 func (s *Server) nodeInstallCommand(w http.ResponseWriter, r *http.Request) {
-	if !admin(w, r) {
-		return
-	}
-	id, e := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if e != nil || id < 1 {
-		fail(w, 400, "节点 ID 无效")
-		return
-	}
-	v, e := s.readSettings(r.Context())
-	if e != nil {
-		s.dbError(w, e)
-		return
-	}
-	if e = installReady(v); e != nil {
-		fail(w, 409, e.Error())
-		return
-	}
-	if e = s.resolveNodeDownloads(&v, r); e != nil {
-		fail(w, 409, e.Error())
-		return
-	}
-	var bound bool
-	var token string
-	if e = s.Pool.QueryRow(r.Context(), "SELECT instance_id<>'',token FROM nodes WHERE id=$1", id).Scan(&bound, &token); e != nil {
-		fail(w, 404, "节点不存在")
-		return
-	}
-	if !validNodeToken(token) {
-		fail(w, 409, "请先在节点编辑中保存节点密钥；留空保存会自动生成")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"command": installCommand(v, token, bound), "expires_at": nil, "existing_node": bound})
+	s.nodeJoinCommand(w, r, false)
 }
 
 func (s *Server) nodeUpgradeCommand(w http.ResponseWriter, r *http.Request) {

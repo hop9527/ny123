@@ -152,17 +152,23 @@ func TestSettingsKeyAndInstallTicket(t *testing.T) {
 	}
 	defer p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node)
 	check(request(aid, "admin/settings/api-key", "POST", map[string]string{"key": nodeToken}, ""), 400)
+	// The connect command installs from this panel's source build.
+	previousVersion := release.Version
+	release.Version = testUpdateCommit
+	defer func() { release.Version = previousVersion }()
 	issued := request(aid, "admin/nodes/"+strconv.FormatInt(node, 10)+"/install-command", "POST", map[string]any{}, "")
 	check(issued, 200)
-	if strings.Contains(issued.Body.String(), key.Key) {
-		t.Fatal("admin key included in installation command")
+	if strings.Contains(issued.Body.String(), key.Key) || strings.Contains(issued.Body.String(), nodeToken) {
+		t.Fatal("admin key or server key included in the connect command")
 	}
 	var issuedCommand struct {
 		Command string `json:"command"`
-		Expires any    `json:"expires_at"`
+		NodeID  int64  `json:"node_id"`
 	}
-	if json.Unmarshal(issued.Body.Bytes(), &issuedCommand) != nil || !strings.Contains(issuedCommand.Command, nodeToken) || issuedCommand.Expires != nil {
-		t.Fatal("direct command missing persistent node key")
+	if json.Unmarshal(issued.Body.Bytes(), &issuedCommand) != nil || issuedCommand.NodeID != node ||
+		!strings.HasPrefix(issuedCommand.Command, "bash <(curl -fsSL 'https://panel.example.test:8443/install.sh') -t '") ||
+		!strings.HasSuffix(issuedCommand.Command, "' -u 'https://panel.example.test:8443'") {
+		t.Fatal("connect command missing the panel URL", issuedCommand.Command)
 	}
 	// Insert a known one-time ticket to test redemption without exposing plaintext storage.
 	token := Secret()

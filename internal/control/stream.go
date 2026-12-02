@@ -38,6 +38,8 @@ type StreamServer struct {
 	// duplicates is separate because the connected stream's accepted reports
 	// clear rejections.
 	duplicates rejectionLog
+	// joins paces machines joining nodes with their connect command.
+	joins joinGuard
 }
 
 // nodeTransport carries one node's control stream, over gRPC or WebSocket.
@@ -65,7 +67,8 @@ func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presente
 		// Only a token no node owns is an authentication failure. A database
 		// outage must not tell operators to replace a valid token.
 		if errors.Is(e, pgx.ErrNoRows) {
-			return status.Error(codes.Unauthenticated, "invalid node token")
+			// A node's join token gets a new machine its own credential.
+			return s.enroll(ctx, stream, presentedToken, peerIP)
 		}
 		return controlStoreError(e)
 	}
