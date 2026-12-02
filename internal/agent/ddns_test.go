@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nekopass/nekopass/internal/ddns"
@@ -320,4 +324,71 @@ func TestDDNSRetryDoesNotPublishTransientAddressFailure(t *testing.T) {
 	if attempts.Load() != 3 || status.Ipv4 != "203.0.113.7" || status.Error != "" {
 		t.Fatal("retry did not recover", status)
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A failed cycle is retried from 15 s, doubling up to the interval, and the
+// interval applies again after a successful cycle.
+func TestDDNSRetriesFailedCycleWithBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var mu sync.Mutex
+		var lookups []time.Duration
+		var written []string
+		// The address changes before cycles 2 and 6; the DNS API then fails
+		// transiently in cycles 2, 3 and 6.
+		addresses := []string{"203.0.113.7", "203.0.113.8", "203.0.113.8", "203.0.113.8", "203.0.113.8", "203.0.113.9"}
+		failing := map[int]bool{2: true, 3: true, 6: true}
+		api := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			status, body := http.StatusOK, `{"success":true,"result":[]}`
+			switch {
+			case failing[len(lookups)]:
+				status, body = http.StatusInternalServerError, `{"success":false}`
+			case r.Method != http.MethodGet:
+				var record struct {
+					Content string `json:"content"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&record); err != nil {
+					t.Error(err)
+				}
+				written = append(written, fmt.Sprint(record.Content, "@", time.Since(start)))
+				body = `{"success":true,"result":{}}`
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		client := &ddns.Client{APIBase: "https://api.cloudflare.test/client/v4", API: &http.Client{Transport: api}, InterfaceIPs: func() ([]netip.Addr, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			lookups = append(lookups, time.Since(start))
+			return []netip.Addr{netip.MustParseAddr(addresses[min(len(lookups), len(addresses))-1])}, nil
+		}}
+		config := &pb.DDNSConfig{Enabled: true, Generation: 1, Provider: "cloudflare", RecordName: "node.example.com", Token: "fixture-token", ZoneId: strings.Repeat("a", 32), Ipv4: true, IntervalSeconds: 300, Ttl: 300, IpSource: ddns.IPSourceInterface}
+		e := &Engine{ddnsConfig: config, ddnsWake: make(chan struct{}, 1), ddnsClient: func() *ddns.Client { return client }}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); e.runDDNS(ctx, config) }()
+		time.Sleep(1000 * time.Second)
+		cancel()
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		var want []time.Duration
+		for _, s := range []int{0, 300, 315, 345, 645, 945, 960} {
+			want = append(want, time.Duration(s)*time.Second)
+		}
+		if !slices.Equal(lookups, want) {
+			t.Fatalf("DDNS cycles at %v, want %v", lookups, want)
+		}
+		if want := []string{"203.0.113.7@0s", "203.0.113.8@5m45s", "203.0.113.9@16m0s"}; !slices.Equal(written, want) {
+			t.Fatalf("DNS updated with %v, want %v", written, want)
+		}
+		if status := e.ddnsStatus.Load(); status.State != "ok" || status.Ipv4 != "203.0.113.9" {
+			t.Fatal("DDNS did not recover after the retry", status)
+		}
+	})
 }

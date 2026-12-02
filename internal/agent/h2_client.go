@@ -225,6 +225,16 @@ func (t *h2Transport) Dial(dialCtx, lifetime context.Context, rule *pb.Rule, tar
 			w.Close()
 			return nil, errTunnelTarget
 		}
+		if result.r.StatusCode == http.StatusServiceUnavailable && hmac.Equal([]byte(result.r.Header.Get("X-Stream-Reply")), []byte(h2ResponseProof(rule.TunnelToken, peer.exporter, metadata))) {
+			// The exit's per-session stream limit or node connection limit is
+			// full: busy, not broken. An unsigned 503 may come from a decoy or
+			// proxy and still counts as a failure.
+			result.r.Body.Close()
+			cancel()
+			r.Close()
+			w.Close()
+			return nil, fmt.Errorf("TLS tunnel exit %w", errStreamCapacity)
+		}
 		if result.r.StatusCode != http.StatusOK || ((cfg.RequireResponseProof || !tunnel.TLS(rule.TunnelProtocol)) && !hmac.Equal([]byte(result.r.Header.Get("X-Stream-Reply")), []byte(h2ResponseProof(rule.TunnelToken, peer.exporter, metadata)))) {
 			result.r.Body.Close()
 			cancel()
@@ -311,6 +321,8 @@ func (p *h2Pool) reserve(ctx context.Context, rule *pb.Rule) (*h2Peer, uint64, e
 			}
 		}
 	}
+	// A full local pool may also hold a dead connection whose streams never
+	// finish, so this still counts against the exit's health.
 	return nil, 0, errors.New("HTTP/2 tunnel stream capacity reached; retry later")
 }
 

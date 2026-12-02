@@ -66,3 +66,46 @@ func TestGroupProbeCompletionRespectsCurrentGrant(t *testing.T) {
 	}
 	release()
 }
+
+// The panel is unreachable when the representative grant's user expires, so
+// no update re-chooses it. The exit refuses that grant; probes must use
+// another user's grant or, with none left, record nothing.
+func TestGroupProbeSkipsExpiredGrant(t *testing.T) {
+	target, _ := inboundEcho(t, false)
+	exit, h2, cfg, r := h2Fixture(t, target)
+	past, future := time.Now().Add(-time.Minute).Unix(), time.Now().Add(time.Hour).Unix()
+	cfg.EgressRules[0].ExpiresUnix = past
+	cfg.EgressRules = append(cfg.EgressRules, &pb.EgressRule{RuleId: 12, IngressNodeId: 2, UserId: 6, QuotaEpoch: 3, ExpiresUnix: future, Targets: []string{target}})
+	if err := exit.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	expired := exitGroup(r) // Rule 11 of user 5, the lowest ID.
+	valid := proto.Clone(expired).(*pb.Rule)
+	valid.Id, valid.UserId = 12, 6
+	var queued atomic.Int64
+	m := newEgressManager(h2, &queued)
+	defer m.close()
+	m.configure(&pb.ControlMessage{Users: []*pb.UserPolicy{{Id: 5, ExpiresUnix: past}, {Id: 6, ExpiresUnix: future}}})
+	m.update([]*pb.Rule{expired, valid})
+	key := peerKey(peerRule(expired, expired.EgressPeers[0]))
+	waitProbed(t, m, key)
+	m.mu.Lock()
+	grant := m.peers[key].rule.Id
+	m.mu.Unlock()
+	if blocked, failures, successes := peerHealth(m, expired, key); blocked || failures != 0 || successes != 1 || grant != 12 {
+		t.Fatalf("probe used the expired grant: blocked=%t failures=%d successes=%d grant=%d", blocked, failures, successes, grant)
+	}
+
+	cfg.EgressRules[1].ExpiresUnix = past
+	if err := exit.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.configure(&pb.ControlMessage{Users: []*pb.UserPolicy{{Id: 5, ExpiresUnix: past}, {Id: 6, ExpiresUnix: past}}})
+	m.mu.Lock()
+	m.peers[key].next = time.Time{}
+	m.mu.Unlock()
+	waitProbed(t, m, key)
+	if blocked, failures, successes := peerHealth(m, expired, key); blocked || failures != 0 || successes != 1 {
+		t.Fatalf("probe without a valid grant recorded an outcome: blocked=%t failures=%d successes=%d", blocked, failures, successes)
+	}
+}

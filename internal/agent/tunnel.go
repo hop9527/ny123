@@ -170,6 +170,9 @@ func policyOf(c *pb.ControlMessage) *tunnelPolicy {
 }
 
 func (e *Engine) configureTunnel(c *pb.ControlMessage) error {
+	// Apply runs this right after egress.update. Group probes need the node
+	// dial timeout and user expiry, which the rules given to update omit.
+	e.egress.configure(c)
 	if e.h3Listener != nil {
 		old := e.h3Listener.config
 		if c.Node != nil && c.Node.Enabled && c.Node.TunnelExitEnabled && c.Node.TunnelProtocol == old.TunnelProtocol && e.sameBrutal(old, c) && c.Node.TunnelListenHost == old.TunnelListenHost && c.Node.TunnelListenPort == old.TunnelListenPort && sameH2Listener(old.Tls, c.Node.Tls) && proto.Equal(old.Tls.GetQuicPadding(), c.Node.Tls.GetQuicPadding()) {

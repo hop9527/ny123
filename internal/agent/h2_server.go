@@ -186,7 +186,10 @@ func (e *Engine) handleH2(w http.ResponseWriter, r *http.Request) {
 		e.camouflage(w, r)
 		return
 	}
+	// Capacity refusals carry the response proof, so the ingress can tell a
+	// busy exit from a decoy or proxy answering 503.
 	if !session.reserve(int(cfg.MaxStreams)) {
+		w.Header().Set("X-Stream-Reply", h2ResponseProof(key, exporter, metadata))
 		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -194,6 +197,7 @@ func (e *Engine) handleH2(w http.ResponseWriter, r *http.Request) {
 	active := e.connections.Add(1)
 	defer e.connections.Add(-1)
 	if limit := e.maxConnections.Load(); limit > 0 && active > limit {
+		w.Header().Set("X-Stream-Reply", h2ResponseProof(key, exporter, metadata))
 		http.Error(w, "Service unavailable", 503)
 		return
 	}

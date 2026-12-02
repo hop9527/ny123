@@ -222,7 +222,10 @@ func (e *Engine) handleH3(l *h3Listener, w http.ResponseWriter, r *http.Request)
 		fallback()
 		return
 	}
+	// Capacity refusals carry the response proof, so the ingress can tell a
+	// busy exit from the decoy answering 503.
 	if !session.proof.reserve(int(node.Tls.MaxStreams)) {
+		w.Header().Set("X-Stream-Reply", h2ResponseProof(key, exporter, metadata))
 		http.Error(w, "Service unavailable", 503)
 		return
 	}
@@ -230,6 +233,7 @@ func (e *Engine) handleH3(l *h3Listener, w http.ResponseWriter, r *http.Request)
 	active := e.connections.Add(1)
 	defer e.connections.Add(-1)
 	if cap := e.maxConnections.Load(); cap > 0 && active > cap {
+		w.Header().Set("X-Stream-Reply", h2ResponseProof(key, exporter, metadata))
 		http.Error(w, "Service unavailable", 503)
 		return
 	}

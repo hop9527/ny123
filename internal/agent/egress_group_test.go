@@ -1,13 +1,20 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log"
+	"log/slog"
 	"net"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/nekopass/nekopass/internal/protocol"
@@ -418,4 +425,306 @@ func TestGroupUDPMixedTransportsStickySessionsAndMetering(t *testing.T) {
 	if entry.counters[r.Id].Load() != used {
 		t.Fatal("UDP group accounting included framing/probes", entry.counters[r.Id].Load(), used)
 	}
+}
+
+// exitGroup returns r as a group rule whose one peer is r's exit and which
+// blocks that peer after a single failure.
+func exitGroup(r *pb.Rule) *pb.Rule {
+	g := proto.Clone(r).(*pb.Rule)
+	g.Enabled, g.EgressGroupId, g.Protocol = true, 9, "tcp"
+	g.HealthIntervalSeconds, g.HealthFailures, g.HealthSuccesses = 60, 1, 1
+	g.EgressPeers = []*pb.EgressPeer{{NodeId: r.EgressNodeId, Host: r.TunnelHost, Port: r.TunnelPort, Token: r.TunnelToken, Protocol: r.TunnelProtocol, Tls: r.Tls, Weight: 1}}
+	return g
+}
+
+// waitProbed waits until the probe loop has handled key after its probe time
+// was cleared, including any probe it started.
+func waitProbed(t *testing.T, m *egressManager, key string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		m.mu.Lock()
+		h := m.peers[key]
+		done := h != nil && !h.next.IsZero() && !h.probing
+		m.mu.Unlock()
+		if done {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("probe loop did not visit the peer")
+		}
+	}
+}
+
+func peerHealth(m *egressManager, group *pb.Rule, key string) (blocked bool, failures, successes int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h := m.peers[key]
+	return m.schedules[scheduleKey(group)].health[key].blocked, h.failures, h.successes
+}
+
+// A busy HTTP/2 exit answers probes with a signed 503. Like Mux capacity, that
+// may not block a working exit. A full local pool still counts against the
+// exit: it may hold a dead connection whose streams never finish.
+func TestH2StreamCapacityDoesNotPoisonExitHealth(t *testing.T) {
+	target, _ := inboundEcho(t, false)
+	exit, h2, cfg, r := h2Fixture(t, target)
+	cfg.Node.Tls.MaxStreams = 1
+	r.Tls.PoolSize = 1
+	if err := exit.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	busy, err := h2.Dial(ctx, ctx, r, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	var queued atomic.Int64
+	m := newEgressManager(h2, &queued)
+	defer m.close()
+	group := exitGroup(r)
+	m.update([]*pb.Rule{group})
+	key := peerKey(peerRule(group, group.EgressPeers[0]))
+	probe := func(reason string) {
+		t.Helper()
+		c, err := dialEgress(ctx, ctx, peerRule(group, group.EgressPeers[0]), tunnelHealthTarget, false, h2, &queued)
+		if c != nil {
+			c.Close()
+		}
+		if !errors.Is(err, errStreamCapacity) {
+			t.Fatalf("%s: probe error %v is not stream capacity", reason, err)
+		}
+		m.mu.Lock()
+		m.peers[key].next = time.Time{}
+		m.mu.Unlock()
+		waitProbed(t, m, key)
+		if blocked, failures, _ := peerHealth(m, group, key); blocked || failures != 0 {
+			t.Fatalf("%s blocked a busy exit: blocked=%t failures=%d", reason, blocked, failures)
+		}
+	}
+	// Probes share the busy connection and meet the exit's per-session limit.
+	probe("exit stream limit")
+	// A legacy peer's nonce budget is spent while a stream is still open.
+	h2.mu.Lock()
+	pool := h2.pools[h2PoolKey(r)]
+	h2.mu.Unlock()
+	pool.mu.Lock()
+	pool.peers[0].opened, pool.peers[0].exhaustedAt = 4096, time.Now()
+	pool.mu.Unlock()
+	if _, err := dialEgress(ctx, ctx, peerRule(group, group.EgressPeers[0]), tunnelHealthTarget, false, h2, &queued); err == nil || errors.Is(err, errStreamCapacity) {
+		t.Fatalf("full local pool reported as a busy exit: %v", err)
+	}
+}
+
+func TestH3StreamCapacityDoesNotPoisonExitHealth(t *testing.T) {
+	target, _ := inboundEcho(t, false)
+	exit, h, cfg, r := h3Fixture(t, target)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var queued atomic.Int64
+	probe := func(r *pb.Rule) error {
+		c, err := dialEgress(ctx, ctx, r, tunnelHealthTarget, false, h, &queued)
+		if c != nil {
+			c.Close()
+		}
+		return err
+	}
+	full := proto.Clone(r).(*pb.Rule)
+	full.Tls.MaxStreams, full.Tls.PoolSize = 1, 1
+	busy, err := h.h3.Dial(ctx, ctx, full, target, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	if err := probe(full); err == nil || errors.Is(err, errStreamCapacity) {
+		t.Fatalf("full local pool reported as a busy exit: %v", err)
+	}
+	// The busy stream now holds the exit's whole node connection limit.
+	cfg.Node.MaxConnections = 1
+	if err = exit.Apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	exitErr := probe(r)
+	m := newEgressManager(nil, &queued)
+	m.close() // Only the outcomes below change health.
+	group := exitGroup(r)
+	m.update([]*pb.Rule{group})
+	key := peerKey(peerRule(group, group.EgressPeers[0]))
+	for reason, err := range map[string]error{"exit connection limit": exitErr} {
+		if !errors.Is(err, errStreamCapacity) {
+			t.Fatalf("%s: probe error %v is not stream capacity", reason, err)
+		}
+		m.outcome(key, err)
+		if blocked, failures, _ := peerHealth(m, group, key); blocked || failures != 0 {
+			t.Fatalf("%s blocked a busy exit: blocked=%t failures=%d", reason, blocked, failures)
+		}
+	}
+}
+
+func TestGroupAllBlockedFallsBackToBlockedPeers(t *testing.T) {
+	var queued atomic.Int64
+	m := newEgressManager(nil, &queued)
+	m.close() // Only the outcomes below change health.
+	r := &pb.Rule{Id: 1, Enabled: true, EgressGroupId: 3, Protocol: "tcp", EgressStrategy: "round_robin", HealthFailures: 1, HealthSuccesses: 2,
+		EgressPeers: []*pb.EgressPeer{{NodeId: 1, Weight: 3}, {NodeId: 2, Weight: 1}, {NodeId: 3, Weight: 5, Standby: true}}}
+	m.update([]*pb.Rule{r})
+	keys := map[int64]string{}
+	for _, p := range r.EgressPeers {
+		keys[p.NodeId] = peerKey(peerRule(r, p))
+		m.outcome(keys[p.NodeId], errors.New("unreachable"))
+	}
+	counts := func(excluded map[string]bool) map[int64]int {
+		t.Helper()
+		counts := map[int64]int{}
+		for range 400 {
+			v, release, err := m.choose(r, excluded)
+			if err != nil {
+				t.Fatal("every node blocked refused the connection", err)
+			}
+			counts[v.EgressNodeId]++
+			release()
+		}
+		return counts
+	}
+	if got := counts(nil); got[1] != 300 || got[2] != 100 || got[3] != 0 {
+		t.Fatal("blocked fallback ignored weights or standby", got)
+	}
+	if got := counts(map[string]bool{keys[1]: true, keys[2]: true}); got[3] != 400 {
+		t.Fatal("blocked standby not tried after blocked primaries", got)
+	}
+	if _, _, err := m.choose(r, map[string]bool{keys[1]: true, keys[2]: true, keys[3]: true}); err == nil {
+		t.Fatal("chose an excluded node")
+	}
+	// Real dial outcomes still recover a node used through the fallback.
+	m.outcome(keys[2], nil)
+	m.outcome(keys[2], nil)
+	if got := counts(nil); got[2] != 400 {
+		t.Fatal("recovered node not preferred over blocked ones", got)
+	}
+	// A failed attempt on a healthy node does not send the rest of that dial
+	// to blocked nodes.
+	if _, _, err := m.choose(r, map[string]bool{keys[2]: true}); err == nil {
+		t.Fatal("excluded healthy node diverted the dial to blocked nodes")
+	}
+}
+
+func TestGroupProbeTimeoutFollowsNodeDialTimeout(t *testing.T) {
+	for seconds, want := range map[int32]time.Duration{-1: 4 * time.Second, 0: 4 * time.Second, 1: 2 * time.Second, 3: 3 * time.Second, 8: 4 * time.Second, 120: 4 * time.Second} {
+		if got := egressProbeTimeout(seconds); got != want {
+			t.Errorf("dial timeout %d s: probe timeout %v, want %v", seconds, got, want)
+		}
+	}
+	state, err := OpenState(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	e, err := NewEngine(state, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	expires := time.Now().Add(time.Hour).Unix()
+	if err = e.Apply(&pb.ControlMessage{Revision: 1, Node: &pb.NodeConfig{Enabled: true, DialTimeoutSeconds: 3, MaxConnections: 100}, Users: []*pb.UserPolicy{{Id: 5, Enabled: true, ExpiresUnix: expires}, {Id: 6, Enabled: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	e.egress.mu.Lock()
+	timeout, user5, user6 := e.egress.probeTimeout, e.egress.expires[5], e.egress.expires[6]
+	e.egress.mu.Unlock()
+	if timeout != 3*time.Second || user5 != expires || user6 != 0 {
+		t.Fatal("Apply did not configure group probes", timeout, user5, user6)
+	}
+}
+
+// lockedBuffer collects log output written from any goroutine.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) lines(substring string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, line := range strings.Split(l.b.String(), "\n") {
+		if strings.Contains(line, substring) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// captureSlog sends the default logger to a buffer, without times, for the
+// rest of the test.
+func captureSlog(t *testing.T) *lockedBuffer {
+	out := &lockedBuffer{}
+	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+		if len(groups) == 0 && a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}})))
+	t.Cleanup(func() {
+		// SetDefault also redirected the log package; restoring slog does not.
+		slog.SetDefault(previous)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	return out
+}
+
+func TestGroupHealthTransitionsAreLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureSlog(t)
+		var queued atomic.Int64
+		m := newEgressManager(nil, &queued)
+		m.close() // Only the outcomes below change health.
+		r := &pb.Rule{Id: 1, Enabled: true, EgressGroupId: 4, Protocol: "tcp", HealthFailures: 2, HealthSuccesses: 2, EgressPeers: []*pb.EgressPeer{{NodeId: 7, Weight: 1}, {NodeId: 8, Weight: 1}}}
+		m.update([]*pb.Rule{r})
+		first, second := peerKey(peerRule(r, r.EgressPeers[0])), peerKey(peerRule(r, r.EgressPeers[1]))
+		for range 5 {
+			m.outcome(first, errors.New("connection refused"))
+		}
+		for range 3 {
+			m.outcome(first, nil)
+		}
+		for range 3 {
+			m.outcome(first, errors.New("connection refused"))
+			m.outcome(second, errors.New("timeout"))
+		}
+		choose := func() {
+			t.Helper()
+			_, release, err := m.choose(r, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+		}
+		for range 10 {
+			choose()
+		}
+		time.Sleep(59 * time.Second)
+		choose()
+		time.Sleep(time.Second)
+		choose()
+		want := []string{
+			`level=WARN msg="egress node blocked" schedule=4/tcp egress_node_id=7 error="connection refused"`,
+			`level=INFO msg="egress node recovered" schedule=4/tcp egress_node_id=7`,
+			`level=WARN msg="egress node blocked" schedule=4/tcp egress_node_id=7 error="connection refused"`,
+			`level=WARN msg="egress node blocked" schedule=4/tcp egress_node_id=8 error=timeout`,
+			`level=WARN msg="no healthy egress nodes; trying blocked ones" schedule=4/tcp`,
+			`level=WARN msg="no healthy egress nodes; trying blocked ones" schedule=4/tcp`,
+		}
+		if got := logs.lines("egress"); !slices.Equal(got, want) {
+			t.Fatalf("health logs:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
 }

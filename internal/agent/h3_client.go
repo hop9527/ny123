@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"net/http"
@@ -232,6 +233,7 @@ func (p *h3Pool) reserve(ctx context.Context, r *pb.Rule) (*h3Peer, func(), uint
 		selected = v
 	}
 	if selected == nil {
+		// As over HTTP/2, a full local pool still counts against the exit.
 		return nil, nil, 0, errors.New("HTTP/3 stream capacity reached")
 	}
 	selected.active++
@@ -396,6 +398,11 @@ func (t *h3Transport) Dial(dialCtx, lifetime context.Context, r *pb.Rule, target
 	if response.StatusCode == 502 && valid {
 		response.Body.Close()
 		return nil, errTunnelTarget
+	}
+	if response.StatusCode == http.StatusServiceUnavailable && valid {
+		// As over HTTP/2, a signed 503 means the exit is full.
+		response.Body.Close()
+		return nil, fmt.Errorf("HTTP/3 tunnel exit %w", errStreamCapacity)
 	}
 	if response.StatusCode != 200 || !valid {
 		response.Body.Close()

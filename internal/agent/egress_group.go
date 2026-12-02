@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"sync"
@@ -21,6 +22,10 @@ const tunnelHealthTarget = "@nekopass-health-v1"
 
 var errTunnelTarget = errors.New("tunnel target unavailable")
 
+// An exit that refuses a stream with its signed capacity answer is busy rather
+// than broken. Like Mux capacity it must not block the exit in group health.
+var errStreamCapacity = errors.New("stream capacity reached")
+
 func peerRule(r *pb.Rule, p *pb.EgressPeer) *pb.Rule {
 	// Dialing needs only authentication and peer configuration. Cloning the
 	// entire rule here would copy every peer's certificate once per candidate.
@@ -37,11 +42,15 @@ type egressHealth struct {
 	interval            time.Duration
 	next                time.Time
 	probing             bool
+	// Every grant for this peer in rule order. Probes move to the first
+	// unexpired one if the representative's user expires between updates.
+	candidates []*pb.Rule
 }
 type egressSchedule struct {
 	current             map[string]int64
 	health              map[string]*groupHealth
 	failures, successes int
+	unhealthyLogged     time.Time
 }
 type groupHealth struct {
 	failures, successes int
@@ -64,19 +73,68 @@ type egressManager struct {
 	done      chan struct{}
 	h2        *h2Transport
 	queued    *atomic.Int64
+	// Set by configure under mu; group rules do not carry them.
+	expires      map[int64]int64 // User ID to ExpiresUnix; absent means none.
+	probeTimeout time.Duration
 }
 
 func newEgressManager(h2 *h2Transport, queued *atomic.Int64) *egressManager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &egressManager{prepared: map[*pb.Rule][]egressCandidate{}, peers: map[string]*egressHealth{}, schedules: map[string]*egressSchedule{}, ctx: ctx, cancel: cancel, done: make(chan struct{}), h2: h2, queued: queued}
+	m := &egressManager{prepared: map[*pb.Rule][]egressCandidate{}, peers: map[string]*egressHealth{}, schedules: map[string]*egressSchedule{}, ctx: ctx, cancel: cancel, done: make(chan struct{}), h2: h2, queued: queued, probeTimeout: egressProbeTimeout(0)}
 	go m.run()
 	return m
+}
+
+// configure supplies what group rules leave out. A probe stands in for a
+// user session, so it uses that session's dial budget and a grant the exit
+// still accepts.
+func (m *egressManager) configure(c *pb.ControlMessage) {
+	expires := map[int64]int64{}
+	for _, u := range c.Users {
+		if u.ExpiresUnix != 0 {
+			expires[u.Id] = u.ExpiresUnix
+		}
+	}
+	m.mu.Lock()
+	m.expires = expires
+	m.probeTimeout = egressProbeTimeout(c.GetNode().GetDialTimeoutSeconds())
+	m.mu.Unlock()
+}
+
+// Probes follow the node dial timeout within 2-4 s: long enough for a TLS
+// handshake over a slow path, short enough that a hung exit is blocked, and
+// its shared probe slot freed, within a few seconds.
+func egressProbeTimeout(seconds int32) time.Duration {
+	if seconds <= 0 {
+		return 4 * time.Second
+	}
+	return min(max(time.Duration(seconds)*time.Second, 2*time.Second), 4*time.Second)
+}
+
+// probeGrant returns the representative, or the first other candidate whose
+// user has not expired: the exit refuses expired grants, so probing with one
+// would block a working peer for every user. Called with m.mu held.
+func (m *egressManager) probeGrant(h *egressHealth, now int64) *pb.Rule {
+	valid := func(r *pb.Rule) bool {
+		expires := m.expires[r.UserId]
+		return expires == 0 || expires > now
+	}
+	if h.rule != nil && valid(h.rule) {
+		return h.rule
+	}
+	for _, r := range h.candidates {
+		if valid(r) {
+			return r
+		}
+	}
+	return nil
 }
 func (m *egressManager) update(rules []*pb.Rule) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	wanted := map[string]*egressHealth{}
 	representatives := map[string]*pb.Rule{}
+	candidates := map[string][]*pb.Rule{}
 	groups := map[string]bool{}
 	prepared := map[*pb.Rule][]egressCandidate{}
 	for _, r := range rules {
@@ -98,6 +156,7 @@ func (m *egressManager) update(rules []*pb.Rule) {
 				s.health[key] = &groupHealth{}
 			}
 			prepared[r] = append(prepared[r], egressCandidate{v, key, int64(max(1, min(p.Weight, 1000))), p.Standby})
+			candidates[key] = append(candidates[key], v)
 			interval := time.Duration(max(2, r.HealthIntervalSeconds)) * time.Second
 			// Keep an existing representative while its grant remains present.
 			// A newly added rule may reach ingress before its exit authorization;
@@ -124,6 +183,7 @@ func (m *egressManager) update(rules []*pb.Rule) {
 			h.next = time.Time{}
 		}
 		h.rule = representatives[key]
+		h.candidates = candidates[key]
 	}
 	m.peers = wanted
 	m.prepared = prepared
@@ -158,7 +218,7 @@ func (m *egressManager) choose(r *pb.Rule, excluded map[string]bool) (*pb.Rule, 
 		weight int64
 		h      *egressHealth
 	}
-	var main, backup []candidate
+	var main, backup, blockedMain, blockedBackup []candidate
 	prepared := m.prepared[r]
 	if prepared == nil {
 		for _, p := range r.EgressPeers {
@@ -166,20 +226,40 @@ func (m *egressManager) choose(r *pb.Rule, excluded map[string]bool) (*pb.Rule, 
 			prepared = append(prepared, egressCandidate{v, peerKey(v), int64(max(1, min(p.Weight, 1000))), p.Standby})
 		}
 	}
+	healthy := false
 	for _, p := range prepared {
 		v, key := p.rule, p.key
 		h := m.peers[key]
-		if h == nil || excluded[key] {
+		if h == nil {
 			continue
 		}
-		if state := s.health[key]; state != nil && state.blocked {
+		state := s.health[key]
+		blocked := state != nil && state.blocked
+		// Excluded peers still count: one failed attempt on a healthy peer
+		// does not send the rest of this dial to blocked ones.
+		healthy = healthy || !blocked
+		if excluded[key] {
 			continue
 		}
 		c := candidate{v, key, p.weight, h}
-		if p.standby {
+		switch {
+		case blocked && p.standby:
+			blockedBackup = append(blockedBackup, c)
+		case blocked:
+			blockedMain = append(blockedMain, c)
+		case p.standby:
 			backup = append(backup, c)
-		} else {
+		default:
 			main = append(main, c)
+		}
+	}
+	if !healthy {
+		// Refusing every user would leave recovery to probes alone. Use the
+		// blocked peers as usual; real dial outcomes keep updating health.
+		main, backup = blockedMain, blockedBackup
+		if now := time.Now(); now.Sub(s.unhealthyLogged) >= time.Minute {
+			s.unhealthyLogged = now
+			slog.Warn("no healthy egress nodes; trying blocked ones", "schedule", skey)
 		}
 	}
 	cs := main
@@ -255,24 +335,26 @@ func (m *egressManager) outcomeLocked(key string, err error) {
 	if h == nil {
 		return
 	}
-	if errors.Is(err, errTunnelTarget) || errors.Is(err, errMuxCapacity) || errors.Is(err, errMuxDraining) {
+	if errors.Is(err, errTunnelTarget) || errors.Is(err, errMuxCapacity) || errors.Is(err, errMuxDraining) || errors.Is(err, errStreamCapacity) {
 		return
 	}
 	// Update group-specific hysteresis even while there is no user traffic.
 	// Groups can share one probe and still use different failure thresholds.
-	for _, s := range m.schedules {
+	for skey, s := range m.schedules {
 		if state := s.health[key]; state != nil {
 			if err == nil {
 				state.failures = 0
 				state.successes++
 				if state.blocked && state.successes >= s.successes {
 					state.blocked = false
+					slog.Info("egress node recovered", "schedule", skey, "egress_node_id", h.rule.GetEgressNodeId())
 				}
 			} else {
 				state.successes = 0
 				state.failures++
-				if state.failures >= s.failures {
+				if !state.blocked && state.failures >= s.failures {
 					state.blocked = true
+					slog.Warn("egress node blocked", "schedule", skey, "egress_node_id", h.rule.GetEgressNodeId(), "error", err)
 				}
 			}
 		}
@@ -364,8 +446,16 @@ func (m *egressManager) run() {
 			return
 		case now := <-tick.C:
 			m.mu.Lock()
+			wall := wallSeconds()
 			for key, h := range m.peers {
 				if h.probing || now.Before(h.next) {
+					continue
+				}
+				r := m.probeGrant(h, wall)
+				if r == nil {
+					// The exit would refuse every grant, which says nothing
+					// about the peer. Skip without an outcome until an update.
+					h.next = now.Add(h.interval)
 					continue
 				}
 				select {
@@ -373,14 +463,16 @@ func (m *egressManager) run() {
 				default:
 					continue
 				}
+				// A replacement stays the representative while its grant is present.
+				h.rule = r
 				h.probing = true
 				h.next = now.Add(h.interval)
-				r := h.rule
+				timeout := m.probeTimeout
 				wg.Add(1)
 				go func(key string, h *egressHealth, r *pb.Rule) {
 					defer wg.Done()
 					defer func() { <-slots; m.mu.Lock(); h.probing = false; m.mu.Unlock() }()
-					ctx, cancel := context.WithTimeout(m.ctx, 2*time.Second)
+					ctx, cancel := context.WithTimeout(m.ctx, timeout)
 					defer cancel()
 					c, err := dialEgress(ctx, ctx, r, tunnelHealthTarget, r.Protocol == "udp", m.h2, m.queued)
 					if err == nil {

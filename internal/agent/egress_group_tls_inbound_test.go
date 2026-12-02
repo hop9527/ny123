@@ -207,7 +207,8 @@ func TestGroupLiveExitFailureAndRecoveryUsesStandbyAndReturnsToPrimary(t *testin
 	m.mu.Lock()
 	m.peers[primaryKey].next = time.Now().Add(100 * time.Millisecond)
 	m.mu.Unlock()
-	deadline := time.Now().Add(5 * time.Second)
+	// A probe on the stale pooled connection fails at the probe timeout.
+	deadline := time.Now().Add(egressProbeTimeout(0) + 3*time.Second)
 	for time.Now().Before(deadline) {
 		m.mu.Lock()
 		blocked := m.schedules[scheduleKey(r)].health[primaryKey].blocked

@@ -62,6 +62,8 @@ func (e *Engine) runDDNS(ctx context.Context, config *pb.DDNSConfig) {
 	status := &pb.DDNSStatus{Generation: config.Generation}
 	lastIPv4, lastIPv6, zone := "", "", cfg.ZoneID
 	var reconciled4, reconciled6 time.Time
+	interval := time.Duration(cfg.IntervalSeconds) * time.Second
+	var retry time.Duration
 	for ctx.Err() == nil {
 		// Allow three bounded address attempts per family and DNS API calls.
 		cycle, finishCycle := context.WithTimeout(ctx, 180*time.Second)
@@ -138,7 +140,17 @@ func (e *Engine) runDDNS(ctx context.Context, config *pb.DDNSConfig) {
 		}
 		finishCycle()
 		e.publishDDNS(ctx, status)
-		timer := time.NewTimer(time.Duration(cfg.IntervalSeconds) * time.Second)
+		wait := interval
+		if len(errors) > 0 {
+			// A transient API error right after an address change must not
+			// leave the record on a dead address for a whole interval: retry
+			// from 15 s, doubling up to the interval.
+			retry = min(max(2*retry, 15*time.Second), interval)
+			wait = retry
+		} else {
+			retry = 0
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

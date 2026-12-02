@@ -71,8 +71,12 @@ func TestMuxPoolCapacityDoesNotPoisonExitHealth(t *testing.T) {
 	m.update([]*pb.Rule{r})
 	key := peerKey(peerRule(r, r.EgressPeers[0]))
 	m.outcome(key, errMuxCapacity)
+	// choose falls back to blocked peers, so check the health state itself.
+	m.mu.Lock()
+	blocked := m.schedules[scheduleKey(r)].health[key].blocked
+	m.mu.Unlock()
 	selected, release, err := m.choose(r, nil)
-	if err != nil || selected.EgressNodeId != 2 {
+	if blocked || err != nil || selected.EgressNodeId != 2 {
 		t.Fatal("local Mux capacity marked healthy exit as failed", err)
 	}
 	release()
