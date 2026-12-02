@@ -14,12 +14,14 @@ paths:
     get:
       summary: List physical servers attached to this node, including its original server
       responses:
-        '200': {description: 'Node id, name, strategy and servers with physical ID, enrollment state, weight and addresses'}
+        '200': {description: 'Node id, name, strategy and servers. Each server has id, name, primary, bound, enabled, online (reported within 12 s), removable (an additional server that is disabled or has not reported for 60 s), weight, public_address, tunnel_public_host, tunnel_listen_port, last_seen, hostname, agent_version, protocol_version, terminal_supported, reported_ipv4 and reported_ipv6. Never returns credentials.'}
     post:
-      summary: Add a server with its own agent identity to this node
+      summary: Register a server ahead of time (management API)
+      description: Servers normally join with the node's connect command (install-command), which creates them. A registered server has its own credential; install that machine with it instead of the join token. At most 64 servers per node.
       requestBody: {$ref: '#/components/requestBodies/NodeServer'}
       responses:
-        '200': {description: 'Physical server ID. Use its install-command endpoint to enroll this machine.'}
+        '200': {description: 'id and token of the new server'}
+        '409': {$ref: '#/components/responses/Error'}
   /admin/nodes/{id}/servers/{serverID}:
     parameters: [{$ref: '#/components/parameters/ID'}, {$ref: '#/components/parameters/ServerID'}]
     put:
@@ -27,6 +29,14 @@ paths:
       requestBody: {$ref: '#/components/requestBodies/NodeServer'}
       responses:
         '200': {description: Physical server saved}
+        '409': {description: 'The first server (edit the node instead), a duplicate tunnel address, or a change that would leave an exit node without an enabled server of weight above 0'}
+    delete:
+      summary: Delete an additional server that is disabled or has not reported for 60 s
+      description: Its grants and rule counters are archived like a forced node deletion, so its usage keeps counting and unreturned quota stays spent. An Agent still running with the node's connect command joins again as a new server.
+      responses:
+        '200': {description: '{"ok": true}'}
+        '404': {description: The server does not belong to this node}
+        '409': {description: 'The first server, an enabled server that is online, or the last enabled server of weight above 0 of an exit node'}
   /admin/nodes/{id}/servers/strategy:
     parameters: [{$ref: '#/components/parameters/ID'}]
     put:
@@ -41,12 +51,16 @@ paths:
     parameters: [{$ref: '#/components/parameters/ID'}, {$ref: '#/components/parameters/ServerID'}]
     put:
       summary: Change one physical server's scheduling weight
+      description: Weight 0 keeps the server connected but out of forwarding.
       requestBody:
         required: true
         content:
-          application/json: {schema: {type: object, required: [weight], properties: {weight: {type: integer, minimum: 1, maximum: 1000}}}}
+          application/json: {schema: {type: object, required: [weight], properties: {weight: {type: integer, minimum: 0, maximum: 1000}}}}
       responses:
-        '200': {description: Weight saved}
+        '200': {description: 'Weight saved: {"id": serverID}'}
+        '400': {description: Weight missing or outside 0-1000}
+        '404': {description: No such server of this node}
+        '409': {description: Would leave an exit node without an enabled server of weight above 0}
   /admin/nodes/{id}/servers/{serverID}/terminal:
     parameters: [{$ref: '#/components/parameters/ID'}, {$ref: '#/components/parameters/ServerID'}]
     post:
@@ -823,20 +837,30 @@ paths:
       - {$ref: '#/components/parameters/ID'}
     post:
       security: [{session: []}, {httpSession: []}, {adminKey: []}]
-      summary: Generate a reusable wget and bash command with explicit node connection parameters
+      summary: The node's connect command, which joins every machine that runs it to the node
+      description: "bash <(curl -fsSL '<panel>/install.sh') -t '<join token>' -u '<panel>' with the panel URL setting (HTTPS; http:// only for a plain HTTP request), served by the panel's source build. {id} may be any server of the node. The node's join token is created on first use. A machine presenting it gets its own server credential: the server it joined before, else the node's never-used first server, else a new server of weight 1. Exit nodes may append --connect-host HOST, the address ingress nodes use for that machine. Requires Agent protocol 42."
       responses:
         '200':
-          description: Includes the persistent node key, panel URL, HTTP/HTTPS gRPC endpoint and release source/version. HTTPS verifies system-trusted certificates; HTTP uses test h2c. No custom control CA. Administrator only; does not rotate the node key.
+          description: The command
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  command: {type: string}
-                  expires_at: {type: string, nullable: true, description: Null for persistent-key commands}
-                  existing_node: {type: boolean, description: Bound nodes require upgrade on the original host}
+              schema: {$ref: '#/components/schemas/NodeJoinCommand'}
         '404': {$ref: '#/components/responses/Error'}
-        '409': {$ref: '#/components/responses/Error'}
+        '409': {description: No usable panel URL or no source build}
+  /admin/nodes/{id}/join-token/reset:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: []}, {httpSession: []}, {adminKey: []}]
+      summary: Replace the node's join token; old connect commands stop adding servers, joined servers keep their own credentials
+      responses:
+        '200':
+          description: The new command
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NodeJoinCommand'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {description: No usable panel URL or no source build}
   /node-install/redeem:
     post:
       security: [{installTicket: []}]
@@ -1483,7 +1507,7 @@ components:
             required: [name]
             properties:
               name: {type: string}
-              weight: {type: integer, minimum: 1, maximum: 1000, default: 1}
+              weight: {type: integer, minimum: 0, maximum: 1000, default: 1, description: 0 keeps the server out of forwarding}
               public_address: {type: string}
               tunnel_public_host: {type: string, description: Explicit address reachable from the ingress, preferred over reported IP}
               enabled: {type: boolean, default: true}
@@ -1508,6 +1532,13 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/RuleInput'}
   schemas:
+    NodeJoinCommand:
+      type: object
+      required: [command, node_id, existing_node]
+      properties:
+        command: {type: string}
+        node_id: {type: integer, format: int64, description: The logical node}
+        existing_node: {type: boolean, description: The node's first server is in use; new machines join as additional servers}
     IPRecoveryConfig:
       type: object
       additionalProperties: false
