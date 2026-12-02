@@ -69,13 +69,13 @@ sudo bash ./update-from-source.sh               # 部署更新
 
 ## 安装节点
 
-先在「系统设置」填写面板对外 HTTPS 地址，再在「节点管理 → 对接服务器」复制安装命令，到服务器以 root 执行：
+先在「系统设置」填写面板对外 HTTPS 地址，再在「节点管理 → 对接服务器」复制节点的对接命令，到服务器以 root 执行：
 
 ```bash
-bash <(curl -fsSL 'https://面板域名/install.sh') -t '节点密钥' -u 'https://面板域名'
+bash <(curl -fsSL 'https://面板域名/install.sh') -t '对接密钥' -u 'https://面板域名'
 ```
 
-节点经面板地址连接面板（WebSocket，可经过 Nginx 和 Cloudflare），并从面板下载节点程序，无需开放单独的控制端口；Nginx 需转发 WebSocket。出口服务器可追加 `--connect-host 域名或IP` 指定入口连接它的地址。多台服务器可接入同一节点。
+运行同一命令的服务器都会自动加入该节点，各自获得独立凭据；重新运行即可升级。节点经面板地址连接面板（WebSocket，可经过 Nginx 和 Cloudflare），并从面板下载节点程序，无需开放单独的控制端口；Nginx 需转发 WebSocket。出口服务器可追加 `--connect-host 域名或IP` 指定入口连接它的地址。
 
 「系统设置」中的节点直连地址为可选项：直连端口上报更快，节点探测能连通后才切换，连不通的继续使用面板地址。
 

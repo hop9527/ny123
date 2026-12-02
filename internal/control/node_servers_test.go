@@ -31,7 +31,12 @@ func TestNodeServerMembershipLifecycle(t *testing.T) {
 	securityStatus(t, f.request(f.user, path, "POST", in), 403)
 	res := f.request(f.admin, path, "POST", in)
 	securityStatus(t, res, 200)
-	var created struct{ ID int64 }
+	// Registering a server ahead of time (management API only) returns the
+	// credential that machine is installed with.
+	var created struct {
+		ID    int64
+		Token string
+	}
 	if err := json.Unmarshal(res.Body.Bytes(), &created); err != nil || created.ID == 0 {
 		t.Fatal("missing member ID", err)
 	}
@@ -39,14 +44,15 @@ func TestNodeServerMembershipLifecycle(t *testing.T) {
 	var independent bool
 	// Check the stored hash using the same encoder as real agent enrollment.
 	var token, hash string
-	if err := f.p.QueryRow(ctx, "SELECT token,token_hash FROM nodes WHERE id=$1", created.ID).Scan(&token, &hash); err != nil || !validNodeToken(token) || hash != Hash(token) {
+	if err := f.p.QueryRow(ctx, "SELECT token,token_hash FROM nodes WHERE id=$1", created.ID).Scan(&token, &hash); err != nil || !validNodeToken(token) || hash != Hash(token) || created.Token != token {
 		t.Fatal("invalid independent enrollment credential")
 	}
 	if err := f.p.QueryRow(ctx, `SELECT c.token<>p.token AND c.token_hash<>p.token_hash AND c.tunnel_listen_port=p.tunnel_listen_port AND c.probe_interval_seconds=11
 		FROM nodes c JOIN nodes p ON c.parent_node_id=p.id WHERE c.id=$1 AND p.id=$2`, created.ID, parent).Scan(&independent); err != nil || !independent {
 		t.Fatal("member identity or inherited policy", err)
 	}
-	securityStatus(t, f.request(f.admin, member+"/weight", "PUT", map[string]int{"weight": 0}), 400)
+	securityStatus(t, f.request(f.admin, member+"/weight", "PUT", map[string]int{"weight": -1}), 400)
+	securityStatus(t, f.request(f.admin, member+"/weight", "PUT", map[string]int{"weight": 1001}), 400)
 	securityStatus(t, f.request(f.admin, member+"/weight", "PUT", map[string]int{"weight": 7}), 200)
 	securityStatus(t, f.request(f.admin, member, "PUT", map[string]any{"name": in["name"], "enabled": true}), 200)
 	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/nodes/%d/servers/%d/weight", other, created.ID), "PUT", map[string]int{"weight": 3}), 404)
