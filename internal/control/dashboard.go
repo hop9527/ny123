@@ -114,6 +114,7 @@ func dashboardPublicProbe(p *pb.Probe) *pb.Probe {
 	v.BootId = ""
 	v.NetworkCounters = nil
 	v.NetworkCountersReady = false
+	cleanProbeSystem(v)
 	return v
 }
 

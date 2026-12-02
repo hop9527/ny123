@@ -10,6 +10,8 @@ import (
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"io"
 	"math"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -22,11 +24,11 @@ func TestProbeParsers(t *testing.T) {
 	if !ok || total != 126 || idle != 45 {
 		t.Fatal(total, idle, ok)
 	}
-	memory, used, ok := memoryBytes("MemTotal: 100 kB\nMemAvailable: 60 kB\n")
+	memory, used, ok := parseMeminfo("MemTotal: 100 kB\nMemAvailable: 60 kB\n").memory()
 	if !ok || memory != 102400 || used != 40960 {
 		t.Fatal(memory, used, ok)
 	}
-	if _, _, ok = memoryBytes("MemTotal: 100 kB\n"); ok {
+	if _, _, ok = parseMeminfo("MemTotal: 100 kB\n").memory(); ok {
 		t.Fatal("missing memory data treated as zero")
 	}
 	c := networkCounters(" eth0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\n")
@@ -54,6 +56,19 @@ func TestLiveProbe(t *testing.T) {
 	}
 	if p.DiskUsed < 0 || p.DiskUsed > p.DiskTotal {
 		t.Fatal("disk usage outside its total", p.DiskUsed, p.DiskTotal)
+	}
+	// The machine description: static values once, processes every sample.
+	if !p.SystemReady || p.ProcessCount < 1 || p.Arch != runtime.GOARCH || int(p.CpuCores) != runtime.NumCPU() || p.Kernel == "" ||
+		p.SwapTotal < 0 || p.SwapUsed < 0 || p.SwapUsed > p.SwapTotal {
+		t.Fatalf("incomplete system description: %v", p)
+	}
+	if _, err := os.Stat("/etc/os-release"); err == nil && p.Platform == "" {
+		t.Fatal("os-release present but no platform reported")
+	}
+	info := s.system
+	s.Sample(c)
+	if info == nil || s.system != info {
+		t.Fatal("static system description read again")
 	}
 	// A configured interface that no longer exists must not freeze traffic.
 	s = NewSampler()

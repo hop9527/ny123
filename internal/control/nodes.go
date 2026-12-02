@@ -634,7 +634,7 @@ func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request) {
 	u := current(r)
 	rows, e := s.Pool.Query(r.Context(), `SELECT g.id AS group_id,g.name AS group_name,owner.id,owner.name,owner.enabled,n.available AS online,
  n.id AS probe_server_id,n.server_number,n.server_count,
- CASE WHEN n.available AND n.probe_received_at>now()-make_interval(secs=>GREATEST(n.probe_interval_seconds*3,15)) THEN n.probe END AS metrics,n.probe_received_at AS updated_at,`+probeNodeColumns+`
+ CASE WHEN n.available AND n.probe_received_at>now()-make_interval(secs=>GREATEST(n.probe_interval_seconds*3,15)) THEN n.probe`+userProbeHidden+` END AS metrics,n.probe_received_at AS updated_at,`+probeNodeColumns+`
  FROM user_entitlements u JOIN plans p ON p.id=u.plan_id AND p.enabled
   JOIN user_node_groups pg ON pg.user_id=u.id JOIN node_groups g ON g.id=pg.group_id AND g.enabled
  JOIN node_group_members m ON m.group_id=g.id JOIN nodes owner ON owner.id=m.node_id AND owner.parent_node_id IS NULL
