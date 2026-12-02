@@ -122,7 +122,7 @@ func validateSettings(v SystemSettings) error {
 		return err
 	}
 	if v.AgentTransport != "" && v.AgentTransport != "tls" && v.AgentTransport != "plain" {
-		return errors.New("节点连接方式须为 TLS 或明文 HTTP/2")
+		return errors.New("节点直连方式须为 TLS 或明文 HTTP/2")
 	}
 	if strings.TrimSpace(v.SiteName) == "" || len([]rune(v.SiteName)) > 64 || strings.ContainsAny(v.SiteName, "\r\n\x00") {
 		return errors.New("站点名称须为 1–64 字")
@@ -130,8 +130,10 @@ func validateSettings(v SystemSettings) error {
 	if v.PanelURL != "" && !panelURL(v.PanelURL) {
 		return errors.New("面板地址须为 HTTP 或 HTTPS 根地址，可包含端口")
 	}
+	// The direct endpoint is optional: without a host, nodes connect through
+	// the panel URL only.
 	if v.AgentHost != "" && !ValidTarget(v.AgentHost) {
-		return errors.New("Agent 主机须为域名或 IP，不含协议和端口")
+		return errors.New("节点直连地址须为域名或 IP，不含协议和端口")
 	}
 	if v.AgentPort < 1 || v.AgentPort > 65535 || v.InstallTokenMinutes < 5 || v.InstallTokenMinutes > 1440 {
 		return errors.New("端口或安装凭证有效期超出范围")
@@ -188,14 +190,33 @@ func (s *Server) resolveNodeDownloads(v *SystemSettings, r *http.Request) error 
 func panelURL(raw string) bool {
 	return httpsURL(raw, true) || strings.HasPrefix(raw, "http://") && httpsURL("https://"+strings.TrimPrefix(raw, "http://"), true)
 }
-func installReady(v SystemSettings) error {
-	if v.AgentHost == "" || v.InstallerURL == "" || v.ReleaseBaseURL == "" {
-		return errors.New("请先配置 Agent 地址和安装文件下载地址")
+
+// nodePanelURL is the panel URL node commands use, without a trailing slash:
+// nodes download the installer from <panel>/install.sh and connect through
+// the panel URL. It must be HTTPS; a plain-HTTP panel URL is only accepted
+// for test installations, when the administrator also reaches the panel over
+// plain HTTP. The installer is the one built with this panel's commit.
+func (s *Server) nodePanelURL(v SystemSettings, r *http.Request) (string, error) {
+	panel := strings.TrimRight(v.PanelURL, "/")
+	if !httpsURL(panel, true) && (!panelURL(panel) || s.requestHTTPS(r)) {
+		return "", errors.New("请在系统设置中填写节点可以访问的 HTTPS 面板地址")
+	}
+	if !release.ValidCommit(release.Version) {
+		return "", errors.New("请先从 hop9527/ny123 部署面板和节点下载文件")
+	}
+	return panel, nil
+}
+
+// installReady checks that node install commands can be issued and returns
+// the panel URL they use. The direct Agent endpoint is optional.
+func (s *Server) installReady(v SystemSettings, r *http.Request) (string, error) {
+	if v.InstallerURL == "" || v.ReleaseBaseURL == "" {
+		return "", errors.New("请先配置安装文件下载地址")
 	}
 	if strings.Contains(strings.ToLower(v.InstallerURL), "your-oss.example.com") || strings.Contains(strings.ToLower(v.ReleaseBaseURL), "your-oss.example.com") {
-		return errors.New("请先在系统设置中填写实际安装文件下载地址")
+		return "", errors.New("请先在系统设置中填写实际安装文件下载地址")
 	}
-	return nil
+	return s.nodePanelURL(v, r)
 }
 func (s *Server) publicSite(w http.ResponseWriter, r *http.Request) {
 	v, e := s.readSettings(r.Context())
@@ -416,17 +437,19 @@ func controlInstallServer(v SystemSettings) string {
 	}
 	return scheme + net.JoinHostPort(v.AgentHost, strconv.Itoa(v.AgentPort))
 }
-func installCommand(v SystemSettings, token string, _ bool) string {
-	args := []string{"--server", controlInstallServer(v), "--token", token, "--download-base", v.ReleaseBaseURL, "--version", v.AgentVersion}
-	quoted := []string{}
-	for i, a := range args {
-		if i%2 == 0 {
-			quoted = append(quoted, a)
-		} else {
-			quoted = append(quoted, shellQuote(a))
-		}
-	}
-	return "wget " + shellQuote(v.InstallerURL) + " -O nekopass-install-agent.sh && bash nekopass-install-agent.sh " + strings.Join(quoted, " ")
+
+// installCommand installs a node that connects through the panel URL with
+// token. The installer (from <panel>/install.sh) downloads the Agent from
+// <panel>/downloads/ny123 and connects to wss://<panel host>.
+func installCommand(panel, token string) string {
+	return "bash <(curl -fsSL " + shellQuote(panel+"/install.sh") + ") -t " + shellQuote(token) + " -u " + shellQuote(panel)
+}
+
+// upgradeCommand moves an installed node to this panel's commit in place,
+// keeping its identity, connection settings and state. The installer
+// requires root, so the command needs no sudo.
+func upgradeCommand(panel string) string {
+	return "bash <(curl -fsSL " + shellQuote(panel+"/install.sh") + ") --upgrade-existing -u " + shellQuote(panel)
 }
 func (s *Server) nodeInstallCommand(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
@@ -442,11 +465,8 @@ func (s *Server) nodeInstallCommand(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, e)
 		return
 	}
-	if e = installReady(v); e != nil {
-		fail(w, 409, e.Error())
-		return
-	}
-	if e = s.resolveNodeDownloads(&v, r); e != nil {
+	panel, e := s.installReady(v, r)
+	if e != nil {
 		fail(w, 409, e.Error())
 		return
 	}
@@ -460,7 +480,7 @@ func (s *Server) nodeInstallCommand(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "请先在节点编辑中保存节点密钥；留空保存会自动生成")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"command": installCommand(v, token, bound), "expires_at": nil, "existing_node": bound})
+	writeJSON(w, 200, map[string]any{"command": installCommand(panel, token), "expires_at": nil, "existing_node": bound})
 }
 
 func (s *Server) nodeUpgradeCommand(w http.ResponseWriter, r *http.Request) {
@@ -490,15 +510,15 @@ func (s *Server) nodeUpgradeCommand(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
-	// Migration uses the known fork installer and preserves the existing node
-	// identity and connection settings. It never needs the stored node token.
-	v.InstallerURL, v.ReleaseBaseURL, v.AgentVersion = "auto", "auto", "latest"
-	if err = s.resolveNodeDownloads(&v, r); err != nil {
+	// The upgrade installs this panel's commit from the panel and preserves
+	// the node's identity and connection settings, so it never needs the
+	// stored node token.
+	panel, err := s.nodePanelURL(v, r)
+	if err != nil {
 		fail(w, 409, err.Error())
 		return
 	}
-	command := "wget " + shellQuote(v.InstallerURL) + " -O nekopass-install-agent.sh && sudo bash nekopass-install-agent.sh --upgrade-existing --download-base " + shellQuote(v.ReleaseBaseURL) + " --version " + shellQuote(v.AgentVersion)
-	writeJSON(w, 200, map[string]string{"command": command, "version": v.AgentVersion})
+	writeJSON(w, 200, map[string]string{"command": upgradeCommand(panel), "version": release.Version})
 }
 func (s *Server) redeemInstall(w http.ResponseWriter, r *http.Request) {
 	auth := r.Header.Get("Authorization")

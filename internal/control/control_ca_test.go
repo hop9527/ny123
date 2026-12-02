@@ -20,20 +20,21 @@ func TestPublicControlTrustRejectsMixedMaterials(t *testing.T) {
 	}
 }
 
-func TestInstallCommandSelectsHTTPOrTrustedTLSWithoutCA(t *testing.T) {
+// The optional direct endpoint the panel advertises selects verified TLS or
+// test h2c; the install command carries no endpoint or CA at all.
+func TestDirectEndpointSelectsHTTPOrTrustedTLSWithoutCA(t *testing.T) {
 	v := defaultSettings()
-	v.PanelURL = "http://panel.example.test:8080"
+	v.PanelURL = "https://panel.example.test"
 	v.AgentHost = "2001:db8::1"
-	for _, mode := range []string{"tls", "plain"} {
+	for mode, want := range map[string]string{"tls": "https://[2001:db8::1]:9443", "plain": "http://[2001:db8::1]:9443"} {
 		v.AgentTransport = mode
-		command := installCommand(v, "fixture-node-key", false)
-		scheme := "https://"
-		if mode == "plain" {
-			scheme = "http://"
+		if got := controlInstallServer(v); got != want {
+			t.Fatalf("%s endpoint %q, want %q", mode, got, want)
 		}
-		if !strings.Contains(command, "--server '"+scheme+"[2001:db8::1]:9443'") || strings.Contains(command, "--ca") || strings.Contains(command, "CERTIFICATE") {
-			t.Fatal("control connection scheme or removed CA invalid")
-		}
+	}
+	command := installCommand(v.PanelURL, "fixture-node-key")
+	if strings.Contains(command, "2001:db8::1") || strings.Contains(command, "--server") || strings.Contains(command, "--ca") || strings.Contains(command, "CERTIFICATE") {
+		t.Fatal("install command carries the direct endpoint or a CA:", command)
 	}
 }
 

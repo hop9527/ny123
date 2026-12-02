@@ -36,55 +36,95 @@ func TestSourceInstallURLDefaults(t *testing.T) {
 }
 
 func TestInstallSettingsValidation(t *testing.T) {
+	previous := release.Version
+	release.Version = testUpdateCommit
+	t.Cleanup(func() { release.Version = previous })
+	s := New(nil)
+	viaHTTPS := httptest.NewRequest("POST", "https://panel.example.test/api/v1/admin/nodes/5/install-command", nil)
+	viaHTTP := httptest.NewRequest("POST", "http://192.0.2.10:8080/api/v1/admin/nodes/5/install-command", nil)
 	v := defaultSettings()
 	if e := validateSettings(v); e != nil {
 		t.Fatal(e)
 	}
-	if installReady(v) == nil {
-		t.Fatal("unconfigured install enabled")
+	// Nodes connect through the panel URL: no command without one.
+	if _, e := s.installReady(v, viaHTTPS); e == nil || !strings.Contains(e.Error(), "HTTPS 面板地址") {
+		t.Fatal("install enabled without a panel URL", e)
 	}
-	v.PanelURL = "https://panel.example.test:8443"
-	v.AgentHost = "panel.example.test"
-	v.InstallerURL = "https://oss.example.test/install.sh?x='$(id)'"
-	v.ReleaseBaseURL = "https://oss.example.test/releases"
-	if e := validateSettings(v); e != nil {
-		t.Fatal(e)
+	// The direct endpoint is optional.
+	v.PanelURL = "https://panel.example.test:8443/"
+	if e := validateSettings(v); e != nil || v.AgentHost != "" {
+		t.Fatal("settings without a direct endpoint refused", e)
 	}
-	command := installCommand(v, "fixture-node-key", true)
-	if e := installReady(v); e != nil {
-		t.Fatal("download addresses should be sufficient", e)
-	}
-	if strings.Contains(command, "sha256") {
-		t.Fatal("installation still requires checksum")
-	}
-	if !strings.Contains(command, shellQuote(v.InstallerURL)) || strings.Contains(command, "--upgrade") {
-		t.Fatal("unsafe command quoting or obsolete upgrade flag")
-	}
-	for _, value := range []string{"wget ", " && bash ", "--server 'https://panel.example.test:9443'", "--token 'fixture-node-key'", shellQuote(v.ReleaseBaseURL), "--version"} {
-		if !strings.Contains(command, value) {
-			t.Fatal("missing direct installation parameter")
+	for _, r := range []*http.Request{viaHTTPS, viaHTTP} {
+		if panel, e := s.installReady(v, r); e != nil || panel != "https://panel.example.test:8443" {
+			t.Fatalf("HTTPS panel URL should be sufficient: %q %v", panel, e)
 		}
 	}
-	if strings.Contains(command, "--install-token") || strings.Contains(command, "--panel-url") || strings.Contains(command, "\n") {
-		t.Fatal("old installation wrapper retained")
+	v.AgentHost = "panel example"
+	if e := validateSettings(v); e == nil || !strings.Contains(e.Error(), "节点直连地址") {
+		t.Fatal("invalid direct host accepted", e)
 	}
-	v.PanelURL = ""
-	if e := installReady(v); e != nil {
-		t.Fatal("direct installation should not require a web panel address", e)
-	}
-	v.PanelURL = "http://panel.example.test:8080"
+	v.AgentHost = "203.0.113.9"
 	if e := validateSettings(v); e != nil {
 		t.Fatal(e)
+	}
+	// A plain-HTTP panel URL is only for test panels reached over plain HTTP.
+	v.PanelURL = "http://192.0.2.10:8080"
+	if e := validateSettings(v); e != nil {
+		t.Fatal(e)
+	}
+	if panel, e := s.installReady(v, viaHTTP); e != nil || panel != "http://192.0.2.10:8080" {
+		t.Fatalf("test panel over plain HTTP refused: %q %v", panel, e)
+	}
+	if _, e := s.installReady(v, viaHTTPS); e == nil {
+		t.Fatal("plain-HTTP panel URL accepted for an HTTPS panel")
 	}
 	v.PanelURL = "https://panel.example.test/path"
 	if validateSettings(v) == nil {
 		t.Fatal("panel subpath accepted")
+	}
+	// The download settings are still required.
+	v.PanelURL = "https://panel.example.test"
+	v.InstallerURL = ""
+	if _, e := s.installReady(v, viaHTTPS); e == nil {
+		t.Fatal("install enabled without download settings")
+	}
+	v.InstallerURL, v.ReleaseBaseURL = "auto", "https://YOUR-OSS.example.com/releases"
+	if _, e := s.installReady(v, viaHTTPS); e == nil {
+		t.Fatal("placeholder download address accepted")
+	}
+	// /install.sh only exists on source builds.
+	v.ReleaseBaseURL = "auto"
+	release.Version = "dev"
+	if _, e := s.installReady(v, viaHTTPS); e == nil || !strings.Contains(e.Error(), "hop9527/ny123") {
+		t.Fatal("install enabled without node downloads", e)
+	}
+	if _, e := s.nodePanelURL(v, viaHTTPS); e == nil {
+		t.Fatal("upgrade enabled without node downloads")
+	}
+}
+
+func TestNodeCommandsUseThePanelURL(t *testing.T) {
+	panel := "https://ny333.fluxapi.pro"
+	if got, want := installCommand(panel, "fixture-node-key"), `bash <(curl -fsSL 'https://ny333.fluxapi.pro/install.sh') -t 'fixture-node-key' -u 'https://ny333.fluxapi.pro'`; got != want {
+		t.Fatalf("install command\n got %s\nwant %s", got, want)
+	}
+	if got, want := upgradeCommand(panel), `bash <(curl -fsSL 'https://ny333.fluxapi.pro/install.sh') --upgrade-existing -u 'https://ny333.fluxapi.pro'`; got != want {
+		t.Fatalf("upgrade command\n got %s\nwant %s", got, want)
+	}
+	// Values stay single shell words.
+	command := installCommand("https://panel.example.test/x'$(id)", "key")
+	if !strings.Contains(command, `-u 'https://panel.example.test/x'"'"'$(id)'`) || strings.Contains(command, "\n") || strings.Contains(command, "sudo") {
+		t.Fatal("unsafe command quoting:", command)
 	}
 }
 
 func TestSettingsKeyAndInstallTicket(t *testing.T) {
 	p := testDB(t)
 	ctx := context.Background()
+	previous := release.Version
+	release.Version = testUpdateCommit
+	t.Cleanup(func() { release.Version = previous })
 	aid, _ := testUser(t, p, 1<<20, 10, true)
 	uid, _ := testUser(t, p, 1<<20, 10, false)
 	var original []byte
@@ -152,6 +192,10 @@ func TestSettingsKeyAndInstallTicket(t *testing.T) {
 	}
 	defer p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node)
 	check(request(aid, "admin/settings/api-key", "POST", map[string]string{"key": nodeToken}, ""), 400)
+	// The direct endpoint is optional; nodes connect through the panel URL.
+	noDirect := settings
+	noDirect.AgentHost = ""
+	check(request(aid, "admin/settings", "PUT", noDirect, ""), 200)
 	issued := request(aid, "admin/nodes/"+strconv.FormatInt(node, 10)+"/install-command", "POST", map[string]any{}, "")
 	check(issued, 200)
 	if strings.Contains(issued.Body.String(), key.Key) {
@@ -161,8 +205,8 @@ func TestSettingsKeyAndInstallTicket(t *testing.T) {
 		Command string `json:"command"`
 		Expires any    `json:"expires_at"`
 	}
-	if json.Unmarshal(issued.Body.Bytes(), &issuedCommand) != nil || !strings.Contains(issuedCommand.Command, nodeToken) || issuedCommand.Expires != nil {
-		t.Fatal("direct command missing persistent node key")
+	if json.Unmarshal(issued.Body.Bytes(), &issuedCommand) != nil || issuedCommand.Command != installCommand("https://panel.example.test:8443", nodeToken) || issuedCommand.Expires != nil {
+		t.Fatal("command does not install through the panel URL with the persistent node key:", issuedCommand.Command)
 	}
 	// Insert a known one-time ticket to test redemption without exposing plaintext storage.
 	token := Secret()

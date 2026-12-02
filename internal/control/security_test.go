@@ -236,17 +236,41 @@ func TestSecuritySourceMigrationCommand(t *testing.T) {
 	}
 	securityStatus(t, f.request(0, path, "GET", nil), 401)
 	securityStatus(t, f.request(f.user, path, "GET", nil), 403)
-	got := f.raw(f.admin, path, "GET", "", func(r *http.Request) {
+	var original []byte
+	if err := f.p.QueryRow(ctx, "SELECT config FROM site_settings WHERE id=1").Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.p.Exec(context.Background(), "UPDATE site_settings SET config=$1 WHERE id=1", original)
+	})
+	setPanelURL := func(panel string) {
+		t.Helper()
+		v := defaultSettings()
+		v.PanelURL = panel
+		data, _ := json.Marshal(v)
+		if _, err := f.p.Exec(ctx, "UPDATE site_settings SET config=$1 WHERE id=1", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	viaHTTPS := func(r *http.Request) {
 		r.TLS = &tls.ConnectionState{}
 		r.AddCookie(&http.Cookie{Name: f.s.sessionCookieName(r), Value: f.tokens[f.admin]})
-	})
+	}
+	// The node downloads from and connects through the panel URL, so an
+	// HTTPS panel needs that setting.
+	for _, panel := range []string{"", "http://192.0.2.10:8080"} {
+		setPanelURL(panel)
+		securityStatus(t, f.raw(f.admin, path, "GET", "", viaHTTPS), 409)
+	}
+	setPanelURL("https://panel.example.test")
+	got := f.raw(f.admin, path, "GET", "", viaHTTPS)
 	securityStatus(t, got, 200)
 	var result struct{ Command, Version string }
 	if err := json.Unmarshal(got.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Version != testUpdateCommit || !strings.Contains(result.Command, "/downloads/ny123/"+testUpdateCommit+"/install-agent.sh") || !strings.Contains(result.Command, "--upgrade-existing") || strings.Contains(result.Command, "--token") || strings.Contains(result.Command, nodeToken) {
-		t.Fatal("migration command did not preserve the existing node credentials")
+	if result.Version != testUpdateCommit || result.Command != "bash <(curl -fsSL 'https://panel.example.test/install.sh') --upgrade-existing -u 'https://panel.example.test'" || strings.Contains(result.Command, nodeToken) {
+		t.Fatal("migration command did not preserve the existing node credentials:", result.Command)
 	}
 }
 
