@@ -99,7 +99,7 @@ go build -mod=readonly -buildvcs=false -trimpath \
   -ldflags "-X github.com/nekopass/nekopass/internal/release.Version=$version" \
   -o "$work/result/bin/nekopass" ./cmd/nekopass
 [[ $("$work/result/bin/nekopass" -version) == "nekopass $version linux/$arch" ]] || die 'Built executable failed version check.'
-[[ -s web/dist/pages/login.html && -d web/dist/assets ]] || die 'Missing compiled web assets.'
+[[ -s web/dist/index.html && -d web/dist/assets ]] || die 'Missing compiled web assets.'
 install -m 0755 scripts/nekopassctl.sh "$work/result/bin/nekopassctl"
 install -m 0755 scripts/nekopass-update.py "$work/result/bin/nekopass-update"
 install -m 0644 LICENSE "$work/result/LICENSE"

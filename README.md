@@ -112,6 +112,8 @@ go build -o dist/bin/nekopass-agent ./cmd/nekopass-agent
 
 前端输出到 `web/dist/`，二进制输出到 `dist/bin/`，目标平台默认为当前系统。
 
+Web 面板使用 Vue 单页路由，页面按需加载。前后端可以分开开发。将 Go 面板运行在本机 `8080` 端口后，执行 `npm --prefix web run dev`，从 Vite 打印的地址打开面板。`/api/` 请求会转发给 Go，浏览器仍通过同一来源使用登录 Cookie。
+
 打包 Linux amd64 / arm64 发布文件，需要 PowerShell 7，任选其一：
 
 ```bash

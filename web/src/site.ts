@@ -1,3 +1,14 @@
 import {reactive} from 'vue'
 export const site=reactive({name:'Nekopass'})
-export async function loadSite(){try{const response=await fetch('/api/v1/site');if(!response.ok)return;const data=await response.json();const old=site.name;site.name=data.site_name||'Nekopass';if(document.title.endsWith(' · '+old))document.title=document.title.slice(0,-old.length)+site.name;else if(document.title.endsWith(' · Nekopass'))document.title=document.title.replace(/Nekopass$/,site.name)}catch{/* keep local fallback */}}
+export async function loadSite(){
+ try {
+  const response=await fetch('/api/v1/site')
+  if(response.ok) site.name=(await response.json()).site_name || 'Nekopass'
+ } catch { /* keep local fallback */ }
+}
+
+export function applyTheme(dark: boolean) {
+ document.documentElement.classList.toggle('dark', dark)
+ localStorage.setItem('nekopass-theme-v3', dark ? 'dark' : 'light')
+ document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#101b2d' : '#eaf2fa')
+}

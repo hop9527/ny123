@@ -87,7 +87,7 @@ func TestNodeProtocolAndBasicPagesSaveOnlyTheirOwnConfiguration(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		securityStatus(t, w, want)
-		if actor == f.admin && w.Body.String() != "/pages/admin_node_protocols.html" {
+		if actor == f.admin && w.Body.String() != "/" {
 			t.Fatal("wrong MPA document")
 		}
 	}

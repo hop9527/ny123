@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import PageShell from '../PageShell.vue'
+import PageContent from '../PageContent.vue'
 import { usePage } from '../page'
 import { api } from '../api'
 type Config={enabled:boolean;provider:string;record_name:string;zone_id:string;token:string;ipv4:boolean;ipv6:boolean;interval_seconds:number;ttl:number;ipv4_url:string;ipv6_url:string;ip_source:'api'|'interface';ignore_private_ips:boolean;use_for_ingress:boolean;use_for_egress:boolean}
@@ -10,16 +10,16 @@ type Details={node_id:number;node_name:string;protocol_version:number;online:boo
 const id=location.pathname.match(/^\/admin\/nodes\/([1-9]\d*)\/ddns$/)?.[1]
 const data=ref<Details|null>(null),busy=ref(false),initialized=ref(false)
 const form=reactive<Config>({enabled:false,provider:'cloudflare',record_name:'',zone_id:'',token:'',ipv4:true,ipv6:false,interval_seconds:300,ttl:300,ipv4_url:'https://api.ipify.org',ipv6_url:'https://api6.ipify.org',ip_source:'api',ignore_private_ips:true,use_for_ingress:true,use_for_egress:true})
-const {me,loading,error,refresh}=usePage(async()=>{if(!id)throw Error('节点地址无效');data.value=await api<Details>(`admin/nodes/${id}/ddns`);if(!initialized.value){Object.assign(form,data.value.config);initialized.value=true}},{admin:true,interval:5000})
+const {loading,error,refresh}=usePage(async()=>{if(!id)throw Error('节点地址无效');data.value=await api<Details>(`admin/nodes/${id}/ddns`);if(!initialized.value){Object.assign(form,data.value.config);initialized.value=true}},{interval:5000})
 const states:Record<string,string>={disabled:'已关闭',pending:'等待节点更新',ok:'已同步',error:'更新失败',partial:'部分同步'}
 const time=(unix?:number)=>unix?new Date(unix*1000).toLocaleString():'—'
 async function save(){busy.value=true;try{await api(`admin/nodes/${id}/ddns`,'PUT',form);await refresh();ElMessage.success('DDNS 配置已保存并下发')}catch(e){ElMessage.error((e as Error).message)}finally{busy.value=false}}
 async function update(){busy.value=true;try{await api(`admin/nodes/${id}/ddns/run`,'POST',{});await refresh();ElMessage.success('已通知节点立即检查')}catch(e){ElMessage.error((e as Error).message)}finally{busy.value=false}}
 </script>
 <template>
- <PageShell :me="me" :loading="loading" :error="error" active="nodes" admin>
-  <div class="managed-rules-heading"><a class="back-link" href="/admin/nodes">← 返回节点管理</a><span>{{data?.node_name}} · DDNS</span></div>
-  <nav class="admin-resource-tabs"><a href="/admin/nodes">节点管理</a><a :href="`/admin/nodes/${id}/ddns`" class="active">DDNS</a><a :href="`/admin/nodes/${id}/ip-recovery`">自动换 IP</a></nav>
+ <PageContent :loading="loading" :error="error">
+  <div class="managed-rules-heading"><RouterLink class="back-link" to="/admin/nodes">← 返回节点管理</RouterLink><span>{{data?.node_name}} · DDNS</span></div>
+  <nav class="admin-resource-tabs"><RouterLink to="/admin/nodes">节点管理</RouterLink><RouterLink :to="`/admin/nodes/${id}/ddns`" class="active">DDNS</RouterLink><RouterLink :to="`/admin/nodes/${id}/ip-recovery`">自动换 IP</RouterLink></nav>
   <section class="surface"><div class="section-header"><strong>DDNS 设置</strong><el-button type="primary" :loading="busy" @click="save">保存并下发</el-button></div>
    <div class="section-body settings-form">
     <el-alert v-if="data && data.protocol_version<8" title="此节点需要升级到 Agent v0.9.0 或以上才能运行 DDNS。" type="warning" :closable="false"/>
@@ -47,5 +47,5 @@ async function update(){busy.value=true;try{await api(`admin/nodes/${id}/ddns/ru
     <el-descriptions-item v-if="data?.status.error" label="反馈" :span="2">{{data.status.error}}</el-descriptions-item>
    </el-descriptions></div>
   </section>
- </PageShell>
+ </PageContent>
 </template>

@@ -2,7 +2,7 @@
 import { copyText } from '../clipboard'
 import { computed,onUnmounted,reactive,ref,watch } from 'vue'
 import { ElMessage,ElMessageBox } from 'element-plus'
-import PageShell from '../PageShell.vue'
+import PageContent from '../PageContent.vue'
 import {usePage} from '../page'
 import {api} from '../api'
 import {loadSite} from '../site'
@@ -29,6 +29,7 @@ async function pollPanelUpdate(){
  if(stopped)return
  try{
   panelStatus.value=await api<PanelUpdateStatus>('admin/updates/panel')
+  if(stopped)return
   if(panelStatus.value.task?.state==='completed'&&updatingBeforePoll){ElMessage.success('面板更新完成');updateTimer=setTimeout(()=>{if(!stopped)location.reload()},1200);return}
  }catch{/* Retry while the service restarts. */}
  if(!stopped&&updating.value)updateTimer=setTimeout(()=>{updatingBeforePoll=true;void pollPanelUpdate()},2000)
@@ -38,8 +39,10 @@ async function updatePanel(){
  submittingUpdate.value=true
  try{
   const info=await api<NonNullable<typeof updateInfo.value>>('admin/updates');updateInfo.value=info
+  if(stopped)return
   if(!info.update_available){ElMessage.info('已是最新版本');return}
   await ElMessageBox.confirm(`将部署 ${shortVersion(info.latest.version)}。面板会短暂重启，已接入源码更新的启用节点随后也会重启，转发连接可能中断。`, '更新面板和节点', {confirmButtonText:'部署更新',cancelButtonText:'取消'})
+  if(stopped)return
   const task=await api<NonNullable<PanelUpdateStatus['task']>>('admin/updates/panel','POST',{version:info.latest.version})
   panelStatus.value={supported:true,current_version:info.current_version,task};updatingBeforePoll=true
   ElMessage.success('更新任务已提交');void pollPanelUpdate()
@@ -53,7 +56,7 @@ const telegramTest=ref<TelegramTest|null>(null)
 async function sendTelegramTest(){await run(async()=>{telegramTest.value=null;telegramTest.value=await api<TelegramTest>('admin/settings/telegram/test','POST',{telegram:{...form.telegram,admin_ids:telegramIDs(telegramAdmins.value,true),notification_chat_ids:telegramIDs(telegramChats.value,false)}});const result=telegramTest.value;if(result.failed)ElMessage.warning(`测试完成：成功 ${result.sent} 个，失败 ${result.failed} 个`);else ElMessage.success(`测试消息已发送至 ${result.sent} 个目标`)})}
 async function refreshTelegram(){const data=await api<{telegram_status:NonNullable<typeof telegramStatus.value>}>('admin/settings');telegramStatus.value=data.telegram_status}
 async function loadSettings(){const data=await api<{settings:Settings;api_key_configured:boolean;agent_listener:{address:string;mode:string}|null;telegram_status:{state:string;username?:string;error?:string}}>('admin/settings');Object.assign(form,data.settings);proxyTrustText.value=(form.proxy_trusted_cidrs||[]).join('\n');targetDenyText.value=(form.target_deny_cidrs||[]).join('\n');hasKey.value=data.api_key_configured;listener.value=data.agent_listener;telegramAdmins.value=(form.telegram.admin_ids||[]).join('\n');telegramChats.value=(form.telegram.notification_chat_ids||[]).join('\n');telegramStatus.value=data.telegram_status}
-const {me,loading,error,busy,run}=usePage(async()=>{await loadSettings();await pollPanelUpdate()},{admin:true})
+const {loading,error,busy,run}=usePage(async()=>{await loadSettings();await pollPanelUpdate()})
 function currentAddress(){form.panel_url=location.origin;form.agent_host=location.hostname.replace(/^\[|\]$/g,'')}
 async function save(){await run(async()=>{await api('admin/settings','PUT',{...form,telegram:{...form.telegram,admin_ids:telegramIDs(telegramAdmins.value,true),notification_chat_ids:telegramIDs(telegramChats.value,false)},proxy_trusted_cidrs:cidrs(proxyTrustText.value),target_deny_cidrs:cidrs(targetDenyText.value)});await loadSettings();await loadSite();ElMessage.success('系统设置已保存')})}
 async function key(){try{if(hasKey.value)await ElMessageBox.confirm('生成或设置新密钥会使旧管理 API 密钥失效。','更新管理密钥',{confirmButtonText:'更新',cancelButtonText:'取消'});await run(async()=>{const data=await api<{key:string}>('admin/settings/api-key','POST',{key:customKey.value});shownKey.value=data.key;customKey.value='';hasKey.value=true;keyDialog.value=true})}catch{/* cancelled */}}
@@ -62,7 +65,7 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
 </script>
 
 <template>
-  <PageShell :me="me" :loading="loading" :error="error" active="settings" admin>
+  <PageContent :loading="loading" :error="error">
     <section class="surface">
       <div class="section-header">
         <strong>系统设置</strong>
@@ -191,7 +194,7 @@ async function copyKey(){try{await copyText(shownKey.value);ElMessage.success('�
     </section>
     <el-dialog v-model="keyDialog" title="保存管理 API 密钥" width="600px" @closed="shownKey=''" ><p>只显示这一次，请保存到自己的密钥管理工具中。</p>
     <el-input :model-value="shownKey" type="textarea" :rows="3" readonly /><template #footer><el-button type="primary" @click="copyKey">复制密钥</el-button></template></el-dialog>
-  </PageShell>
+  </PageContent>
 </template>
 
 <style scoped>

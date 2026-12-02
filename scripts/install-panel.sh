@@ -179,6 +179,9 @@ cleanup() {
  [[ -z "$WORK" || "$WORK" != /var/tmp/nekopass-panel-install.* ]] || rm -rf -- "$WORK"
 }
 trap cleanup EXIT
+has_web_entry() {
+ [[ -s "$1/index.html" || ( -s "$1/pages/login.html" && -s "$1/pages/admin.html" ) ]]
+}
 fetch() {
  python3 - "$1" <<'PY'
 import sys,urllib.parse
@@ -189,7 +192,7 @@ PY
 }
 if [[ -z "$PACKAGE" && -z "$PACKAGE_URL" && -z "$DOWNLOAD_BASE" && -z "$SOURCE_DIR" ]]; then
  repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
- if [[ -f "$repo/dist/bin/nekopass" && -d "$repo/web/dist/pages" ]]; then SOURCE_DIR=$repo
+ if [[ -f "$repo/dist/bin/nekopass" ]] && has_web_entry "$repo/web/dist"; then SOURCE_DIR=$repo
  else prompt DOWNLOAD_BASE '面板版本下载根地址（HTTPS）' ''; fi
 fi
 if [[ -n "$SOURCE_DIR" ]]; then
@@ -217,7 +220,7 @@ with tarfile.open(sys.argv[1],'r:gz') as archive:
  archive.extractall(root,filter='data') if sys.version_info>=(3,12) else archive.extractall(root)
 PY
 fi
-[[ -f "$WORK/release/bin/nekopass" && -d "$WORK/release/web/pages" && -d "$WORK/release/web/assets" ]] || die '安装包缺少面板程序或完整网页'
+[[ -f "$WORK/release/bin/nekopass" && -d "$WORK/release/web/assets" ]] && has_web_entry "$WORK/release/web" || die '安装包缺少面板程序或完整网页'
 chmod 700 "$WORK/release/bin/nekopass"
 if ((!SOURCE_UPDATES)); then
  "$WORK/release/bin/nekopass" -h >/dev/null 2>&1 || die '面板程序无法在当前机器运行'

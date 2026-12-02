@@ -10,8 +10,7 @@ const artifacts=path.resolve(process.env.NEKOPASS_E2E_ARTIFACT_DIR||'.local');
 fs.mkdirSync(artifacts,{recursive:true});
 const server=http.createServer((req,res)=>{
  let name=new URL(req.url,'http://localhost').pathname;
- if(name==='/forward_rules')name='/pages/forward_rules.html';
- if(/^\/admin\/users\/\d+\/forward_rules$/.test(name))name='/pages/admin_user_rules.html';
+ if(name==='/forward_rules'||/^\/admin\/users\/\d+\/forward_rules$/.test(name))name='/index.html';
  const file=path.resolve(root,'.'+name);
  if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);res.end();return}
  const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css','.svg':'image/svg+xml'};

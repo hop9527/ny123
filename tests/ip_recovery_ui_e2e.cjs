@@ -12,7 +12,7 @@ const server=http.createServer((req,res)=>{
  }
  if(p==='/api/v1/me'){json({id:1,username:'fixture-admin',is_admin:true});return}
  if(p==='/api/v1/site'){json({site_name:'Nekopass'});return}
- const file=path.resolve(root,p==='/admin/nodes/6/ip-recovery'?'pages/admin_node_ip_recovery.html':'.'+p);
+ const file=path.resolve(root,p==='/admin/nodes/6/ip-recovery'?'index.html':'.'+p);
  if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.writeHead(404);res.end();return}
  res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':'text/html');fs.createReadStream(file).pipe(res);
 });

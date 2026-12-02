@@ -168,7 +168,8 @@ systemd-run --quiet --wait --pipe --collect \
  -p PrivateTmp=yes -p ProtectHome=yes -p "BindReadOnlyPaths=$src:/run/ny123-src $work/tools:/run/ny123-tools" \
  -E "HOME=$cache" -E "XDG_CACHE_HOME=$cache/.cache" -E TMPDIR=/var/tmp -E "NY123_COMMIT=$commit" \
  /bin/bash /run/ny123-tools/build.sh /run/ny123-src "$output"
-[[ -f $output/bin/nekopass && -d $output/web/assets && -d $output/web/pages ]] || die '构建结果不完整'
+[[ -f $output/bin/nekopass && -d $output/web/assets &&
+   ( -s $output/web/index.html || ( -s $output/web/pages/login.html && -s $output/web/pages/admin.html ) ) ]] || die '构建结果不完整'
 [[ ! -L $output && ! -L $output/bin && ! -L $output/bin/nekopass && ! -L $output/web ]] || die '构建结果出现无效路径'
 [[ -z $(find "$output/web" ! -type f ! -type d -print -quit) ]] || die '网页构建结果包含非常规文件'
 python3 -I "$src/scripts/source-panel-update.py" --verify-assets "$output/web" "$commit"

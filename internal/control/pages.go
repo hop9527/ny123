@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"html/template"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,40 +17,43 @@ import (
 )
 
 type pageRoute struct {
-	file   string
-	admin  bool
-	userID int64
-	nodeID int64
+	guestOnly bool
+	admin     bool
+	userID    int64
+	nodeID    int64
+}
+
+// WebFiles serves only the application document at the static root, even if the build is incomplete.
+func WebFiles(web fs.FS) http.Handler {
+	files := http.NewServeMux()
+	files.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, web, "index.html")
+	})
+	files.Handle("/", http.FileServerFS(web))
+	return files
 }
 
 func resolvePage(path string) (pageRoute, bool) {
-	pages := map[string]pageRoute{
-		"/admin/orders": {file: "admin_orders", admin: true}, "/tickets": {file: "tickets"}, "/admin/tickets": {file: "admin_tickets", admin: true}, "/register": {file: "register"}, "/referrals": {file: "referrals"}, "/shop": {file: "shop"}, "/orders": {file: "orders"}, "/admin/payment_gateways": {file: "admin_payment_gateways", admin: true},
-		"/admin/settings": {file: "admin_settings", admin: true},
-		"/":               {file: "home"}, "/login": {file: "login"}, "/profile": {file: "profile"}, "/forward_rules": {file: "forward_rules"}, "/node_status": {file: "node_status"},
-		"/admin": {file: "admin", admin: true}, "/admin/announcements": {file: "admin_announcements", admin: true}, "/admin/users": {file: "admin_users", admin: true}, "/admin/plans": {file: "admin_plans", admin: true}, "/admin/nodes": {file: "admin_nodes", admin: true}, "/admin/node_groups": {file: "admin_node_groups", admin: true},
-	}
-	if p, ok := pages[path]; ok {
-		return p, true
+	switch path {
+	case "/login", "/register":
+		return pageRoute{guestOnly: true}, true
+	case "/", "/profile", "/forward_rules", "/node_status", "/tickets", "/referrals", "/shop", "/orders":
+		return pageRoute{}, true
+	case "/admin", "/admin/announcements", "/admin/users", "/admin/plans", "/admin/nodes", "/admin/node_groups",
+		"/admin/orders", "/admin/tickets", "/admin/payment_gateways", "/admin/settings":
+		return pageRoute{admin: true}, true
 	}
 	parts := strings.Split(path, "/")
 	if len(parts) == 5 && parts[1] == "admin" && parts[2] == "nodes" && (parts[4] == "ddns" || parts[4] == "protocols" || parts[4] == "ip-recovery") {
 		id, err := strconv.ParseInt(parts[3], 10, 64)
 		if err == nil && id > 0 && strconv.FormatInt(id, 10) == parts[3] {
-			file := "admin_node_ddns"
-			if parts[4] == "ip-recovery" {
-				file = "admin_node_ip_recovery"
-			}
-			if parts[4] == "protocols" {
-				file = "admin_node_protocols"
-			}
-			return pageRoute{file: file, admin: true, nodeID: id}, true
+			return pageRoute{admin: true, nodeID: id}, true
 		}
 	}
 	if len(parts) == 5 && parts[1] == "admin" && parts[2] == "users" && parts[4] == "forward_rules" {
 		id, e := strconv.ParseInt(parts[3], 10, 64)
 		if e == nil && id > 0 && strconv.FormatInt(id, 10) == parts[3] {
-			return pageRoute{file: "admin_user_rules", admin: true, userID: id}, true
+			return pageRoute{admin: true, userID: id}, true
 		}
 	}
 	return pageRoute{}, false
@@ -64,7 +68,7 @@ func safeNext(raw string, isAdmin bool) string {
 		return "/"
 	}
 	p, ok := resolvePage(u.Path)
-	if !ok || (p.file == "login" || p.file == "register") || (p.admin && !isAdmin) {
+	if !ok || p.guestOnly || (p.admin && !isAdmin) {
 		return "/"
 	}
 	return u.RequestURI()
@@ -80,7 +84,7 @@ func pageError(w http.ResponseWriter, r *http.Request, code int, message string)
 	}
 }
 
-// Explicit HTML documents, with server-side session checks. No SPA fallback.
+// Only recognized page URLs can serve the application after server-side access checks.
 func (s *Server) pages(static http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" && r.Method != "HEAD" {
@@ -160,7 +164,7 @@ func (s *Server) pages(static http.Handler) http.Handler {
 				user = &u
 			}
 		}
-		if route.file == "login" || route.file == "register" {
+		if route.guestOnly {
 			if user != nil {
 				http.Redirect(w, r, safeNext(r.URL.Query().Get("next"), user.IsAdmin), http.StatusSeeOther)
 				return
@@ -197,11 +201,9 @@ func (s *Server) pages(static http.Handler) http.Handler {
 				return
 			}
 		}
-		// Only a fixed, authorized route can reach its HTML build artifact.
+		// FileServer serves index.html at "/" and redirects literal "/index.html" requests.
 		copy := r.Clone(r.Context())
-		u := *r.URL
-		copy.URL = &u
-		copy.URL.Path = "/pages/" + route.file + ".html"
+		copy.URL.Path = "/"
 		copy.URL.RawPath = ""
 		w.Header().Set("Cache-Control", "no-store")
 		static.ServeHTTP(w, copy)

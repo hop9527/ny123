@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {reactive,ref} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
-import PageShell from '../PageShell.vue'
+import PageContent from '../PageContent.vue'
 import {usePage} from '../page'
 import {api} from '../api'
 type Config={enabled:boolean;target_ip:string;failure_threshold:number;cooldown_seconds:number;instance_type:string;binding_mode:'instance'|'profile';profile_id:string;auth_token:string;share_group_token:string;account_id:string;region_name:string;instance_id:string;static_ip:boolean}
@@ -10,16 +10,16 @@ type Details={node_id:number;node_name:string;protocol_version:number;online:boo
 const id=location.pathname.match(/^\/admin\/nodes\/([1-9]\d*)\/ip-recovery$/)?.[1]
 const data=ref<Details|null>(null),busy=ref(false),initialized=ref(false)
 const form=reactive<Config>({enabled:false,target_ip:'',failure_threshold:6,cooldown_seconds:300,instance_type:'ec2',binding_mode:'instance',profile_id:'',auth_token:'',share_group_token:'',account_id:'',region_name:'',instance_id:'',static_ip:false})
-const {me,loading,error,refresh}=usePage(async()=>{if(!id)throw Error('节点地址无效');data.value=await api<Details>(`admin/nodes/${id}/ip-recovery`);if(!initialized.value){Object.assign(form,data.value.config);initialized.value=true}},{admin:true,interval:5000})
+const {loading,error,refresh}=usePage(async()=>{if(!id)throw Error('节点地址无效');data.value=await api<Details>(`admin/nodes/${id}/ip-recovery`);if(!initialized.value){Object.assign(form,data.value.config);initialized.value=true}},{interval:5000})
 const states:Record<string,string>={disabled:'已关闭',pending:'等待节点接收配置',checking:'等待检测',healthy:'检测正常',unreachable:'目标不可达',cooldown:'冷却中',changing:'正在请求换 IP',waiting:'等待 IP 变化',uncertain:'结果待确认',error:'操作失败'}
 const time=(n?:number)=>n?new Date(n*1000).toLocaleString():'—'
 async function save(){busy.value=true;try{await api(`admin/nodes/${id}/ip-recovery`,'PUT',form);await refresh();ElMessage.success('自动换 IP 配置已保存并下发')}catch(e){ElMessage.error((e as Error).message)}finally{busy.value=false}}
 async function reset(){try{await ElMessageBox.confirm('请先确认小助理中的换 IP 任务已经结束。重置会解除结果待确认状态，保留冷却时间，重新累计失败次数。','重置检测状态',{confirmButtonText:'重置',cancelButtonText:'取消'});busy.value=true;await api(`admin/nodes/${id}/ip-recovery/reset`,'POST',{});await refresh();ElMessage.success('已通知节点重置等待状态')}catch(e){if(e instanceof Error)ElMessage.error(e.message)}finally{busy.value=false}}
 </script>
 <template>
- <PageShell :me="me" :loading="loading" :error="error" active="nodes" admin>
-  <div class="managed-rules-heading"><a class="back-link" href="/admin/nodes">← 返回节点管理</a><span>{{data?.node_name}} · 自动换 IP</span></div>
-  <nav class="admin-resource-tabs"><a href="/admin/nodes">节点管理</a><a :href="`/admin/nodes/${id}/ddns`">DDNS</a><a :href="`/admin/nodes/${id}/ip-recovery`" class="active">自动换 IP</a></nav>
+ <PageContent :loading="loading" :error="error">
+  <div class="managed-rules-heading"><RouterLink class="back-link" to="/admin/nodes">← 返回节点管理</RouterLink><span>{{data?.node_name}} · 自动换 IP</span></div>
+  <nav class="admin-resource-tabs"><RouterLink to="/admin/nodes">节点管理</RouterLink><RouterLink :to="`/admin/nodes/${id}/ddns`">DDNS</RouterLink><RouterLink :to="`/admin/nodes/${id}/ip-recovery`" class="active">自动换 IP</RouterLink></nav>
   <section class="surface">
    <div class="section-header"><strong>自动换 IP</strong><el-button type="primary" :loading="busy" @click="save">保存并下发</el-button></div>
    <div class="section-body settings-form">
@@ -55,5 +55,5 @@ async function reset(){try{await ElMessageBox.confirm('请先确认小助理中�
     <el-descriptions-item v-if="data?.status.error" label="反馈" :span="2">{{data.status.error}}</el-descriptions-item>
    </el-descriptions></div>
   </section>
- </PageShell>
+ </PageContent>
 </template>

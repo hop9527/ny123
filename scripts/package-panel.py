@@ -13,7 +13,7 @@ p.add_argument('--output', type=pathlib.Path, required=True)
 a = p.parse_args()
 repo = pathlib.Path(__file__).resolve().parents[1]
 assert a.output.resolve().is_relative_to(repo/'dist'), 'Output must stay in dist'
-assert (a.web/'pages').is_dir() and (a.web/'assets').is_dir(), 'Build the frontend first'
+assert (a.web/'index.html').is_file() and (a.web/'assets').is_dir(), 'Build the frontend first'
 with a.binary.open('rb') as binary:
     assert binary.read(4)==b'\x7fELF', 'Panel binary must be a Linux executable'
 a.output.parent.mkdir(parents=True, exist_ok=True)

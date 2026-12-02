@@ -1,10 +1,23 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { fileURLToPath } from 'node:url'
-
-const documents = ['admin_orders','tickets','admin_tickets','register','referrals','shop','orders','admin_payment_gateways','home','login','profile','forward_rules','node_status','admin','admin_announcements','admin_users','admin_user_rules','admin_plans','admin_nodes','admin_node_ddns','admin_node_ip_recovery','admin_node_protocols','admin_node_groups','admin_settings']
 export default defineConfig({
-  appType: 'mpa',
-  plugins: [vue()],
-  build: { rollupOptions: { input: Object.fromEntries(documents.map(name => [name,fileURLToPath(new URL(`./pages/${name}.html`, import.meta.url))])) } },
+  // Keep the browser's Host so Go can verify the Origin of writes.
+  server: { proxy: { '/api/': { target: 'http://127.0.0.1:8080', changeOrigin: false } } },
+  plugins: [
+    vue(),
+    {
+      name: 'installed-updater-compatibility',
+      generateBundle: {
+        order: 'post',
+        handler(_, bundle) {
+          // Previously installed updaters check for both documents before activating a release.
+          const entry = bundle['index.html']
+          if (!entry || entry.type !== 'asset') this.error('Missing application HTML')
+          for (const fileName of ['pages/login.html', 'pages/admin.html']) {
+            this.emitFile({ type: 'asset', fileName, source: entry.source })
+          }
+        },
+      },
+    },
+  ],
 })

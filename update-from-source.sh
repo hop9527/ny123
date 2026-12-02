@@ -181,9 +181,9 @@ for p in paths:
         target.chmod(0o755 if p == paths[0] else 0o644)
     else: sys.exit('构建产物含特殊文件')
 with (dst/'bin/nekopass').open('rb') as f: header = f.read(4)
-if header != b'\x7fELF' or not all(
-    (dst/'web/pages'/name).is_file() for name in ('login.html', 'admin.html')
-): sys.exit('二进制或前端页面缺失')
+web = dst/'web'
+has_entry = (web/'index.html').is_file() or all((web/'pages'/name).is_file() for name in ('login.html', 'admin.html'))
+if header != b'\x7fELF' or not has_entry: sys.exit('二进制或前端页面缺失')
 PY
   (cd "$staged" && find bin web -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
   mv -T -- "$staged" "$release"

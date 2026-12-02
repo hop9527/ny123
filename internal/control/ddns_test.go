@@ -112,7 +112,7 @@ func TestDDNSAdminScopeConfigAndReports(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		securityStatus(t, w, want)
-		if actor == f.admin && w.Body.String() != "/pages/admin_node_ddns.html" {
+		if actor == f.admin && w.Body.String() != "/" {
 			t.Fatal("wrong DDNS HTML artifact")
 		}
 	}

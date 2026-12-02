@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {reactive,ref} from 'vue'
 import {ElMessage} from 'element-plus'
-import PageShell from '../PageShell.vue'
+import PageContent from '../PageContent.vue'
 import {usePage} from '../page'
 import {api} from '../api'
 import NodeConnectionFields from '../NodeConnectionFields.vue'
@@ -21,7 +21,7 @@ async function load(){
  nodeForm.allowed_ingress_ids=[...details.value.config.allowed_ingress_ids]
  nodes.value=details.value.ingress_nodes
 }
-const {me,loading,error}=usePage(load,{admin:true})
+const {loading,error}=usePage(load)
 async function save(){
  busy.value=true
  try{await api(`admin/nodes/${editID}/protocols`,'PUT',nodeForm);await load();ElMessage.success('入口、出口与传输协议配置已保存并下发')}catch(e){ElMessage.error((e as Error).message)}finally{busy.value=false}
@@ -30,15 +30,15 @@ function protocolsSaved(config:NodeTransportInput){applyNodeTransport(nodeForm,c
 function securitySaved(config:NodeSecurityInput){applyNodeSecurity(nodeForm,config)}
 </script>
 <template>
- <PageShell :me="me" :loading="loading" :error="error" active="nodes" admin>
+ <PageContent :loading="loading" :error="error">
   <div class="managed-rules-heading">
-    <a class="back-link" href="/admin/nodes">← 返回节点管理</a>
+    <RouterLink class="back-link" to="/admin/nodes">← 返回节点管理</RouterLink>
     <span>{{details?.node_name}} · 节点连接配置</span>
     </div>
   <nav class="admin-resource-tabs">
-    <a href="/admin/nodes">节点管理</a>
-    <a :href="`/admin/nodes/${editID}/protocols`" class="active">连接配置</a>
-    <a :href="`/admin/nodes/${editID}/ddns`">DDNS</a>
+    <RouterLink to="/admin/nodes">节点管理</RouterLink>
+    <RouterLink :to="`/admin/nodes/${editID}/protocols`" class="active">连接配置</RouterLink>
+    <RouterLink :to="`/admin/nodes/${editID}/ddns`">DDNS</RouterLink>
     </nav>
   <section class="surface">
     <div class="section-header">
@@ -54,5 +54,5 @@ function securitySaved(config:NodeSecurityInput){applyNodeSecurity(nodeForm,conf
     </section>
  <NodeSecurityDialog v-model="securityDialog" :initial="nodeForm" @saved="securitySaved"/>
  <NodeProtocolsDialog v-model="protocolDialog" :initial="nodeForm" @saved="protocolsSaved"/>
- </PageShell>
+ </PageContent>
 </template>

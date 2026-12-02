@@ -134,7 +134,7 @@ func run() error {
 			return err
 		}
 	}
-	httpServer := &http.Server{Addr: *httpAddr, Handler: server.Handler(http.FileServer(http.Dir(*web))), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	httpServer := &http.Server{Addr: *httpAddr, Handler: server.Handler(control.WebFiles(os.DirFS(*web))), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	grpcOptions := controlServerOptions()
 	// Legacy certificate variables apply only to the separate Agent listener.
 	// New installations may terminate gRPC TLS at Nginx as well.

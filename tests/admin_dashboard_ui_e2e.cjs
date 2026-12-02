@@ -3,9 +3,9 @@ const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'../web/dist');
-const pages={'/admin':'admin','/admin/nodes':'admin_nodes','/admin/users':'admin_users','/admin/announcements':'admin_announcements','/admin/tickets':'admin_tickets','/admin/orders':'admin_orders'};
+const pages=new Set(['/admin','/admin/nodes','/admin/users','/admin/announcements','/admin/tickets','/admin/orders']);
 const server=http.createServer((req,res)=>{
- const name=new URL(req.url,'http://localhost').pathname,file=path.resolve(root,'.'+(pages[name]?'/pages/'+pages[name]+'.html':name));
+ const name=new URL(req.url,'http://localhost').pathname,file=path.resolve(root,'.'+(pages.has(name)?'/index.html':name));
  if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.writeHead(404);res.end();return}
  res.setHeader('Content-Type',({'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css','.svg':'image/svg+xml'})[path.extname(file)]||'application/octet-stream');fs.createReadStream(file).pipe(res);
 });

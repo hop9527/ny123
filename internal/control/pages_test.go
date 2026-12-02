@@ -13,13 +13,13 @@ import (
 )
 
 func TestPageRoutesAndSafeReturns(t *testing.T) {
-	if route, ok := resolvePage("/admin/orders"); !ok || route.file != "admin_orders" || !route.admin {
+	if route, ok := resolvePage("/admin/orders"); !ok || !route.admin {
 		t.Fatal("administrator order page route invalid")
 	}
 	if safeNext("/admin/orders?user_id=5", false) != "/" || safeNext("/admin/orders?user_id=5", true) != "/admin/orders?user_id=5" {
 		t.Fatal("administrator order return scope invalid")
 	}
-	if route, ok := resolvePage("/admin/nodes/123/protocols"); !ok || route.file != "admin_node_protocols" || !route.admin || route.nodeID != 123 {
+	if route, ok := resolvePage("/admin/nodes/123/protocols"); !ok || !route.admin || route.nodeID != 123 {
 		t.Fatal("protocol page route invalid")
 	}
 	for _, path := range []string{"/admin/nodes/0/protocols", "/admin/nodes/01/protocols", "/admin/nodes/-1/protocols"} {
@@ -30,7 +30,7 @@ func TestPageRoutesAndSafeReturns(t *testing.T) {
 	if safeNext("/admin/nodes/123/protocols", false) != "/" || safeNext("/admin/nodes/123/protocols", true) != "/admin/nodes/123/protocols" {
 		t.Fatal("protocol page return scope invalid")
 	}
-	if route, ok := resolvePage("/admin/nodes/123/ddns"); !ok || route.file != "admin_node_ddns" || !route.admin || route.nodeID != 123 {
+	if route, ok := resolvePage("/admin/nodes/123/ddns"); !ok || !route.admin || route.nodeID != 123 {
 		t.Fatal("DDNS page route invalid")
 	}
 	for _, path := range []string{"/admin/nodes/0/ddns", "/admin/nodes/01/ddns", "/admin/nodes/-1/ddns", "/admin/nodes/999999999999999999999/ddns"} {
@@ -41,9 +41,16 @@ func TestPageRoutesAndSafeReturns(t *testing.T) {
 	if safeNext("/admin/nodes/123/ddns", false) != "/" || safeNext("/admin/nodes/123/ddns", true) != "/admin/nodes/123/ddns" {
 		t.Fatal("DDNS return scope invalid")
 	}
-	for path, file := range map[string]string{"/": "home", "/login": "login", "/profile": "profile", "/forward_rules": "forward_rules", "/node_status": "node_status", "/admin": "admin", "/admin/announcements": "admin_announcements", "/admin/users": "admin_users", "/admin/plans": "admin_plans", "/admin/nodes": "admin_nodes", "/admin/node_groups": "admin_node_groups", "/admin/users/123/forward_rules": "admin_user_rules"} {
+	for path, want := range map[string]pageRoute{
+		"/": {}, "/profile": {}, "/forward_rules": {}, "/node_status": {}, "/tickets": {}, "/referrals": {}, "/shop": {}, "/orders": {},
+		"/login": {guestOnly: true}, "/register": {guestOnly: true},
+		"/admin": {admin: true}, "/admin/announcements": {admin: true}, "/admin/users": {admin: true},
+		"/admin/plans": {admin: true}, "/admin/nodes": {admin: true}, "/admin/node_groups": {admin: true},
+		"/admin/tickets": {admin: true}, "/admin/payment_gateways": {admin: true}, "/admin/settings": {admin: true},
+		"/admin/users/123/forward_rules": {admin: true, userID: 123}, "/admin/nodes/123/ip-recovery": {admin: true, nodeID: 123},
+	} {
 		p, ok := resolvePage(path)
-		if !ok || p.file != file {
+		if !ok || p != want {
 			t.Fatalf("bad page %s: %+v", path, p)
 		}
 	}
@@ -65,6 +72,37 @@ func TestPageRoutesAndSafeReturns(t *testing.T) {
 	}
 	if safeNext("/forward_rules", false) != "/forward_rules" {
 		t.Fatal("valid user return rejected")
+	}
+}
+
+func TestPublicAppEntry(t *testing.T) {
+	dir := t.TempDir()
+	const app = "<!doctype html><title>Panel</title>"
+	handler := New(nil).Handler(WebFiles(os.DirFS(dir)))
+	missing := httptest.NewRecorder()
+	handler.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/login", nil))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing application document: %d", missing.Code)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(app), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/login?next=%2Fprofile", "/register"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
+				t.Fatalf("%s %s: %d %v", method, path, w.Code, w.Header())
+			}
+			if method == http.MethodGet && w.Body.String() != app || method == http.MethodHead && w.Body.Len() != 0 {
+				t.Fatalf("%s %s: unexpected document %q", method, path, w.Body.String())
+			}
+		}
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/index.html", nil))
+	if w.Code != http.StatusPermanentRedirect || w.Header().Get("Location") != "/" {
+		t.Fatalf("index.html: %d %v", w.Code, w.Header())
 	}
 }
 
@@ -146,12 +184,12 @@ func TestPageAccessAndProfileScope(t *testing.T) {
 			t.Fatal("return destination lost", w.Header())
 		}
 	}
-	if w := request(0, "/login"); w.Code != 200 || !strings.Contains(w.Body.String(), "/pages/login.html") {
+	if w := request(0, "/login"); w.Code != 200 || w.Body.String() != "document:/" {
 		t.Fatal("login document missing")
 	}
-	for path, file := range map[string]string{"/": "home", "/profile": "profile", "/forward_rules": "forward_rules", "/node_status": "node_status"} {
+	for _, path := range []string{"/", "/profile", "/forward_rules", "/node_status"} {
 		w := request(uid, path)
-		if w.Code != 200 || w.Body.String() != "document:/pages/"+file+".html" {
+		if w.Code != 200 || w.Body.String() != "document:/" {
 			t.Fatalf("user page %s: %d %s", path, w.Code, w.Body.String())
 		}
 	}
@@ -159,7 +197,7 @@ func TestPageAccessAndProfileScope(t *testing.T) {
 		if w := request(uid, path); w.Code != 403 || strings.Contains(w.Body.String(), "document:") {
 			t.Fatalf("admin HTML exposed: %s", path)
 		}
-		if w := request(adminID, path); w.Code != 200 || !strings.Contains(w.Body.String(), "document:/pages/admin") {
+		if w := request(adminID, path); w.Code != 200 || w.Body.String() != "document:/" {
 			t.Fatalf("admin page unavailable %s: %d %s", path, w.Code, w.Body.String())
 		}
 	}
