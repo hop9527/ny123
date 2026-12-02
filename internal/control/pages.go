@@ -201,11 +201,11 @@ func (s *Server) pages(static http.Handler) http.Handler {
 		if route.nodeID > 0 {
 			var id int64
 			if err := s.Pool.QueryRow(r.Context(), `SELECT id FROM nodes WHERE ($2::bigint=0 AND id=$1)
-				OR (id=$2 AND coalesce(parent_node_id,id)=$1 AND terminal_url<>'')`, route.nodeID, route.serverID).Scan(&id); err != nil {
+				OR (id=$2 AND coalesce(parent_node_id,id)=$1)`, route.nodeID, route.serverID).Scan(&id); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					message := "节点不存在。"
 					if route.serverID > 0 {
-						message = "服务器终端不可用。"
+						message = "服务器不存在。"
 					}
 					pageError(w, r, 404, message)
 				} else {

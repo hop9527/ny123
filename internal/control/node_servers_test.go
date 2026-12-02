@@ -67,26 +67,22 @@ func TestNodeServerMembershipLifecycle(t *testing.T) {
 	if strings.Contains(got.Body.String(), token) {
 		t.Fatal("inventory leaked enrollment credential")
 	}
-	terminal := member + "/terminal"
-	securityStatus(t, f.request(0, terminal, "GET", nil), 401)
-	securityStatus(t, f.request(f.user, terminal, "GET", nil), 403)
-	securityStatus(t, f.request(f.admin, terminal, "GET", nil), 404)
-	const consoleURL = "https://console.example.org/terminal"
-	if _, err := f.p.Exec(ctx, "UPDATE nodes SET terminal_url=$1 WHERE id=$2", consoleURL, created.ID); err != nil {
+	// A saved terminal address no longer opens anything: terminals go
+	// through the server's own Agent, which has never connected here.
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET terminal_url='https://console.example.org/terminal' WHERE id=$1", created.ID); err != nil {
 		t.Fatal(err)
 	}
-	securityStatus(t, f.request(f.admin, terminal, "PUT", map[string]string{"url": ""}), 405)
-	securityStatus(t, f.raw(f.admin, terminal, "GET", "", func(r *http.Request) {
+	terminal := member + "/terminal"
+	securityStatus(t, f.request(0, terminal, "POST", map[string]any{}), 401)
+	securityStatus(t, f.request(f.user, terminal, "POST", map[string]any{}), 403)
+	securityStatus(t, f.request(f.admin, terminal, "GET", nil), 405)
+	securityStatus(t, f.raw(f.admin, terminal, "POST", "{}", func(r *http.Request) {
 		r.Header.Set("Authorization", "Bearer test")
 	}), 403)
-	own := f.request(f.admin, terminal, "GET", nil)
-	securityStatus(t, own, 200)
-	if !strings.Contains(own.Body.String(), consoleURL) {
-		t.Fatal("member binding not returned")
+	offline := f.request(f.admin, terminal, "POST", map[string]any{})
+	securityStatus(t, offline, 409)
+	if !strings.Contains(offline.Body.String(), "离线") || strings.Contains(offline.Body.String(), "console.example.org") {
+		t.Fatal("unexpected answer for a server that never connected")
 	}
-	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/nodes/%d/servers/%d/terminal", other, created.ID), "GET", nil), 404)
-	if _, err := f.p.Exec(ctx, "UPDATE nodes SET terminal_url='http://console.example.org' WHERE id=$1", created.ID); err != nil {
-		t.Fatal(err)
-	}
-	securityStatus(t, f.request(f.admin, terminal, "GET", nil), 404)
+	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/nodes/%d/servers/%d/terminal", other, created.ID), "POST", map[string]any{}), 404)
 }

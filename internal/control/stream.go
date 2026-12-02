@@ -182,6 +182,9 @@ func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presente
 		if report.ProtocolVersion >= 12 {
 			result.ControlEndpoint = s.Server.advertisedEndpoint(report.ProtocolVersion)
 		}
+		if report.ProtocolVersion >= pb.TerminalVersion {
+			result.TerminalRequests = s.Server.terminals.requests(node.ID)
+		}
 		// gRPC checks its send limit after marshaling. Reject an oversized
 		// snapshot here rather than allocating that entire wire buffer on each
 		// reconnect before gRPC returns the same size-limit error.

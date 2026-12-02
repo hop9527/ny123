@@ -49,11 +49,41 @@ paths:
         '200': {description: Weight saved}
   /admin/nodes/{id}/servers/{serverID}/terminal:
     parameters: [{$ref: '#/components/parameters/ID'}, {$ref: '#/components/parameters/ServerID'}]
-    get:
-      summary: Read this physical server's authorized web console address using an administrator session
+    post:
+      summary: Open a root web terminal on this physical server (administrator browser session only; the management API key is refused)
+      description: The server must belong to the logical node, be enabled, have reported within 15 s, run Agent protocol 42 or newer and have the root terminal helper installed (terminal_supported). Its next control messages carry the request with a panel-signed ticket valid for 60 s; the Agent then connects to /agent/terminal/{sessionID}. Open at most 4 sessions per server and 10 per administrator. Requires the panel URL setting.
       responses:
-        '200': {description: Node name, server name and configured terminal URL}
-        '404': {description: No terminal is available for this node and server}
+        '200': {description: 'session_id, one-time browser token, node_name, server_name, hostname and address. Connect the browser to /admin/terminal/{session_id}/ws?token=... within 75 s.'}
+        '403': {description: Not an administrator browser session}
+        '404': {description: The server does not belong to this node}
+        '409': {description: Disabled, offline, outdated Agent, terminal helper not installed or no panel URL; the error explains which}
+        '429': {description: Too many open terminal sessions}
+  /admin/terminal/{sessionID}/ws:
+    parameters:
+      - {name: sessionID, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+      - {name: token, in: query, required: true, schema: {type: string}}
+    get:
+      summary: WebSocket for the terminal session's browser (same-origin, the administrator who opened it, one-time token)
+      description: 'Binary messages are terminal input and output. Text messages from the browser are {"type":"resize","cols":N,"rows":N} and {"type":"ping"}; to the browser {"type":"ready"} once the server is connected, {"type":"ping"} every 25 s, and {"type":"exit"|"error","message":"..."} before the session closes.'
+      responses:
+        '101': {description: Upgraded}
+  /agent/terminal/{sessionID}:
+    parameters:
+      - {name: sessionID, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+    get:
+      summary: WebSocket the server's Agent opens to carry a terminal session to its root helper
+      description: 'Authorization: Bearer <that server''s node token>. Messages are binary [type][payload]: 2 input, 3 resize (cols, rows as u16), 7 keepalive to the Agent; 4 output, 5 exit, 6 error, 7 keepalive from it.'
+      security: []
+      responses:
+        '101': {description: Upgraded}
+        '401': {description: Missing or unknown node token}
+        '404': {description: No session of this server waits for its Agent}
+  /agent/terminal-key:
+    get:
+      summary: Public key that signs terminal tickets, pinned by the node installer
+      security: []
+      responses:
+        '200': {description: 'Base64 of the 32-byte Ed25519 public key and a newline (text/plain)'}
   /tls-inbounds:
     get:
       summary: Shared TLS listener choices authorized for the current user

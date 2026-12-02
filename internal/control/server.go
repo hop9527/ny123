@@ -41,6 +41,7 @@ type Server struct {
 	statusPeers     sync.Map // physical node ID -> *string, for authenticated direct connections
 	streamOnce      sync.Once
 	stream          *StreamServer
+	terminals       *terminalHub
 	mailWorkers     chan struct{}
 	sendMail        func(context.Context, registration.SMTP, string, string, string) error
 	payments        *payment.Registry
@@ -67,7 +68,7 @@ type loginBucket struct {
 type userKey struct{}
 
 func New(p *pgxpool.Pool) *Server {
-	s := &Server{Pool: p, query: store.New(p), loginBuckets: map[string]*loginBucket{}, loginWorkers: make(chan struct{}, 4)}
+	s := &Server{Pool: p, query: store.New(p), loginBuckets: map[string]*loginBucket{}, loginWorkers: make(chan struct{}, 4), terminals: newTerminalHub()}
 	if _, err := rand.Read(s.loginBucketKey[:]); err != nil {
 		panic(err)
 	}
@@ -225,7 +226,8 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/strategy", s.nodeServerScheduling)
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/{serverID}", s.saveNodeServer)
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/servers/{serverID}/weight", s.nodeServerScheduling)
-	api.HandleFunc("GET /api/v1/admin/nodes/{id}/servers/{serverID}/terminal", s.nodeServerTerminal)
+	api.HandleFunc("POST /api/v1/admin/nodes/{id}/servers/{serverID}/terminal", s.openTerminal)
+	api.HandleFunc("GET /api/v1/admin/terminal/{sid}/ws", s.terminalBrowser)
 	api.HandleFunc("GET /api/v1/admin/updates", s.checkUpdates)
 	api.HandleFunc("GET /api/v1/admin/updates/panel", s.panelUpdateStatus)
 	api.HandleFunc("POST /api/v1/admin/updates/panel", s.updatePanel)
@@ -354,6 +356,8 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	// Agents authenticate with their node token, not a browser session.
 	root.HandleFunc("GET /api/v1/agent/connect", s.Stream().agentWebSocket)
 	root.HandleFunc("GET /api/v1/agent/probe", agentProbe)
+	root.HandleFunc("GET /api/v1/agent/terminal/{sid}", s.terminalAgent)
+	root.HandleFunc("GET /api/v1/agent/terminal-key", s.terminalPublicKey)
 	root.HandleFunc("GET /api/v1/payments/notify/{interface}/{methodID}", s.paymentNotify)
 	root.HandleFunc("POST /api/v1/payments/notify/{interface}/{methodID}", s.paymentNotify)
 	root.HandleFunc("GET /api/v1/payments/return", func(w http.ResponseWriter, r *http.Request) {
