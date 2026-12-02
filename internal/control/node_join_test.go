@@ -13,6 +13,7 @@ import (
 	"github.com/nekopass/nekopass/internal/release"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestJoinCommandFormat(t *testing.T) {
@@ -151,7 +152,9 @@ func serveJoin(t *testing.T, stream *StreamServer, token string, report *pb.Agen
 	if err := stream.serve(t.Context(), transport, token, "198.51.100.7"); err != nil {
 		return "", err
 	}
-	if len(transport.sent) != 1 || transport.sent[0].Node != nil || transport.sent[0].ServerCredential == "" {
+	// The answer is the credential and the server's ID, no configuration.
+	if len(transport.sent) != 1 || transport.sent[0].ServerCredential == "" || transport.sent[0].GetNode().GetNodeId() == 0 ||
+		!proto.Equal(transport.sent[0].Node, &pb.NodeConfig{NodeId: transport.sent[0].Node.NodeId}) || len(transport.sent[0].Rules) > 0 {
 		t.Fatalf("join answered %v", transport.sent)
 	}
 	return transport.sent[0].ServerCredential, nil

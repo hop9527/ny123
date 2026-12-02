@@ -161,8 +161,9 @@ func (b *reconnectBackoff) delay() time.Duration {
 // joinedAnotherServer reports whether the server a join gave this machine is
 // another server than the one whose accounting the state holds: the panel
 // says the server is new to this machine, the stored configuration names
-// another server, or, without IDs to compare, the stored credential is
-// another one (the token was switched back to a node served before).
+// another server, or the stored credential is another one (the token was
+// switched back to a node served before). Equal IDs prove nothing: another
+// panel numbers its servers the same way.
 func (e *Engine) joinedAnotherServer(issued *credentialIssued) (bool, error) {
 	if issued.fresh {
 		return true, nil
@@ -171,8 +172,8 @@ func (e *Engine) joinedAnotherServer(issued *credentialIssued) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if held := config.GetNode().GetNodeId(); held != 0 && issued.server != 0 {
-		return held != issued.server, nil
+	if held := config.GetNode().GetNodeId(); held != 0 && issued.server != 0 && held != issued.server {
+		return true, nil
 	}
 	stored, err := e.state.StoredCredential()
 	return stored != "" && stored != issued.token, err

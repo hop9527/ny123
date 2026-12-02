@@ -348,3 +348,30 @@ func TestJoinAnswerServerIDDecidesTheReset(t *testing.T) {
 		})
 	}
 }
+
+// Server IDs are numbered per panel: the same ID from another panel's join
+// does not keep accounting that a different credential stands for.
+func TestEqualServerIDFromAnotherPanelStillResets(t *testing.T) {
+	state, e := resilienceEngine(t)
+	if err := state.SaveConfig(&pb.ControlMessage{Revision: 3, Node: &pb.NodeConfig{NodeId: 1, Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SaveCredential("first-panel-credential", "first-panel-join-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SaveUser(424242, DiskUser{Issued: 1000, Spent: 100, Traffic: 80, Charged: 80, Metered: true}); err != nil {
+		t.Fatal(err)
+	}
+	panel := newFakePanel(t)
+	panel.answer = func(token string, r *pb.AgentMessage) (*pb.ControlMessage, codes.Code, string) {
+		if token == "second-panel-join-token" {
+			return &pb.ControlMessage{ServerCredential: "second-panel-credential", Node: &pb.NodeConfig{NodeId: 1}}, codes.OK, ""
+		}
+		return nil, codes.Unauthenticated, "invalid node token"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := Run(ctx, e, panel.endpoint(), "second-panel-join-token"); !errors.Is(err, ErrStateReset) {
+		t.Fatalf("Run ended with %v, want ErrStateReset", err)
+	}
+}
