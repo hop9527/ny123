@@ -36,7 +36,7 @@ const server=http.createServer((req,res)=>{
   });
   const base='http://127.0.0.1:'+server.address().port;
   await page.goto(base+'/admin');await page.getByTestId('admin-overview').waitFor();
-  for(const text of ['后台概览','全网流量','待处理工单','节点概况','最近订单','面板主机'])assert.equal(await page.getByText(text,{exact:true}).isVisible(),true,text);
+  for(const text of ['后台概览','全网流量','待处理工单','服务器资源','最近订单','面板主机'])assert.equal(await page.getByText(text,{exact:true}).isVisible(),true,text);
   assert.equal(await page.locator('.dashboard-stat').count(),4);
   assert.ok((await page.getByTestId('dashboard-recharge').innerText()).includes('1,280.00'));
   const recharge=new URL(await page.getByTestId('dashboard-recharge').getAttribute('href'),base);assert.equal(recharge.searchParams.get('time_field'),'paid');assert.ok(recharge.searchParams.has('from'));

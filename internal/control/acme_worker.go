@@ -53,7 +53,7 @@ func (s *Server) RunCertificateClock(ctx context.Context) {
 	delays := map[int64]time.Duration{}
 	seenGen := map[int64]int64{}
 	for {
-		rows, err := s.Pool.Query(ctx, `SELECT id,tls_config,tls_generation FROM nodes WHERE enabled AND tunnel_exit_enabled AND tunnel_protocol IN ('tls_tcp','tls_h2','dtls_udp','tls_h3') AND tls_config->>'certificate_mode' IN ('acme_dns','acme_http') AND (tls_status IN ('pending','error') OR tls_not_after<now()+interval '30 days') ORDER BY id LIMIT 100`)
+		rows, err := s.Pool.Query(ctx, `SELECT id,tls_config,tls_generation FROM nodes WHERE parent_node_id IS NULL AND enabled AND tunnel_exit_enabled AND tunnel_protocol IN ('tls_tcp','tls_h2','dtls_udp','tls_h3') AND tls_config->>'certificate_mode' IN ('acme_dns','acme_http') AND (tls_status IN ('pending','error') OR tls_not_after<now()+interval '30 days') ORDER BY id LIMIT 100`)
 		if err == nil {
 			type job struct {
 				id, generation int64
@@ -237,6 +237,9 @@ func (s *Server) issueNodeCertificate(ctx context.Context, node, generation int6
 	if tag.RowsAffected() == 0 {
 		return errCertificateChanged
 	}
+	if err = syncNodeServerPolicy(ctx, tx, node); err != nil {
+		return err
+	}
 	return finishRules(ctx, tx)
 }
 
@@ -344,8 +347,10 @@ func (p *nodeHTTPChallenge) Present(domain, token, keyAuthorization string) erro
 		case <-deadline.C:
 			return errHTTP01PortNotExposed
 		case <-ticker.C:
-			var ack int64
-			if err = p.server.Pool.QueryRow(ctx, "SELECT acme_ack FROM nodes WHERE id=$1", p.node).Scan(&ack); err == nil && ack >= revision {
+			var ready bool
+			if err = p.server.Pool.QueryRow(ctx, `SELECT coalesce(bool_and(m.acme_ack >= $2), false)
+				FROM nodes m JOIN nodes owner ON owner.id=coalesce(m.parent_node_id,m.id)
+				WHERE owner.id=$1 AND owner.enabled AND m.enabled AND m.last_seen>now()-interval '12 seconds'`, p.node, revision).Scan(&ready); err == nil && ready {
 				return nil
 			}
 		}

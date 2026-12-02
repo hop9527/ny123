@@ -23,13 +23,13 @@ export function useProbeHistory(source:()=>ProbeNode[]){
   }
  }
  watch(source,current=>{
-  nodes=new Map(current.map(node=>[node.id,node]))
+  nodes=new Map(current.map(node=>[node.probe_server_id ?? node.id,node]))
   for(const id of histories.keys())if(!nodes.has(id)){histories.delete(id);errors.delete(id);nextFetch.delete(id)}
   for(let i=queue.length-1;i>=0;i--)if(!nodes.has(queue[i])){pending.delete(queue[i]);queue.splice(i,1)}
-  for(const node of nodes.values()){
-   const sample=probeSample(node),history=histories.get(node.id)||[]
-   histories.set(node.id,sample?mergeProbeHistory(history,[sample]):history)
-   if(Date.now()>=(nextFetch.get(node.id)||0)&&!pending.has(node.id)){pending.add(node.id);queue.push(node.id)}
+  for(const [id,node] of nodes){
+   const sample=probeSample(node),history=histories.get(id)||[]
+   histories.set(id,sample?mergeProbeHistory(history,[sample]):history)
+   if(Date.now()>=(nextFetch.get(id)||0)&&!pending.has(id)){pending.add(id);queue.push(id)}
   }
   pump()
  },{immediate:true})

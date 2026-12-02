@@ -210,7 +210,8 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	defer tx.Rollback(ctx)
 	var instance, currentHash string
 	var previousProtocolVersion int32
-	e = tx.QueryRow(ctx, "SELECT instance_id,token_hash,protocol_version FROM nodes WHERE id=$1 FOR UPDATE", nodeID).Scan(&instance, &currentHash, &previousProtocolVersion)
+	var logicalID int64
+	e = tx.QueryRow(ctx, "SELECT instance_id,token_hash,protocol_version,COALESCE(parent_node_id,id) FROM nodes WHERE id=$1 FOR UPDATE", nodeID).Scan(&instance, &currentHash, &previousProtocolVersion, &logicalID)
 	if e != nil {
 		return nil, e
 	}
@@ -300,6 +301,15 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			return nil, e
 		}
 	}
+	// Members added after a rule was created need an independent usage baseline.
+	if nodeID != logicalID {
+		if _, e = tx.Exec(ctx, `INSERT INTO rule_usage(node_id,rule_id,user_id)
+ SELECT $1,r.id,r.user_id FROM rules r WHERE r.node_id=$2
+ AND NOT EXISTS(SELECT 1 FROM rule_usage u WHERE u.node_id=$1 AND u.rule_id=r.id)
+ ON CONFLICT DO NOTHING`, nodeID, logicalID); e != nil {
+			return nil, e
+		}
+	}
 	var ruleIDs, owners, deltas, reportedRules []int64
 	for _, u := range r.RuleUsage {
 		if u.Traffic < 0 {
@@ -345,7 +355,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			return nil, e
 		}
 		e = tx.QueryRow(ctx, `SELECT quota_bytes,speed_bps,quota_epoch,traffic_base_bytes FROM user_entitlements WHERE id=$1 AND enabled AND (expires_at IS NULL OR expires_at>now())
-   AND EXISTS(SELECT 1 FROM user_nodes WHERE user_id=$1 AND node_id=$2)`, id, nodeID).Scan(&quota, &speed, &epoch, &baseline)
+   AND EXISTS(SELECT 1 FROM server_user_nodes WHERE user_id=$1 AND server_id=$2)`, id, nodeID).Scan(&quota, &speed, &epoch, &baseline)
 		if errors.Is(e, pgx.ErrNoRows) {
 			continue
 		}
@@ -384,12 +394,12 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	// Unlimited authorization is persisted before sending a policy, so offline
 	// reports remain valid after a plan changes. A finite-mode report closes it.
 	if _, e = tx.Exec(ctx, `INSERT INTO grants(node_id,user_id,unlimited_open,quota_epoch)
- SELECT $1,u.id,true,u.quota_epoch FROM user_entitlements u JOIN user_nodes n ON n.user_id=u.id AND n.node_id=$1 WHERE u.quota_bytes=-1
+ SELECT $1,u.id,true,u.quota_epoch FROM user_entitlements u JOIN server_user_nodes n ON n.user_id=u.id AND n.server_id=$1 WHERE u.quota_bytes=-1
  ON CONFLICT(node_id,user_id,quota_epoch) DO UPDATE SET unlimited_open=true WHERE NOT grants.unlimited_open`, nodeID); e != nil {
 		return nil, e
 	}
 	if r.ProtocolVersion >= 25 {
-		if _, e = tx.Exec(ctx, `INSERT INTO grants(node_id,user_id,quota_epoch) SELECT $1,u.id,u.quota_epoch FROM user_entitlements u JOIN user_nodes n ON n.user_id=u.id AND n.node_id=$1 ON CONFLICT DO NOTHING`, nodeID); e != nil {
+		if _, e = tx.Exec(ctx, `INSERT INTO grants(node_id,user_id,quota_epoch) SELECT $1,u.id,u.quota_epoch FROM user_entitlements u JOIN server_user_nodes n ON n.user_id=u.id AND n.server_id=$1 ON CONFLICT DO NOTHING`, nodeID); e != nil {
 			return nil, e
 		}
 	}
@@ -419,7 +429,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		return nil, e
 	}
 	var interfaces []byte
-	e = tx.QueryRow(ctx, `SELECT id,enabled,listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,tunnel_exit_enabled,tunnel_listen_host,tunnel_listen_port,tunnel_protocol FROM nodes WHERE id=$1`, nodeID).Scan(&out.Node.NodeId, &out.Node.Enabled, &out.Node.ListenHost, &out.Node.PortMin, &out.Node.PortMax, &out.Node.MaxConnections, &out.Node.DialTimeoutSeconds, &out.Node.IdleTimeoutSeconds, &out.Node.ProbeIntervalSeconds, &out.Node.DiskPath, &interfaces, &out.Node.TunnelExitEnabled, &out.Node.TunnelListenHost, &out.Node.TunnelListenPort, &out.Node.TunnelProtocol)
+	e = tx.QueryRow(ctx, `SELECT id,enabled AND (parent_node_id IS NULL OR EXISTS(SELECT 1 FROM nodes root WHERE root.id=nodes.parent_node_id AND root.enabled)),listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,tunnel_exit_enabled,tunnel_listen_host,tunnel_listen_port,tunnel_protocol FROM nodes WHERE id=$1`, nodeID).Scan(&out.Node.NodeId, &out.Node.Enabled, &out.Node.ListenHost, &out.Node.PortMin, &out.Node.PortMax, &out.Node.MaxConnections, &out.Node.DialTimeoutSeconds, &out.Node.IdleTimeoutSeconds, &out.Node.ProbeIntervalSeconds, &out.Node.DiskPath, &interfaces, &out.Node.TunnelExitEnabled, &out.Node.TunnelListenHost, &out.Node.TunnelListenPort, &out.Node.TunnelProtocol)
 	if e != nil {
 		return nil, e
 	}
@@ -437,7 +447,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		return nil, e
 	}
 	rows, e := tx.Query(ctx, `SELECT u.id,(u.enabled AND (u.quota_bytes<0 OR (u.traffic_base_bytes<u.quota_bytes AND u.traffic_base_bytes+COALESCE((SELECT sum(issued-released+unlimited_spent) FROM current_grants WHERE user_id=u.id),0)<=u.quota_bytes))),COALESCE(extract(epoch FROM LEAST(u.expires_at,u.next_reset_at))::bigint,0),u.speed_bps,COALESCE(g.issued,0),u.max_connections,u.ip_limit,(u.quota_bytes=-1),u.quota_epoch
-  FROM user_entitlements u JOIN user_nodes n ON n.user_id=u.id LEFT JOIN current_grants g ON g.user_id=u.id AND g.node_id=n.node_id WHERE n.node_id=$1 ORDER BY u.id`, nodeID)
+  FROM user_entitlements u JOIN server_user_nodes n ON n.user_id=u.id LEFT JOIN current_grants g ON g.user_id=u.id AND g.node_id=n.server_id WHERE n.server_id=$1 ORDER BY u.id`, nodeID)
 	if e != nil {
 		return nil, e
 	}
@@ -457,7 +467,11 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	rows, e = tx.Query(ctx, `SELECT r.id,r.user_id,nn.listen_host,r.listen_port,r.target_host,r.target_port,r.enabled,r.targets,r.balance,
  COALESCE(LEAST(NULLIF(r.speed_mbps*125000,0),NULLIF(u.rule_speed_bps,0)),0),
  COALESCE(LEAST(NULLIF(r.ip_limit,0),NULLIF(u.rule_ip_limit,0)),0),
-	 COALESCE(LEAST(NULLIF(r.connection_limit,0),NULLIF(u.rule_connection_limit,0)),0),r.proxy_accept,r.proxy_send,r.proxy_trusted_cidrs,COALESCE(r.egress_node_id,0),COALESCE(en.tunnel_public_host,''),COALESCE(en.tunnel_listen_port,0),COALESCE(l.token,''),COALESCE(en.tunnel_protocol,''),u.quota_epoch,r.protocol,COALESCE(r.tls_inbound_id,0),r.sni_names,r.tls_alpn,r.origin_tls,COALESCE(r.egress_group_id,0) FROM rules r JOIN nodes nn ON nn.id=r.node_id JOIN user_entitlements u ON u.id=r.user_id JOIN user_nodes n ON n.user_id=r.user_id AND n.node_id=r.node_id LEFT JOIN nodes en ON en.id=r.egress_node_id AND en.enabled AND en.tunnel_exit_enabled LEFT JOIN node_tunnel_links l ON l.ingress_node_id=r.node_id AND l.egress_node_id=r.egress_node_id WHERE r.node_id=$1 AND nn.ingress_enabled ORDER BY r.id`, nodeID)
+	 COALESCE(LEAST(NULLIF(r.connection_limit,0),NULLIF(u.rule_connection_limit,0)),0),r.proxy_accept,r.proxy_send,r.proxy_trusted_cidrs,COALESCE(r.egress_node_id,0),COALESCE(ep.host,''),COALESCE(en.tunnel_listen_port,0),COALESCE(l.token,''),COALESCE(en.tunnel_protocol,''),u.quota_epoch,r.protocol,COALESCE(r.tls_inbound_id,0),r.sni_names,r.tls_alpn,r.origin_tls,CASE WHEN EXISTS(SELECT 1 FROM nodes child WHERE child.parent_node_id=r.egress_node_id) THEN -r.egress_node_id ELSE COALESCE(r.egress_group_id,0) END
+ FROM rules r JOIN nodes nn ON nn.id=r.node_id JOIN user_entitlements u ON u.id=r.user_id JOIN user_nodes n ON n.user_id=r.user_id AND n.node_id=r.node_id LEFT JOIN nodes en ON en.id=r.egress_node_id AND en.enabled AND en.tunnel_exit_enabled AND EXISTS(SELECT 1 FROM user_nodes a WHERE a.user_id=r.user_id AND a.node_id=en.id)
+ LEFT JOIN node_server_endpoints ep ON ep.server_id=en.id
+ LEFT JOIN server_tunnel_links l ON l.ingress_server_id=$1 AND l.egress_server_id=en.id AND ($1=$2 OR en.protocol_version>=$3)
+ WHERE r.node_id=$2 AND nn.ingress_enabled ORDER BY r.id`, nodeID, logicalID, pb.NodeServersVersion)
 	if e != nil {
 		return nil, e
 	}
@@ -496,6 +510,10 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			v.Enabled = false
 		}
 		v.IngressNodeId = nodeID
+		if v.EgressGroupId < 0 {
+			// Negative IDs on the wire identify a node's server pool; positive IDs are legacy groups.
+			v.EgressNodeId, v.TunnelHost, v.TunnelPort, v.TunnelToken, v.TunnelProtocol = 0, "", 0, "", ""
+		}
 		// Older Agents cannot detect both PROXY header versions. Keep other rules
 		// and the update channel usable, but never downgrade an enabled receiver.
 		if v.ProxyAccept == "auto" && r.ProtocolVersion < 10 {
@@ -515,7 +533,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		return nil, e
 	}
 	if out.Node.TunnelExitEnabled {
-		rows, e = tx.Query(ctx, `SELECT l.ingress_node_id,l.token FROM node_tunnel_links l JOIN nodes ingress ON ingress.id=l.ingress_node_id AND ingress.ingress_enabled WHERE l.egress_node_id=$1 ORDER BY l.ingress_node_id`, nodeID)
+		rows, e = tx.Query(ctx, `SELECT ingress_server_id,token FROM server_tunnel_links WHERE egress_server_id=$1 AND (ingress_server_id=ingress_node_id OR $2) ORDER BY ingress_server_id`, nodeID, r.ProtocolVersion >= pb.NodeServersVersion)
 		if e != nil {
 			return nil, e
 		}
@@ -532,7 +550,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		if e != nil {
 			return nil, e
 		}
-		rows, e = tx.Query(ctx, `SELECT r.id,r.node_id,r.targets,r.user_id,u.quota_epoch,COALESCE(extract(epoch FROM LEAST(u.expires_at,u.next_reset_at))::bigint,0),r.protocol FROM rules r JOIN user_entitlements u ON u.id=r.user_id JOIN user_nodes ingress ON ingress.user_id=r.user_id AND ingress.node_id=r.node_id JOIN rule_outbound_routes outbound ON outbound.rule_id=r.id WHERE outbound.egress_node_id=$1 AND EXISTS(SELECT 1 FROM nodes source WHERE source.id=r.node_id AND source.ingress_enabled) AND r.enabled AND u.enabled AND (u.expires_at IS NULL OR u.expires_at>now()) ORDER BY r.id`, nodeID)
+		rows, e = tx.Query(ctx, `SELECT r.id,l.ingress_server_id,r.targets,r.user_id,u.quota_epoch,COALESCE(extract(epoch FROM LEAST(u.expires_at,u.next_reset_at))::bigint,0),r.protocol FROM rules r JOIN user_entitlements u ON u.id=r.user_id JOIN user_nodes ingress ON ingress.user_id=r.user_id AND ingress.node_id=r.node_id JOIN rule_server_routes outbound ON outbound.rule_id=r.id JOIN server_tunnel_links l ON l.ingress_node_id=r.node_id AND l.egress_server_id=outbound.server_id WHERE outbound.server_id=$1 AND (l.ingress_server_id=l.ingress_node_id OR $2) AND r.enabled AND u.enabled AND (u.expires_at IS NULL OR u.expires_at>now()) ORDER BY r.id,l.ingress_server_id`, nodeID, r.ProtocolVersion >= pb.NodeServersVersion)
 		if e != nil {
 			return nil, e
 		}
@@ -558,7 +576,7 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			return nil, e
 		}
 	}
-	if e = appendTLSInboundControl(ctx, tx, nodeID, out); e != nil {
+	if e = appendTLSInboundControl(ctx, tx, logicalID, out); e != nil {
 		return nil, e
 	}
 	for _, rule := range out.Rules {

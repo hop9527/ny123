@@ -122,7 +122,9 @@ func appendTLSControl(ctx context.Context, tx pgx.Tx, nodeID int64, out *pb.Cont
 		out.Node.Tls.ServerName = ""
 		out.Node.Tls.Challenges = nil
 	}
-	rows, err := tx.Query(ctx, "SELECT domain,token,key_authorization,revision,extract(epoch FROM expires_at)::bigint FROM node_acme_challenges WHERE node_id=$1 AND inbound_id IS NULL AND expires_at>now()", nodeID)
+	rows, err := tx.Query(ctx, `SELECT c.domain,c.token,c.key_authorization,c.revision,extract(epoch FROM c.expires_at)::bigint
+ FROM nodes s JOIN node_acme_challenges c ON c.node_id=COALESCE(s.parent_node_id,s.id)
+ WHERE s.id=$1 AND c.inbound_id IS NULL AND c.expires_at>now()`, nodeID)
 	if err != nil {
 		return err
 	}

@@ -22,6 +22,9 @@ import (
 // requests still require a live rule grant and the normal tunnel credentials.
 const tunnelHealthTarget = "@nekopass-health-v1"
 
+// A legacy group member weight and its server weight can each be up to 1000.
+const maxEgressPeerWeight = 1_000_000
+
 var errTunnelTarget = errors.New("tunnel target unavailable")
 
 // An exit that refuses a stream with its signed capacity answer is busy rather
@@ -157,7 +160,7 @@ func (m *egressManager) update(rules []*pb.Rule) {
 			if s.health[key] == nil {
 				s.health[key] = &groupHealth{}
 			}
-			prepared[r] = append(prepared[r], egressCandidate{v, key, int64(max(1, min(p.Weight, 1000))), p.Standby})
+			prepared[r] = append(prepared[r], egressCandidate{v, key, int64(max(1, min(p.Weight, maxEgressPeerWeight))), p.Standby})
 			candidates[key] = append(candidates[key], v)
 			interval := time.Duration(max(2, r.HealthIntervalSeconds)) * time.Second
 			// Keep an existing representative while its grant remains present.
@@ -225,7 +228,7 @@ func (m *egressManager) choose(r *pb.Rule, clientIP string, excluded map[string]
 	if prepared == nil {
 		for _, p := range r.EgressPeers {
 			v := peerRule(r, p)
-			prepared = append(prepared, egressCandidate{v, peerKey(v), int64(max(1, min(p.Weight, 1000))), p.Standby})
+			prepared = append(prepared, egressCandidate{v, peerKey(v), int64(max(1, min(p.Weight, maxEgressPeerWeight))), p.Standby})
 		}
 	}
 	healthy := false

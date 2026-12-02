@@ -14,28 +14,30 @@ import (
 func TestAdminNodeStatusInventory(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := t.Context()
-	addGroup := func() int64 {
+	addServer := func(parent *int64, weight, heartbeatAge, probeAge int) int64 {
 		var id int64
-		if err := f.p.QueryRow(ctx, "INSERT INTO node_groups(name) VALUES($1) RETURNING id", Secret()).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM node_groups WHERE id=$1", id) })
-		return id
-	}
-	addServer := func(heartbeatAge, probeAge int) int64 {
-		var id int64
-		err := f.p.QueryRow(ctx, `INSERT INTO nodes(name, token_hash, last_seen, probe, probe_received_at, probe_interval_seconds)
-			VALUES($1, $2, now()-make_interval(secs=>$3), '{"cpu_ready":true,"cpu_percent":42}',
-				now()-make_interval(secs=>$4), 5) RETURNING id`, Secret(), Secret(), heartbeatAge, probeAge).Scan(&id)
+		err := f.p.QueryRow(ctx, `INSERT INTO nodes(name, token_hash, last_seen, probe, probe_received_at, probe_interval_seconds, parent_node_id, server_weight)
+			VALUES($1, $2, CASE WHEN $3::int >= 0 THEN now()-make_interval(secs=>$3) END, '{"cpu_ready":true,"cpu_percent":42}',
+			now()-make_interval(secs=>$4), 5, $5, $6) RETURNING id`, Secret(), Secret(), heartbeatAge, probeAge, parent, weight).Scan(&id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", id) })
 		return id
 	}
-	group, empty := addGroup(), addGroup()
-	fresh, stale, offline := addServer(0, 0), addServer(0, 60), addServer(60, 0)
-	if _, err := f.p.Exec(ctx, "INSERT INTO node_group_members(group_id,node_id,role) VALUES($1,$2,'active'),($1,$3,'standby')", group, fresh, stale); err != nil {
+	parent := addServer(nil, 3, 0, 0)
+	stale := addServer(&parent, 9, 0, 60)
+	offline := addServer(nil, 1, 60, 0)
+	pending := addServer(nil, 1, -1, 60)
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET terminal_url='https://console.example.test/terminal' WHERE id=$1", stale); err != nil {
+		t.Fatal(err)
+	}
+	var planGroup int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO node_groups(name) VALUES($1) RETURNING id", Secret()).Scan(&planGroup); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM node_groups WHERE id=$1", planGroup) })
+	if _, err := f.p.Exec(ctx, "INSERT INTO node_group_members(group_id,node_id) VALUES($1,$2),($1,$3)", planGroup, parent, offline); err != nil {
 		t.Fatal(err)
 	}
 	const endpoint = "admin/node-status"
@@ -46,38 +48,44 @@ func TestAdminNodeStatusInventory(t *testing.T) {
 	if strings.Contains(w.Body.String(), `"token"`) || strings.Contains(w.Body.String(), `"token_hash"`) {
 		t.Fatal("inventory returned credentials")
 	}
+	if strings.Contains(w.Body.String(), "console.example.test") || strings.Contains(w.Body.String(), `"terminal_url"`) {
+		t.Fatal("inventory returned a raw terminal URL")
+	}
 	type member struct {
-		ID      int64
-		Role    string
-		Online  bool
-		Metrics map[string]any
+		ID                 int64
+		Bound              bool
+		Weight             int
+		TerminalConfigured bool `json:"terminal_configured"`
+		Online             bool
+		Metrics            map[string]any
 	}
 	var result []struct {
-		ID      *int64
+		ID      int64
 		Servers []member
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	var foundMembers, foundEmpty, foundUnassigned bool
-	for _, g := range result {
-		switch {
-		case g.ID == nil:
-			for _, s := range g.Servers {
-				if s.ID == offline {
-					foundUnassigned = !s.Online && s.Metrics == nil
-				}
+	var foundMembers, foundOffline, foundPending bool
+	for _, node := range result {
+		switch node.ID {
+		case parent:
+			if len(node.Servers) != 2 {
+				t.Fatalf("node has %d servers", len(node.Servers))
 			}
-		case *g.ID == empty:
-			foundEmpty = g.Servers != nil && len(g.Servers) == 0
-		case *g.ID == group && len(g.Servers) == 2:
-			a, b := g.Servers[0], g.Servers[1]
-			foundMembers = a.ID == fresh && a.Online && a.Metrics["cpu_percent"] == float64(42) &&
-				b.ID == stale && b.Online && b.Role == "standby" && b.Metrics == nil
+			a, b := node.Servers[0], node.Servers[1]
+			foundMembers = a.ID == parent && a.Bound && a.Online && a.Weight == 3 && a.Metrics["cpu_percent"] == float64(42) &&
+				!a.TerminalConfigured && b.ID == stale && b.Bound && b.Online && b.Weight == 9 && b.Metrics == nil && b.TerminalConfigured
+		case offline:
+			foundOffline = len(node.Servers) == 1 && node.Servers[0].Bound && !node.Servers[0].Online && node.Servers[0].Metrics == nil
+		case pending:
+			foundPending = len(node.Servers) == 1 && !node.Servers[0].Bound && !node.Servers[0].Online && node.Servers[0].Metrics == nil
+		case stale:
+			t.Fatal("physical member appeared as its own node")
 		}
 	}
-	if !foundMembers || !foundEmpty || !foundUnassigned {
-		t.Fatalf("group members=%v, empty group=%v, unassigned offline server=%v", foundMembers, foundEmpty, foundUnassigned)
+	if !foundMembers || !foundOffline || !foundPending {
+		t.Fatalf("members=%v, offline=%v, pending=%v", foundMembers, foundOffline, foundPending)
 	}
 }
 

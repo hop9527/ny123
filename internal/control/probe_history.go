@@ -246,7 +246,8 @@ func (s *Server) nodeProbeHistory(w http.ResponseWriter, r *http.Request) {
 	var allowed bool
 	err := s.Pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM user_entitlements u JOIN plans p ON p.id=u.plan_id AND p.enabled
  JOIN user_node_groups ug ON ug.user_id=u.id JOIN node_groups g ON g.id=ug.group_id AND g.enabled JOIN node_group_members m ON m.group_id=g.id
- WHERE u.id=$1 AND u.enabled AND (u.expires_at IS NULL OR u.expires_at>now()) AND m.node_id=$2)`, current(r).ID, id).Scan(&allowed)
+ JOIN nodes server ON server.id=$2 AND coalesce(server.parent_node_id,server.id)=m.node_id
+ WHERE u.id=$1 AND u.enabled AND (u.expires_at IS NULL OR u.expires_at>now()))`, current(r).ID, id).Scan(&allowed)
 	if err != nil {
 		s.dbError(w, err)
 		return

@@ -123,7 +123,7 @@ func (s *Server) nodeProtocols(w http.ResponseWriter, r *http.Request) {
 	var config NodeProtocolsInput
 	data, _ := json.Marshal(v)
 	_ = json.Unmarshal(data, &config)
-	rows, err := s.Pool.Query(r.Context(), "SELECT id,name,ingress_enabled FROM nodes WHERE id<>$1 AND ingress_enabled ORDER BY id", id)
+	rows, err := s.Pool.Query(r.Context(), "SELECT id,name,ingress_enabled FROM nodes WHERE id<>$1 AND parent_node_id IS NULL AND ingress_enabled ORDER BY id", id)
 	if err != nil {
 		s.dbError(w, err)
 		return

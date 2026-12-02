@@ -1,20 +1,23 @@
-import type {RuleNode,RuleEgressGroup} from './api'
+import type {RuleNode} from './api'
 export type EgressOption={value:string;name:string;kind:'node'|'group'|'direct';hint?:string;serverCount?:number;strategy?:string}
 export const egressValue=(node=0,group=0)=>group?`group:${group}`:`node:${node}`
 export function splitEgress(value:string){const [kind,id]=value.split(':');return {egress_node_id:kind==='node'?Number(id)||0:0,egress_group_id:kind==='group'?Number(id)||0:0}}
-export function egressChoices(nodes:RuleNode[],groups:RuleEgressGroup[],ingress:number,protocol:string):EgressOption[]{
- const entry=nodes.find(n=>n.id===ingress)
- const multiplier=(n:RuleNode)=>Math.round((Number(entry?.ingress_multiplier??1)+Number(n.egress_multiplier??0))*10000)/10000
- const available=nodes.filter(n=>n.id!==ingress&&n.tunnel_exit_enabled&&n.allowed_ingress_ids.includes(ingress)&&(!n.tunnel_protocol.endsWith('_udp')||protocol==='udp'))
- const ids=new Set(available.map(n=>n.id))
- return [
-  ...(entry?.allow_direct?[{value:'node:0',name:'#0 不使用隧道，直接转发',kind:'direct' as const,hint:entry.ingress_multiplier!=null?`${Number(entry.ingress_multiplier)} 倍`:undefined}]:[]),
-  ...groups.filter(g=>g.node_ids.some(id=>ids.has(id))).map(g=>{
-   const peers=available.filter(n=>g.node_ids.includes(n.id))
-   const rates=peers.map(multiplier),low=Math.min(...rates),high=Math.max(...rates)
-   const hint=peers.every(n=>n.egress_multiplier!=null)?`${low===high?low:`${low}–${high}`} 倍（按实际出口）`:undefined
-   return {value:egressValue(0,g.id),name:g.name,kind:'group' as const,hint,serverCount:peers.length,strategy:g.strategy}
-  }),
-  ...available.map(n=>({value:egressValue(n.id),name:n.name,kind:'node' as const,hint:n.egress_multiplier!=null?`${multiplier(n)} 倍`:undefined})),
- ]
+export function egressChoices(nodes: RuleNode[], ingress: number, protocol: string): EgressOption[] {
+  const entry = nodes.find(node => node.id === ingress)
+  const choices: EgressOption[] = []
+  if (entry?.allow_direct) {
+    choices.push({ value: egressValue(), name: '#0 不使用隧道，直接转发', kind: 'direct',
+      hint: entry.ingress_multiplier != null ? `${Number(entry.ingress_multiplier)} 倍` : undefined })
+  }
+  for (const node of nodes) {
+    if (node.id === ingress || !node.tunnel_exit_enabled || !node.allowed_ingress_ids.includes(ingress)) continue
+    if (protocol !== 'udp' && node.tunnel_protocol.endsWith('_udp')) continue
+    const multiplier = Math.round((Number(entry?.ingress_multiplier ?? 1) + Number(node.egress_multiplier ?? 0)) * 10000) / 10000
+    choices.push({
+      value: egressValue(node.id), name: node.name, kind: 'node',
+      serverCount: node.server_count ?? 1, strategy: node.server_strategy,
+      hint: node.egress_multiplier != null ? `${multiplier} 倍` : undefined,
+    })
+  }
+  return choices
 }

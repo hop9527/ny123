@@ -46,6 +46,7 @@ const routes: RouteRecordRaw[] = [
   page('/admin/nodes/:id([1-9]\\d*)/ip-recovery', '节点自动换 IP', 'nodes', () => import('./views/AdminNodeIPRecoveryView.vue')),
   page('/admin/nodes/:id([1-9]\\d*)/protocols', '节点传输协议', 'nodes', () => import('./views/AdminNodeProtocolsView.vue')),
   page('/admin/settings', '系统设置', 'settings', () => import('./views/AdminSettingsView.vue')),
+  page('/admin/nodes/:id([1-9]\\d*)/servers/:serverID([1-9]\\d*)/terminal', '服务器终端', 'node_status', () => import('./views/AdminServerTerminalView.vue')),
 ]
 
 export const router = createRouter({

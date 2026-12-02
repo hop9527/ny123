@@ -17,7 +17,7 @@ const server=http.createServer((req,res)=>{
  res.setHeader('Content-Type',types[path.extname(file)]||'application/octet-stream');fs.createReadStream(file).pipe(res);
 });
 const profile={id:2,username:'fixture@example.test',plan_id:1,plan_name:'fixture',plan_enabled:true,node_ids:[10,11,20],quota_bytes:-1,traffic_bytes:10,max_rules:0,max_connections:0,rule_speed_mbps:0,rule_ip_limit:0,rule_connection_limit:0,rule_count:4,expires_at:null};
-const nodes=[{id:10,name:'入口一',deny_udp_ingress_creation:true,ingress_enabled:true,allow_direct:true,tunnel_exit_enabled:false,tunnel_protocol:'plain_tcp',allowed_ingress_ids:[],public_address:'entry.example.test',port_min:1024,port_max:65535},{id:11,name:'入口二',deny_udp_ingress_creation:true,ingress_enabled:true,allow_direct:true,tunnel_exit_enabled:false,tunnel_protocol:'plain_tcp',allowed_ingress_ids:[],public_address:'entry2.example.test',port_min:1024,port_max:65535},{id:20,name:'出口',ingress_enabled:false,allow_direct:false,tunnel_exit_enabled:true,tunnel_protocol:'plain_tcp',allowed_ingress_ids:[10,11],public_address:'exit.example.test'}];
+const nodes=[{id:10,name:'入口一',deny_udp_ingress_creation:true,ingress_enabled:true,allow_direct:true,tunnel_exit_enabled:false,tunnel_protocol:'plain_tcp',allowed_ingress_ids:[],public_address:'entry.example.test',port_min:1024,port_max:65535},{id:11,name:'入口二',deny_udp_ingress_creation:true,ingress_enabled:true,allow_direct:true,tunnel_exit_enabled:false,tunnel_protocol:'plain_tcp',allowed_ingress_ids:[],public_address:'entry2.example.test',port_min:1024,port_max:65535},{id:20,name:'出口',server_count:2,server_strategy:'round_robin',ingress_enabled:false,allow_direct:false,tunnel_exit_enabled:true,tunnel_protocol:'plain_tcp',allowed_ingress_ids:[10,11],public_address:'exit.example.test'}];
 const rules=[1,2,3,4].map(id=>({id,user_id:2,node_id:10,node_name:'入口一',egress_node_id:20,egress_node_name:'出口',protocol:id===3?'udp':'tcp',name:'rule-'+id,listen_port:id===4?443:20000+id,targets:['target.example.test:443'],group_id:0,group_name:'',balance:'random',proxy_accept:'off',proxy_send:'v2',proxy_trusted_cidrs:[],enabled:true,public_address:'entry.example.test',traffic_bytes:100,status:'active',tls_inbound_id:id===4?7:0,sni_names:id===4?['a.example.test']:[],tls_alpn:[],origin_tls:{enabled:false},sync_error:'',speed_mbps:0,ip_limit:0,connection_limit:0}));
 
 (async()=>{
@@ -86,10 +86,10 @@ const rules=[1,2,3,4].map(id=>({id,user_id:2,node_id:10,node_name:'入口一',eg
    await advanced(dlg);assert.equal(await dlg.getByTestId('batch-rule-proxy-accept').locator('input').first().isDisabled(),true);
    await option(dlg,'batch-rule-balance','最少连接');await dlg.getByRole('button',{name:'确定',exact:true}).click();await dlg.waitFor({state:'hidden'});
    assert.deepEqual(calls.at(-1).body,{ids:[4],action:'edit',patch:{balance:'least_connections'}});
-   await select([0,1]);dlg=await open();await option(dlg,'batch-rule-egress','出口节点组');
-   assert.equal(await dlg.getByTestId('batch-rule-egress').locator('.is-group .ui-icon').count(),1);
+   await select([0,1]);dlg=await open();await option(dlg,'batch-rule-egress','出口');
+   assert.equal(await dlg.getByTestId('batch-rule-egress').locator('.is-node .ui-icon').count(),1);
    await dlg.getByRole('button',{name:'确定',exact:true}).click();await dlg.waitFor({state:'hidden'});
-   assert.deepEqual(calls.at(-1).body,{ids:[1,2],action:'edit',patch:{egress_group_id:20}});
+   assert.deepEqual(calls.at(-1).body,{ids:[1,2],action:'edit',patch:{egress_node_id:20}});
    assert.deepEqual(errors,[]);console.log('PASS browser batch edit, zero/false, clear/omit, polling, pause, mixed UDP, shared TLS; managed='+managed);
    await context.close();
   }

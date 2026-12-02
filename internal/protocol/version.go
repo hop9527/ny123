@@ -1,7 +1,10 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 40
+const CurrentVersion int32 = 41
+
+// NodeServersVersion exits distinguish identical rule IDs on different ingress servers.
+const NodeServersVersion int32 = 41
 
 // IPHashVersion ingress agents can route by source IP to targets and exit peers.
 const IPHashVersion int32 = 40

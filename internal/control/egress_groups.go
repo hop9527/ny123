@@ -85,7 +85,8 @@ func appendGroupDrafts(ctx context.Context, tx pgx.Tx, out *pb.ControlMessage) (
 		interval, failures, successes int32
 	}
 	groups := map[int64]groupPolicy{}
-	rows, err := tx.Query(ctx, `SELECT id,strategy,health_interval_seconds,health_failures,health_successes FROM node_groups WHERE id=ANY($1::bigint[])`, groupIDs)
+	rows, err := tx.Query(ctx, `SELECT id,strategy,health_interval_seconds,health_failures,health_successes FROM node_groups WHERE id=ANY($1::bigint[])
+ UNION ALL SELECT -n.id,n.server_strategy,5,3,2 FROM unnest($1::bigint[]) AS p(id) JOIN nodes n ON n.id=-p.id WHERE p.id<0`, groupIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +111,12 @@ func appendGroupDrafts(ctx context.Context, tx pgx.Tx, out *pb.ControlMessage) (
 		r.HealthFailures = g.failures
 		r.HealthSuccesses = g.successes
 	}
-	rows, err = tx.Query(ctx, `SELECT o.rule_id,n.id,n.tunnel_public_host,n.tunnel_listen_port,l.token,n.tunnel_protocol,o.weight,o.role='standby' FROM rule_outbound_routes o JOIN rules r ON r.id=o.rule_id JOIN nodes n ON n.id=o.egress_node_id JOIN node_tunnel_links l ON l.ingress_node_id=r.node_id AND l.egress_node_id=n.id WHERE o.rule_id=ANY($1::bigint[]) AND n.protocol_version>=24 ORDER BY o.rule_id,n.id`, ruleIDs)
+	rows, err = tx.Query(ctx, `SELECT o.rule_id,n.id,ep.host,n.tunnel_listen_port,l.token,n.tunnel_protocol,o.weight,o.role='standby'
+ FROM rule_server_routes o JOIN nodes n ON n.id=o.server_id
+ JOIN server_tunnel_links l ON l.ingress_server_id=$2 AND l.egress_server_id=n.id
+ JOIN node_server_endpoints ep ON ep.server_id=n.id
+ WHERE o.rule_id=ANY($1::bigint[]) AND n.protocol_version>=24 AND (l.ingress_server_id=l.ingress_node_id OR n.protocol_version>=$3)
+ ORDER BY o.rule_id,n.id`, ruleIDs, out.Node.NodeId, pb.NodeServersVersion)
 	if err != nil {
 		return nil, err
 	}

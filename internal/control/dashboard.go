@@ -142,12 +142,17 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, probeLocation)
 	out := dashboardResponse{Generated: now, Timezone: "Asia/Shanghai", Range: period, Unit: "mbps", Traffic: []dashboardTrafficPoint{}, Nodes: []dashboardNode{}, Orders: []dashboardOrder{}, Host: dashboardPublicProbe(s.panelProbe.Load())}
 	v := &out.Stats
-	err = tx.QueryRow(ctx, `SELECT
+	err = tx.QueryRow(ctx, `WITH node_state AS (
+ SELECT n.enabled, EXISTS(SELECT 1 FROM nodes m WHERE coalesce(m.parent_node_id,m.id)=n.id AND m.enabled
+  AND m.last_seen>$1::timestamptz-interval '12 seconds') AS online
+ FROM nodes n WHERE n.parent_node_id IS NULL
+ ) SELECT
  (SELECT count(*) FROM users),(SELECT count(*) FROM users WHERE created_at>=$2 AND created_at<=$1),
- (SELECT count(*) FROM nodes),(SELECT count(*) FROM nodes WHERE enabled),
- (SELECT count(*) FROM nodes WHERE enabled AND last_seen>$1::timestamptz-interval '12 seconds'),
- (SELECT count(*) FROM nodes WHERE enabled AND (last_seen IS NULL OR last_seen<=$1::timestamptz-interval '12 seconds')),
- (SELECT count(*) FROM rules),COALESCE((SELECT LEAST(COALESCE(sum(active_connections)::numeric,0),9223372036854775807)::bigint FROM nodes WHERE enabled AND last_seen>$1::timestamptz-interval '12 seconds'),0),
+ (SELECT count(*) FROM node_state),(SELECT count(*) FROM node_state WHERE enabled),
+ (SELECT count(*) FROM node_state WHERE enabled AND online),(SELECT count(*) FROM node_state WHERE enabled AND NOT online),
+ (SELECT count(*) FROM rules),(SELECT LEAST(COALESCE(sum(m.active_connections),0),9223372036854775807)::bigint
+  FROM nodes m JOIN nodes n ON n.id=coalesce(m.parent_node_id,m.id)
+  WHERE n.enabled AND m.enabled AND m.last_seen>$1::timestamptz-interval '12 seconds'),
  COALESCE((SELECT LEAST(COALESCE(sum(amount_cents)::numeric,0),9223372036854775807)::bigint FROM shop_orders WHERE kind='recharge' AND status='paid' AND paid_at>=$2 AND paid_at<=$1),0),
  (SELECT count(*) FROM shop_orders WHERE kind='recharge' AND status='paid' AND paid_at>=$2 AND paid_at<=$1),
  (SELECT count(*) FROM tickets WHERE status='waiting_staff'),(SELECT count(*) FROM tickets WHERE status='waiting_staff' AND priority='high'),
@@ -191,10 +196,15 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
-	rows, err = tx.Query(ctx, `SELECT n.id,n.name,n.enabled,COALESCE(n.enabled AND n.last_seen>$1::timestamptz-interval '12 seconds',false),n.probe,n.probe_received_at,n.probe_interval_seconds,COALESCE(h.history,'[]'::jsonb)
- FROM (SELECT * FROM nodes ORDER BY (enabled AND (last_seen IS NULL OR last_seen<=$1::timestamptz-interval '12 seconds')) DESC,enabled DESC,name,id LIMIT 5) n
+	rows, err = tx.Query(ctx, `WITH servers AS (
+ SELECT m.id,m.name,(m.enabled AND owner.enabled) AS enabled,
+  COALESCE(m.enabled AND owner.enabled AND m.last_seen>$1::timestamptz-interval '12 seconds',false) AS online,
+  m.probe,m.probe_received_at,m.probe_interval_seconds
+ FROM nodes m JOIN nodes owner ON owner.id=coalesce(m.parent_node_id,m.id)
+ ) SELECT n.id,n.name,n.enabled,n.online,n.probe,n.probe_received_at,n.probe_interval_seconds,COALESCE(h.history,'[]'::jsonb)
+ FROM (SELECT * FROM servers ORDER BY (enabled AND NOT online) DESC,enabled DESC,name,id LIMIT 5) n
  LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('at',floor(extract(epoch FROM reported_at))::bigint,'cpu',cpu_percent,'memory',memory_percent,'disk',disk_percent,'disk_read',disk_read_bytes_per_second,'disk_write',disk_write_bytes_per_second) ORDER BY reported_at) AS history FROM (SELECT * FROM node_probe_history WHERE node_id=n.id AND reported_at>$1::timestamptz-interval '10 minutes' ORDER BY reported_at DESC LIMIT 24) p) h ON true
- ORDER BY (n.enabled AND (n.last_seen IS NULL OR n.last_seen<=$1::timestamptz-interval '12 seconds')) DESC,n.enabled DESC,n.name,n.id`, now)
+ ORDER BY (n.enabled AND NOT n.online) DESC,n.enabled DESC,n.name,n.id`, now)
 	if err != nil {
 		s.dbError(w, err)
 		return

@@ -9,6 +9,58 @@ security:
   - session: []
   - httpSession: []
 paths:
+  /admin/nodes/{id}/servers:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      summary: List physical servers attached to this node, including its original server
+      responses:
+        '200': {description: 'Node id, name, strategy and servers with physical ID, enrollment state, weight and addresses'}
+    post:
+      summary: Add a server with its own agent identity to this node
+      requestBody: {$ref: '#/components/requestBodies/NodeServer'}
+      responses:
+        '200': {description: 'Physical server ID. Use its install-command endpoint to enroll this machine.'}
+  /admin/nodes/{id}/servers/{serverID}:
+    parameters: [{$ref: '#/components/parameters/ID'}, {$ref: '#/components/parameters/ServerID'}]
+    put:
+      summary: Update an additional server's name, endpoints, local enablement and weight
+      requestBody: {$ref: '#/components/requestBodies/NodeServer'}
+      responses:
+        '200': {description: Physical server saved}
+  /admin/nodes/{id}/servers/strategy:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      summary: Set scheduling across this node's exit servers
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {type: object, required: [strategy], properties: {strategy: {type: string, enum: [round_robin, least_connections, random, ip_hash]}}}}
+      responses:
+        '200': {description: Strategy saved}
+  /admin/nodes/{id}/servers/{serverID}/weight:
+    parameters: [{$ref: '#/components/parameters/ID'}, {$ref: '#/components/parameters/ServerID'}]
+    put:
+      summary: Change one physical server's scheduling weight
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {type: object, required: [weight], properties: {weight: {type: integer, minimum: 1, maximum: 1000}}}}
+      responses:
+        '200': {description: Weight saved}
+  /admin/nodes/{id}/servers/{serverID}/terminal:
+    parameters: [{$ref: '#/components/parameters/ID'}, {$ref: '#/components/parameters/ServerID'}]
+    get:
+      summary: Read this physical server's authorized web console address using an administrator session
+      responses:
+        '200': {description: Node name, server name and configured terminal URL}
+    put:
+      summary: Set or clear the stable HTTPS terminal address for this member
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {type: object, required: [url], properties: {url: {type: string, maxLength: 2048}}}}
+      responses:
+        '200': {description: Updated member console address}
   /tls-inbounds:
     get:
       summary: Shared TLS listener choices authorized for the current user
@@ -1086,10 +1138,10 @@ paths:
         '200': {description: 'Array of id, name, strategy and eligible member node_ids; filter by ingress links and business protocol when selecting'}
   /admin/node-status:
     get:
-      summary: Administrator view of servers grouped by node group
+      summary: Physical servers attached to each managed node
       responses:
         '200':
-          description: Ordered groups with id, name, enabled and servers. Unassigned servers appear under a null group id. Servers include the group role, configured addresses, last reported public addresses (reported_ipv4 and reported_ipv6), authenticated direct connection source (peer_ip) when available, heartbeat time, live metrics and today's reported interface traffic in UTC+8. Metrics are null when disabled, offline or stale.
+          description: Each node includes id, name, enabled and servers. The original server comes first and retains its node ID. Each server has its own id, weight, bound status, terminal_configured flag, configured and observed addresses, heartbeat, live metrics and today's interface traffic in UTC+8. Never-connected servers are marked bound=false. Metrics are null when disabled, offline or stale.
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
   /node-status:
@@ -1097,7 +1149,7 @@ paths:
       summary: User probe grouped by allowed plan node groups; no address or admin configuration fields
       responses:
         '200':
-          description: Flat array grouped by group_id; stale metrics are null
+          description: One entry per authorized node and plan group. Measurements and traffic are from the selected physical server. Stale metrics are null.
           content:
             application/json:
               schema:
@@ -1114,6 +1166,9 @@ paths:
                     updated_at: {type: string, format: date-time, nullable: true}
                     first_connected_at: {type: string, format: date-time, nullable: true}
                     last_report_at: {type: string, format: date-time, nullable: true}
+                    probe_server_id: {type: integer, format: int64, description: Use this physical server ID to request its probe history.}
+                    server_number: {type: integer, description: Position of the sampled server in this node.}
+                    server_count: {type: integer}
                     uptime_seconds: {type: integer, format: int64}
                     uptime_ready: {type: boolean}
                     traffic_ready: {type: boolean}
@@ -1126,7 +1181,7 @@ paths:
     parameters:
       - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
     get:
-      summary: Recent probe history for a node authorized to the current user
+      summary: Recent physical server probe history within a node authorized to the current user
       responses:
         '200':
           description: Up to 120 samples in chronological order; unknown values are null
@@ -1385,6 +1440,7 @@ components:
       description: Short-lived one-use node-specific credential; not a management API key
   parameters:
     ID: {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+    ServerID: {name: serverID, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
   responses:
     Error:
       description: JSON error
@@ -1395,6 +1451,19 @@ components:
             properties:
               error: {type: string}
   requestBodies:
+    NodeServer:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string}
+              weight: {type: integer, minimum: 1, maximum: 1000, default: 1}
+              public_address: {type: string}
+              tunnel_public_host: {type: string, description: Explicit address reachable from the ingress, preferred over reported IP}
+              enabled: {type: boolean, default: true}
     Group:
       required: true
       content:

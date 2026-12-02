@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"strings"
@@ -33,6 +34,94 @@ func TestDashboardHourlySplitsPreserveBytesAndBoundStorage(t *testing.T) {
 	}
 	if len(splitDashboardHours(end, end, 1, 1)) != 0 {
 		t.Fatal("zero duration manufactured a rate")
+	}
+}
+
+func TestNodeAvailabilityAcrossServers(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+	dashboard := func() dashboardStats {
+		t.Helper()
+		w := f.request(f.admin, "admin/dashboard", "GET", nil)
+		securityStatus(t, w, 200)
+		var d dashboardResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+		return d.Stats
+	}
+	baseline := dashboard()
+	add := func(parent any, enabled, online bool, connections, cpu int) int64 {
+		t.Helper()
+		var id int64
+		err := f.p.QueryRow(ctx, `INSERT INTO nodes(name,token_hash,parent_node_id,enabled,last_seen,active_connections,probe,probe_received_at)
+		 VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() ELSE now()-interval '1 day' END,$6,
+		 jsonb_build_object('cpu_ready',true,'cpu_percent',$7::int),now()) RETURNING id`, Secret(), Secret(), parent, enabled, online, connections, cpu).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", id) })
+		return id
+	}
+	root := add(nil, true, false, 4, 10)
+	child := add(root, true, true, 5, 80)
+	add(root, false, true, 11, 50)
+	disabled := add(nil, false, false, 12, 60)
+	other := add(disabled, true, true, 13, 70)
+	d := dashboard()
+	if d.Nodes != baseline.Nodes+2 || d.EnabledNodes != baseline.EnabledNodes+1 || d.OnlineNodes != baseline.OnlineNodes+1 ||
+		d.OfflineNodes != baseline.OfflineNodes || d.Connections != baseline.Connections+5 {
+		t.Fatalf("wrong dashboard membership counts before=%+v after=%+v", baseline, d)
+	}
+	testAuthorize(t, f.p, f.user, root)
+	type userNode struct {
+		ID           int64
+		Online       bool
+		ProbeServer  int64 `json:"probe_server_id"`
+		ServerNumber int   `json:"server_number"`
+		ServerCount  int   `json:"server_count"`
+		Metrics      *pb.Probe
+	}
+	status := func() userNode {
+		t.Helper()
+		w := f.request(f.user, "node-status", "GET", nil)
+		securityStatus(t, w, 200)
+		var list []userNode
+		if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list) != 1 || list[0].ID != root {
+			t.Fatal("wrong public node list", list, err)
+		}
+		return list[0]
+	}
+	n := status()
+	if !n.Online || n.ProbeServer != child || n.ServerNumber != 2 || n.ServerCount != 3 || n.Metrics.GetCpuPercent() != 80 {
+		t.Fatalf("public card did not sample the live server: %+v", n)
+	}
+	_, err := f.p.Exec(ctx, "INSERT INTO node_probe_history(node_id,reported_at,cpu_percent) VALUES($1,now(),80)", child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := func(actor, id int64, code int) string {
+		t.Helper()
+		w := f.request(actor, fmt.Sprintf("node-status/%d/history", id), "GET", nil)
+		securityStatus(t, w, code)
+		return w.Body.String()
+	}
+	if !strings.Contains(history(f.user, n.ProbeServer, 200), `"cpu":80`) {
+		t.Fatal("public graph did not select sampled server history")
+	}
+	history(f.other, child, 404)
+	history(f.user, other, 404)
+	if _, err = f.p.Exec(ctx, "UPDATE nodes SET last_seen=now() WHERE id=$1", root); err != nil {
+		t.Fatal(err)
+	}
+	if n = status(); !n.Online || n.ProbeServer != root || n.Metrics.GetCpuPercent() != 10 {
+		t.Fatalf("primary server did not resume reporting: %+v", n)
+	}
+	if _, err = f.p.Exec(ctx, "UPDATE nodes SET enabled=false WHERE id=$1", root); err != nil {
+		t.Fatal(err)
+	}
+	if n = status(); n.Online || n.Metrics != nil {
+		t.Fatal("disabled node appeared available through a member")
 	}
 }
 

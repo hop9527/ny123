@@ -21,6 +21,7 @@ type pageRoute struct {
 	admin     bool
 	userID    int64
 	nodeID    int64
+	serverID  int64
 }
 
 // WebFiles serves only the application document at the static root, even if the build is incomplete.
@@ -44,6 +45,13 @@ func resolvePage(path string) (pageRoute, bool) {
 		return pageRoute{admin: true}, true
 	}
 	parts := strings.Split(path, "/")
+	if len(parts) == 7 && parts[1] == "admin" && parts[2] == "nodes" && parts[4] == "servers" && parts[6] == "terminal" {
+		id, e := strconv.ParseInt(parts[3], 10, 64)
+		member, err := strconv.ParseInt(parts[5], 10, 64)
+		if e == nil && err == nil && id > 0 && member > 0 && strconv.FormatInt(id, 10) == parts[3] && strconv.FormatInt(member, 10) == parts[5] {
+			return pageRoute{admin: true, nodeID: id, serverID: member}, true
+		}
+	}
 	if len(parts) == 5 && parts[1] == "admin" && parts[2] == "nodes" && (parts[4] == "ddns" || parts[4] == "protocols" || parts[4] == "ip-recovery") {
 		id, err := strconv.ParseInt(parts[3], 10, 64)
 		if err == nil && id > 0 && strconv.FormatInt(id, 10) == parts[3] {
@@ -192,7 +200,8 @@ func (s *Server) pages(static http.Handler) http.Handler {
 		}
 		if route.nodeID > 0 {
 			var id int64
-			if err := s.Pool.QueryRow(r.Context(), "SELECT id FROM nodes WHERE id=$1", route.nodeID).Scan(&id); err != nil {
+			if err := s.Pool.QueryRow(r.Context(), `SELECT id FROM nodes WHERE ($2::bigint=0 AND id=$1)
+				OR (id=$2 AND coalesce(parent_node_id,id)=$1)`, route.nodeID, route.serverID).Scan(&id); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					pageError(w, r, 404, "节点不存在。")
 				} else {

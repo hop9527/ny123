@@ -373,18 +373,21 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, e)
 		return
 	}
-	rows, e := s.Pool.Query(r.Context(), `SELECT r.id,r.user_id,r.node_id,COALESCE(r.egress_node_id,0) AS egress_node_id,COALESCE(r.egress_group_id,0) AS egress_group_id,COALESCE(eg.name,'') AS egress_group_name,COALESCE(en.name,'') AS egress_node_name,COALESCE(en.tunnel_protocol,'') AS egress_tunnel_protocol,r.protocol,r.listen_host,COALESCE(ti.port,r.listen_port) AS listen_port,COALESCE(r.tls_inbound_id,0) AS tls_inbound_id,r.sni_names,r.tls_alpn,r.origin_tls,r.target_host,r.target_port,r.enabled,r.name,r.group_id,r.targets,r.balance,r.proxy_accept,r.proxy_send,r.proxy_trusted_cidrs,r.traffic_baseline,r.config_revision,u.rule_speed_bps/125000 AS speed_mbps,u.rule_ip_limit AS ip_limit,u.rule_connection_limit AS connection_limit,u.username,n.name AS node_name,n.public_address,n.last_seen,n.sync_error,n.applied_revision,
+	rows, e := s.Pool.Query(r.Context(), `SELECT r.id,r.user_id,r.node_id,COALESCE(r.egress_node_id,0) AS egress_node_id,COALESCE(r.egress_group_id,0) AS egress_group_id,COALESCE(eg.name,'') AS egress_group_name,COALESCE(exit_node.name,'') AS egress_node_name,COALESCE(exit_node.tunnel_protocol,'') AS egress_tunnel_protocol,r.protocol,r.listen_host,COALESCE(ti.port,r.listen_port) AS listen_port,COALESCE(r.tls_inbound_id,0) AS tls_inbound_id,r.sni_names,r.tls_alpn,r.origin_tls,r.target_host,r.target_port,r.enabled,r.name,r.group_id,r.targets,r.balance,r.proxy_accept,r.proxy_send,r.proxy_trusted_cidrs,r.traffic_baseline,r.config_revision,u.rule_speed_bps/125000 AS speed_mbps,u.rule_ip_limit AS ip_limit,u.rule_connection_limit AS connection_limit,u.username,entry.name AS node_name,entry.public_address,n.last_seen,n.sync_error,n.applied_revision,
  COALESCE(g.name,'') AS group_name,GREATEST(COALESCE((SELECT sum(t.traffic) FROM all_rule_usage t WHERE t.rule_id=r.id),0)::bigint-r.traffic_baseline,0) AS traffic_bytes,
  CASE WHEN NOT r.enabled THEN 'disabled' WHEN NOT u.account_enabled THEN 'user_disabled' WHEN u.plan_id IS NULL THEN 'no_plan' WHEN NOT u.plan_enabled THEN 'plan_disabled' WHEN u.expires_at<=now() THEN 'expired' WHEN NOT n.ingress_enabled OR NOT EXISTS(SELECT 1 FROM user_nodes un WHERE un.user_id=r.user_id AND un.node_id=r.node_id) OR (r.egress_node_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM user_nodes un WHERE un.user_id=r.user_id AND un.node_id=r.egress_node_id)) THEN 'unauthorized'
- WHEN r.egress_group_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM rule_outbound_routes o WHERE o.rule_id=r.id) THEN 'unauthorized'
- WHEN (r.balance='ip_hash' OR eg.strategy='ip_hash') AND n.protocol_version<$7 THEN 'upgrade_required'
- WHEN r.egress_group_id IS NOT NULL AND n.protocol_version<24 THEN 'upgrade_required'
- WHEN r.egress_group_id IS NOT NULL AND gc.compatible=0 THEN 'upgrade_required'
- WHEN r.egress_group_id IS NOT NULL AND gc.usable=0 AND gc.online_compatible>0 THEN 'bandwidth_required'
- WHEN n.protocol_version<25 AND r.egress_group_id IS NULL AND n.ingress_rate+COALESCE(en.egress_rate,0)<>10000 THEN 'upgrade_required'
- WHEN u.quota_bytes>=0 AND (r.egress_group_id IS NULL AND n.ingress_rate+COALESCE(en.egress_rate,0)>0 OR r.egress_group_id IS NOT NULL AND gc.free_usable=0) AND (u.quota_bytes<=u.traffic_base_bytes+COALESCE((SELECT sum(charged_bytes) FROM current_grants WHERE user_id=u.id),0) OR u.quota_bytes<u.traffic_base_bytes+COALESCE((SELECT sum(issued-released+unlimited_spent) FROM current_grants WHERE user_id=u.id),0)) THEN 'quota_exhausted'
- WHEN r.egress_group_id IS NOT NULL AND gc.online_usable=0 THEN 'offline'
-	 WHEN n.last_seen IS NULL OR n.last_seen<now()-interval '12 seconds' OR (en.id IS NOT NULL AND (en.last_seen IS NULL OR en.last_seen<now()-interval '12 seconds')) THEN 'offline'
+ WHEN (r.egress_node_id IS NOT NULL OR r.egress_group_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM rule_outbound_routes o WHERE o.rule_id=r.id) THEN 'unauthorized'
+ WHEN (r.balance='ip_hash' OR (eg.strategy='ip_hash' OR pool.enabled AND exit_node.server_strategy='ip_hash')) AND n.protocol_version<$7 THEN 'upgrade_required'
+ WHEN pool.enabled AND n.protocol_version<24 THEN 'upgrade_required'
+ WHEN pool.enabled AND gc.compatible=0 THEN 'upgrade_required'
+ WHEN pool.enabled AND gc.addressed=0 THEN 'offline'
+ WHEN pool.enabled AND gc.usable=0 AND gc.online_compatible>0 THEN 'bandwidth_required'
+ WHEN NOT pool.enabled AND en.id IS NOT NULL AND (single_endpoint.host='' OR en.tunnel_listen_port=0) THEN 'offline'
+ WHEN n.protocol_version<25 AND NOT pool.enabled AND n.ingress_rate+COALESCE(en.egress_rate,0)<>10000 THEN 'upgrade_required'
+ WHEN u.quota_bytes>=0 AND (NOT pool.enabled AND n.ingress_rate+COALESCE(en.egress_rate,0)>0 OR pool.enabled AND gc.free_usable=0) AND (u.quota_bytes<=u.traffic_base_bytes+COALESCE((SELECT sum(charged_bytes) FROM current_grants WHERE user_id=u.id),0) OR u.quota_bytes<u.traffic_base_bytes+COALESCE((SELECT sum(issued-released+unlimited_spent) FROM current_grants WHERE user_id=u.id),0)) THEN 'quota_exhausted'
+ WHEN pool.enabled AND gc.online_usable=0 THEN 'offline'
+	 WHEN NOT pool.enabled AND n.parent_node_id IS NOT NULL AND en.protocol_version<$8 THEN 'upgrade_required'
+ WHEN n.last_seen IS NULL OR n.last_seen<now()-interval '12 seconds' OR (en.id IS NOT NULL AND (en.last_seen IS NULL OR en.last_seen<now()-interval '12 seconds')) THEN 'offline'
 	 WHEN $3 AND (n.protocol_version<14 OR (en.id IS NOT NULL AND en.protocol_version<14)) THEN 'upgrade_required'
  WHEN (r.tls_inbound_id IS NOT NULL AND n.protocol_version<21) OR (r.origin_tls->>'enabled'='true' AND n.protocol_version<20) THEN 'upgrade_required'
  WHEN r.tls_inbound_id IS NULL AND n.tls_inbound_only AND r.protocol='tcp' THEN 'tls_required'
@@ -406,16 +409,26 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
  WHEN en.tunnel_protocol IN ('tls_tcp','plain_h2') AND (n.protocol_version<13 OR en.protocol_version<13) THEN 'upgrade_required'
 	 WHEN (n.sync_error<>'' OR COALESCE(en.sync_error,'')<>'') AND (n.protocol_version<$6 OR COALESCE(en.protocol_version,$6)<$6 OR EXISTS(SELECT 1 FROM unnest(string_to_array(n.sync_error,'; ')||string_to_array(COALESCE(en.sync_error,''),'; ')) AS part
 	  WHERE part<>'' AND (part!~'^((UDP |TLS )?rule|user) [0-9]+:' OR part~('^(UDP |TLS )?rule '||r.id||':') OR part~('^user '||r.user_id||':')))) THEN 'failed' WHEN n.applied_revision<r.config_revision OR (en.id IS NOT NULL AND en.applied_revision<r.config_revision) THEN 'pending' ELSE 'active' END AS status
-	 FROM rules r JOIN user_entitlements u ON u.id=r.user_id JOIN nodes n ON n.id=r.node_id LEFT JOIN nodes en ON en.id=r.egress_node_id LEFT JOIN node_groups eg ON eg.id=r.egress_group_id LEFT JOIN node_tls_inbounds ti ON ti.id=r.tls_inbound_id LEFT JOIN rule_groups g ON g.id=r.group_id
+	 FROM rules r JOIN user_entitlements u ON u.id=r.user_id JOIN nodes entry ON entry.id=r.node_id
+ CROSS JOIN LATERAL (
+  SELECT source.* FROM nodes source WHERE COALESCE(source.parent_node_id,source.id)=entry.id
+  ORDER BY source.enabled DESC,COALESCE(source.last_seen>now()-interval '12 seconds',false) DESC,(source.sync_error='') DESC,
+           source.applied_revision DESC,(source.id=entry.id) DESC,source.id LIMIT 1
+ ) n
+ LEFT JOIN nodes exit_node ON exit_node.id=r.egress_node_id
+ CROSS JOIN LATERAL (SELECT r.egress_group_id IS NOT NULL OR EXISTS(SELECT 1 FROM nodes WHERE parent_node_id=r.egress_node_id) AS enabled) pool
+ LEFT JOIN nodes en ON en.id=exit_node.id AND NOT pool.enabled LEFT JOIN node_groups eg ON eg.id=r.egress_group_id LEFT JOIN node_tls_inbounds ti ON ti.id=r.tls_inbound_id LEFT JOIN rule_groups g ON g.id=r.group_id
+ LEFT JOIN node_server_endpoints single_endpoint ON single_endpoint.server_id=en.id
  LEFT JOIN LATERAL (
   SELECT count(*) FILTER(WHERE c.compatible) AS compatible,
-   count(*) FILTER(WHERE c.compatible AND c.last_seen>now()-interval '12 seconds') AS online_compatible,
-   count(*) FILTER(WHERE c.compatible AND c.bandwidth_ok) AS usable,
-   count(*) FILTER(WHERE c.compatible AND c.bandwidth_ok AND c.last_seen>now()-interval '12 seconds') AS online_usable,
-   count(*) FILTER(WHERE c.compatible AND c.bandwidth_ok AND c.rate=0) AS free_usable
+   count(*) FILTER(WHERE c.compatible AND c.addressed) AS addressed,
+   count(*) FILTER(WHERE c.compatible AND c.addressed AND c.last_seen>now()-interval '12 seconds') AS online_compatible,
+   count(*) FILTER(WHERE c.compatible AND c.addressed AND c.bandwidth_ok) AS usable,
+   count(*) FILTER(WHERE c.compatible AND c.addressed AND c.bandwidth_ok AND c.last_seen>now()-interval '12 seconds') AS online_usable,
+   count(*) FILTER(WHERE c.compatible AND c.addressed AND c.bandwidth_ok AND c.rate=0) AS free_usable
   FROM (
-   SELECT x.last_seen,n.ingress_rate+x.egress_rate AS rate,
-    (n.protocol_version>=24 AND x.protocol_version>=24
+   SELECT x.last_seen,n.ingress_rate+x.egress_rate AS rate,ep.host<>'' AND x.tunnel_listen_port>0 AS addressed,
+    (n.protocol_version>=24 AND x.protocol_version>=24 AND (n.parent_node_id IS NULL OR x.protocol_version>=$8)
      AND (n.protocol_version>=25 OR n.ingress_rate+x.egress_rate=10000)
      AND (x.tunnel_protocol<>'tls_h3' OR n.protocol_version>=28 AND x.protocol_version>=28)
      AND (x.tunnel_protocol<>'tls_h3' OR x.tls_config->'quic_padding'->>'enabled' IS DISTINCT FROM 'true' OR n.protocol_version>=29 AND x.protocol_version>=29)
@@ -423,10 +436,10 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
      AND (x.mux_config->>'enabled' IS DISTINCT FROM 'true' OR x.tunnel_protocol NOT IN ('plain_tcp','tls_tcp','random_tcp','plain_udp','dtls_udp','random_udp') OR n.protocol_version>=34 AND x.protocol_version>=34)
      AND (NOT x.brutal_enabled OR x.tunnel_protocol NOT IN ('tls_h3','plain_udp','dtls_udp','random_udp') OR n.protocol_version>=32 AND x.protocol_version>=32)) AS compatible,
     (NOT x.brutal_enabled OR x.tunnel_protocol NOT IN ('tls_h3','plain_udp','dtls_udp','random_udp') OR n.bandwidth_up_mbps>0 AND n.bandwidth_down_mbps>0 AND x.bandwidth_up_mbps>0 AND x.bandwidth_down_mbps>0) AS bandwidth_ok
-   FROM rule_outbound_routes o JOIN nodes x ON x.id=o.egress_node_id WHERE r.egress_group_id IS NOT NULL AND o.rule_id=r.id
+   FROM rule_server_routes o JOIN nodes x ON x.id=o.server_id JOIN node_server_endpoints ep ON ep.server_id=x.id WHERE pool.enabled AND o.rule_id=r.id
   ) c
  ) gc ON true
- WHERE $1 OR r.user_id=$2 ORDER BY r.id DESC`, u.IsAdmin, u.ID, len(settings.TargetDenyCIDRs) > 0, len(settings.ProxyTrustedCIDRs) == 0, pb.EncryptedTunnelVersion, pb.ScopedSyncErrorVersion, pb.IPHashVersion)
+ WHERE $1 OR r.user_id=$2 ORDER BY r.id DESC`, u.IsAdmin, u.ID, len(settings.TargetDenyCIDRs) > 0, len(settings.ProxyTrustedCIDRs) == 0, pb.EncryptedTunnelVersion, pb.ScopedSyncErrorVersion, pb.IPHashVersion, pb.NodeServersVersion)
 	if e != nil {
 		s.dbError(w, e)
 		return
