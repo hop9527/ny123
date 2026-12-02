@@ -16,6 +16,7 @@ SOURCE_COMMIT=''
 if [[ -n $SOURCE_COMMIT ]]; then VERSION=$SOURCE_COMMIT; DOWNLOAD_BASE=''; fi
 SERVICE='nekopass-agent'
 UPGRADE_EXISTING=0
+NO_TERMINAL=0
 NO_START=0; DRY_RUN=0; WORK=''; CHANGED=0; WAS_ACTIVE=0; WAS_ENABLED=0; STATE_BACKUP=''; RESET_STATE=0
 usage() {
  if [[ -n $SOURCE_COMMIT ]]; then
@@ -29,6 +30,7 @@ Existing node, preserving its configuration and state:
 
 Use the HTTPS download base from this panel's node management page.
 For a named instance add --service-name nekopass-agent-NAME.
+Add --no-terminal to skip (or remove) the root web terminal helper.
 HELP
   return
  fi
@@ -55,6 +57,7 @@ Legacy installation credential (compatibility only):
   --upgrade-existing      Migrate an installed node to this source distribution;
                           preserve its credentials, identity, state and service unit
       --no-start              Install files only; do not enable/start the service
+      --no-terminal           Do not install the root web terminal helper; remove it if present
       --dry-run               Print non-secret plan; no downloads or changes
   -h, --help                  Show this help
 
@@ -84,6 +87,7 @@ while (($#)); do
   --upgrade-existing) UPGRADE_EXISTING=1; shift;;
   --upgrade) shift;; # Compatibility with old copied commands; installation is automatic.
   --no-start) NO_START=1; shift;;
+  --no-terminal) NO_TERMINAL=1; shift;;
   --dry-run) DRY_RUN=1; shift;;
   *) die "Unknown option: $1 (use --help)";;
  esac
@@ -397,6 +401,119 @@ if ((!NO_START && (!UPGRADE_EXISTING || WAS_ACTIVE))); then
   [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $BIN ]] || die 'Running agent does not match the installed source binary'
  fi
 fi
+# ---- BEGIN web terminal helper ----
+# Administrators open root terminals from the panel through a separate root
+# helper that systemd starts for each connection to its socket. It accepts
+# only tickets signed by the panel key pinned here, so the Agent stays
+# unprivileged. The Agent's sandbox (ProtectSystem=strict) mounts /run
+# read-only, which does not prevent connecting to a socket; the socket's
+# group gives the Agent access. Everything here only warns on failure.
+TERMINAL_SOCKET_UNIT="/etc/systemd/system/$SERVICE-terminal.socket"
+TERMINAL_SERVICE_UNIT="/etc/systemd/system/$SERVICE-terminal@.service"
+TERMINAL_KEY="$CONFIG_DIR/terminal.pub"
+terminal_panel_url() {
+ # The panel that issues tickets: a WebSocket control endpoint (installed
+ # with the panel URL), else the panel's own download base, else --panel-url.
+ python3 - "$SERVER" "$DOWNLOAD_BASE" "$PANEL_URL" <<'PY'
+import sys,urllib.parse
+server,base,legacy=sys.argv[1:4]
+candidates=[]
+if server.startswith('wss://'):candidates.append('https://'+server[len('wss://'):])
+if base.rstrip('/').endswith('/downloads/ny123'):candidates.append(base.rstrip('/')[:-len('/downloads/ny123')])
+if legacy:candidates.append(legacy)
+for raw in candidates:
+ raw=raw.rstrip('/')
+ try:u=urllib.parse.urlsplit(raw);u.port
+ except ValueError:continue
+ if u.scheme=='https' and u.hostname and not u.username and not u.password and not u.query and not u.fragment and not any(c in raw for c in '\r\n\0 '+chr(92)):
+  print(raw);break
+PY
+}
+install_terminal() {
+ local panel usage target
+ usage=$("$BIN" -h 2>&1 || true)
+ if [[ $usage != *-terminal-helper* ]]; then log 'This Agent build has no web terminal helper; terminal not enabled.'; return 0; fi
+ for target in "$TERMINAL_SOCKET_UNIT" "$TERMINAL_SERVICE_UNIT" "$TERMINAL_KEY"; do
+  [[ ! -L $target ]] || { log "Warning: refusing symlink $target; web terminal not enabled."; return 0; }
+ done
+ panel=$(terminal_panel_url) || panel=''
+ if [[ -z $panel ]]; then
+  log 'Warning: no HTTPS panel URL to fetch the terminal key from (install with the panel URL); web terminal not enabled.'
+  return 0
+ fi
+ if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 60 --retry 2 \
+   "$panel/api/v1/agent/terminal-key" -o "$WORK/terminal.pub"; then
+  log "Warning: could not fetch the terminal key from $panel; web terminal not enabled."
+  return 0
+ fi
+ if ! python3 - "$WORK/terminal.pub" <<'PY'
+import base64,binascii,sys
+raw=open(sys.argv[1],'rb').read()
+try:key=base64.b64decode(raw.strip(),validate=True) if len(raw)<200 else b''
+except (binascii.Error,ValueError):key=b''
+if len(key)!=32:sys.exit(1)
+open(sys.argv[1],'w').write(base64.b64encode(key).decode()+'\n')
+PY
+ then
+  log 'Warning: the panel returned an invalid terminal key; web terminal not enabled.'
+  return 0
+ fi
+ cat > "$WORK/terminal.socket" <<UNIT || return 1
+[Unit]
+Description=Nekopass web terminal helper socket ($SERVICE)
+
+[Socket]
+ListenStream=/run/$SERVICE-terminal.sock
+SocketUser=root
+SocketGroup=$SERVICE
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target
+UNIT
+ cat > "$WORK/terminal@.service" <<UNIT || return 1
+[Unit]
+Description=Nekopass web terminal session ($SERVICE)
+CollectMode=inactive-or-failed
+
+[Service]
+User=root
+ExecStart=$BIN -terminal-helper -service $SERVICE -terminal-key $TERMINAL_KEY
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+KillMode=control-group
+RuntimeMaxSec=12h 5min
+UNIT
+ local socket_changed=1
+ if [[ -f $TERMINAL_SOCKET_UNIT ]] && cmp -s "$WORK/terminal.socket" "$TERMINAL_SOCKET_UNIT"; then socket_changed=0; fi
+ install -m 644 "$WORK/terminal.pub" "$TERMINAL_KEY" || return 1
+ install -m 644 "$WORK/terminal.socket" "$TERMINAL_SOCKET_UNIT" || return 1
+ install -m 644 "$WORK/terminal@.service" "$TERMINAL_SERVICE_UNIT" || return 1
+ systemctl daemon-reload || return 1
+ systemctl enable "$SERVICE-terminal.socket" >/dev/null 2>&1 || return 1
+ if ((socket_changed)) && systemctl is-active --quiet "$SERVICE-terminal.socket"; then
+  systemctl restart "$SERVICE-terminal.socket" || return 1
+ else
+  systemctl start "$SERVICE-terminal.socket" || return 1
+ fi
+ log "Web terminal enabled; tickets are verified with the key of $panel."
+}
+remove_terminal() {
+ if [[ -e $TERMINAL_SOCKET_UNIT || -e $TERMINAL_SERVICE_UNIT || -e $TERMINAL_KEY ]]; then
+  systemctl disable --now "$SERVICE-terminal.socket" >/dev/null 2>&1 || true
+  systemctl stop "$SERVICE-terminal@*.service" >/dev/null 2>&1 || true
+  rm -f -- "$TERMINAL_SOCKET_UNIT" "$TERMINAL_SERVICE_UNIT" "$TERMINAL_KEY"
+  systemctl daemon-reload || true
+  log 'Web terminal helper removed (--no-terminal).'
+ fi
+}
+if ((NO_TERMINAL)); then remove_terminal
+elif ! install_terminal; then log 'Warning: web terminal not enabled; the Agent works without it.'
+fi
+# ---- END web terminal helper ----
 if [[ -f "$WORK/nekopassctl" ]]; then
  bash -n "$WORK/nekopassctl"
  install -d -m 755 /usr/local/bin
