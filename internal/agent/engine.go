@@ -103,6 +103,8 @@ type Engine struct {
 	ruleRemovedAt map[int64]time.Time
 	// Machine details sent with every report; set before Run.
 	identity agentIdentity
+	// Web terminal sessions relayed to the root terminal helper.
+	terminals terminalRelays
 }
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, BufferSize); return &b }}

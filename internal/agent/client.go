@@ -49,7 +49,7 @@ func Run(ctx context.Context, e *Engine, server, token string) error {
 		exchanged := false
 		stream, err := dialControl(ctx, endpoints.current, current)
 		if err == nil {
-			exchanged, err = runSession(ctx, e, stream, endpoints, releaseIdle)
+			exchanged, err = runSession(ctx, e, stream, current, endpoints, releaseIdle)
 			stream.Close()
 		}
 		if ctx.Err() != nil {
@@ -146,9 +146,10 @@ type probeResult struct {
 }
 
 // runSession reports whether the panel answered at least once before the
-// session ended. releaseIdle lets the first report return idle allowance;
-// later reports do once the panel has answered.
-func runSession(ctx context.Context, e *Engine, stream controlStream, endpoints *controlEndpoints, releaseIdle bool) (bool, error) {
+// session ended. token authenticated the session; terminal relays present it
+// too. releaseIdle lets the first report return idle allowance; later
+// reports do once the panel has answered.
+func runSession(ctx context.Context, e *Engine, stream controlStream, token string, endpoints *controlEndpoints, releaseIdle bool) (bool, error) {
 	exchanged := false
 	var applyError, invalidEndpoint, probing string
 	probes := make(chan probeResult, 1)
@@ -211,6 +212,9 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, endpoints 
 			slog.Info("configuration applied", "revision", config.Revision)
 			applyError = ""
 		}
+		// Terminal sessions outlive this control session: they end with the
+		// Agent, not with a reconnect.
+		e.startTerminals(ctx, config.TerminalRequests, token)
 		if endpoint := config.ControlEndpoint; endpoint != "" && endpoint != invalidEndpoint && endpoint != probing {
 			if err := validControlEndpoint(endpoint); err != nil {
 				slog.Warn("ignoring invalid control endpoint advertised by the panel", "endpoint", endpoint, "error", err)
