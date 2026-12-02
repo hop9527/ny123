@@ -806,14 +806,14 @@ paths:
       summary: Get the one-time source migration command for an existing node
       responses:
         '200':
-          description: Run on the original node host to preserve its existing identity and configuration.
+          description: "Run as root on the original node host to preserve its existing identity and configuration: bash <(curl -fsSL '<panel URL>/install.sh') --upgrade-existing -u '<panel URL>'. 409 without an HTTPS panel URL setting (plain HTTP only when the request is plain HTTP) or without source-built node downloads."
           content:
             application/json:
               schema:
                 type: object
                 required: [command, version]
                 properties:
-                  command: {type: string, description: Token-free command for the deployed fork revision}
+                  command: {type: string, description: Token-free command for the deployed fork revision; -u only selects the download source}
                   version: {type: string, pattern: '^[0-9a-f]{40}$'}
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
@@ -823,10 +823,10 @@ paths:
       - {$ref: '#/components/parameters/ID'}
     post:
       security: [{session: []}, {httpSession: []}, {adminKey: []}]
-      summary: Generate a reusable wget and bash command with explicit node connection parameters
+      summary: Generate a reusable one-line install command that connects the node through the panel URL
       responses:
         '200':
-          description: Includes the persistent node key, panel URL, HTTP/HTTPS gRPC endpoint and release source/version. HTTPS verifies system-trusted certificates; HTTP uses test h2c. No custom control CA. Administrator only; does not rotate the node key.
+          description: "bash <(curl -fsSL '<panel URL>/install.sh') -t '<node key>' -u '<panel URL>'. <panel URL>/install.sh redirects to the installer of the deployed commit; the node connects to wss://<panel host> and downloads from <panel URL>/downloads/ny123. The optional direct endpoint is not part of the command; the panel advertises it later. 409 without an HTTPS panel URL setting (plain HTTP only when the request is plain HTTP) or without source-built node downloads. Administrator only; does not rotate the node key."
           content:
             application/json:
               schema:
@@ -1614,10 +1614,10 @@ components:
         proxy_nyanpass_compat: {type: boolean, default: false, description: Zero the destination IP and port in outgoing PROXY v2 headers while preserving the client source}
         target_deny_cidrs: {type: array, maxItems: 256, items: {type: string}, description: Block actual resolved final target IPs; explicit empty array allows all targets}
         site_name: {type: string, minLength: 1, maxLength: 64}
-        panel_url: {type: string, description: HTTP or HTTPS origin without subpath; may include port}
-        agent_host: {type: string, description: Hostname or IP without scheme or port}
-        agent_port: {type: integer, minimum: 1, maximum: 65535, default: 9443}
-        agent_transport: {type: string, enum: [tls, plain], default: tls, description: 'TLS verifies public system trust; plain uses explicit test HTTP/2 without encryption'}
+        panel_url: {type: string, description: 'HTTP or HTTPS origin without subpath; may include port. Nodes install from it and connect through it (wss://); node commands need HTTPS'}
+        agent_host: {type: string, description: 'Optional direct control endpoint host (hostname or IP without scheme or port). Empty: nodes connect through panel_url only; set: the panel advertises the direct endpoint and nodes that reach it move there'}
+        agent_port: {type: integer, minimum: 1, maximum: 65535, default: 9443, description: Direct control endpoint port}
+        agent_transport: {type: string, enum: [tls, plain], default: tls, description: 'Direct control endpoint: TLS verifies public system trust; plain uses explicit test HTTP/2 without encryption'}
         installer_url: {type: string, description: HTTPS installer script URL}
         release_base_url: {type: string, description: HTTPS release directory without version or query string}
         agent_version: {type: string, default: latest}
