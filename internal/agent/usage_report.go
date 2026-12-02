@@ -1,6 +1,10 @@
 package agent
 
 import (
+	"log/slog"
+	"sync/atomic"
+	"time"
+
 	pb "github.com/nekopass/nekopass/internal/protocol"
 )
 
@@ -88,39 +92,77 @@ func (e *Engine) acknowledge(r *pb.AgentMessage) {
 	}
 }
 
+// forgetRuleAfter is how long a deleted rule must have been gone before its
+// counter is dropped. Removing a rule cancels its connections, and writes
+// already in flight still add to the counter as they return.
+var forgetRuleAfter = 30 * time.Second
+
 // forgetRuleCounters drops the counters of rules the panel reports deleted,
-// once the panel has recorded their final value. Rule ids are never reused,
-// so such a rule cannot come back; a rule that only moved to another node
-// still exists and keeps its counter. Called with e.mu held.
+// once the panel has recorded their final value. The value is kept on disk:
+// should a panel database restore bring the rule back, its counter resumes
+// there, as the panel ignores counters below the value it recorded. A rule
+// that only moved to another node still exists and keeps its counter.
+// Called with e.mu held.
 func (e *Engine) forgetRuleCounters(c *pb.ControlMessage) error {
-	if len(c.ForgetRuleUsage) == 0 {
+	if len(c.ForgetRuleUsage) == 0 && len(e.ruleRemovedAt) == 0 {
 		return nil
 	}
 	current := make(map[int64]bool, len(c.Rules))
 	for _, r := range c.Rules {
 		current[r.Id] = true
 	}
-	var drop []int64
+	for id := range e.ruleRemovedAt {
+		if current[id] {
+			delete(e.ruleRemovedAt, id)
+		}
+	}
+	now := time.Now()
+	drop := map[int64]int64{}
 	for _, id := range c.ForgetRuleUsage {
 		v := e.counters[id]
 		if v == nil || current[id] {
 			continue
 		}
-		// Traffic counted after the recorded report would be lost.
-		if acked, ok := e.ackedRules[id]; !ok || acked != v.Load() {
+		removed, ok := e.ruleRemovedAt[id]
+		if !ok {
+			if e.ruleRemovedAt == nil {
+				e.ruleRemovedAt = map[int64]time.Time{}
+			}
+			e.ruleRemovedAt[id] = now
 			continue
 		}
-		drop = append(drop, id)
+		// Traffic counted after the recorded report would be lost.
+		if acked, ok := e.ackedRules[id]; now.Sub(removed) < forgetRuleAfter || !ok || acked != v.Load() {
+			continue
+		}
+		drop[id] = v.Load()
 	}
 	if len(drop) == 0 {
 		return nil
 	}
-	if err := e.state.DropRules(drop); err != nil {
+	if err := e.state.ForgetRules(drop); err != nil {
 		return err
 	}
-	for _, id := range drop {
+	for id := range drop {
 		delete(e.counters, id)
 		delete(e.ackedRules, id)
+		delete(e.ruleRemovedAt, id)
 	}
 	return nil
+}
+
+// ruleCounter returns the traffic counter of rule id, creating it if needed;
+// a forgotten counter resumes at its last value. Called with e.mu held.
+func (e *Engine) ruleCounter(id int64) *atomic.Int64 {
+	if v := e.counters[id]; v != nil {
+		return v
+	}
+	v := &atomic.Int64{}
+	if n, err := e.state.ReviveRule(id); err != nil {
+		slog.Warn("forgotten rule counter not restored; counting from zero", "rule_id", id, "error", err)
+	} else {
+		v.Store(n)
+	}
+	e.counters[id] = v
+	return v
 }

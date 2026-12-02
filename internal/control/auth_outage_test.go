@@ -53,6 +53,10 @@ func TestUnknownLoginAndAPIKeyStay401(t *testing.T) {
 				&pgproto3.CommandComplete{CommandTag: text("SELECT 1")},
 			}
 		}
+		// PostgreSQL refuses a name it cannot hold as text with a data error.
+		if strings.Contains(query, "refused-name") {
+			return []pgproto3.BackendMessage{&pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "22021", Message: "invalid byte sequence for encoding UTF8"}}
+		}
 		// Any user lookup finds nobody.
 		return []pgproto3.BackendMessage{
 			&pgproto3.RowDescription{Fields: []pgproto3.FieldDescription{{Name: text("id"), DataTypeOID: 20, DataTypeSize: 8, TypeModifier: -1}}},
@@ -66,5 +70,13 @@ func TestUnknownLoginAndAPIKeyStay401(t *testing.T) {
 	w = authRequest(s, "GET", "/api/v1/admin/users", "", map[string]string{"Authorization": "Bearer " + strings.Repeat("k", 40)})
 	if w.Code != 401 {
 		t.Fatalf("wrong API key answered %d %s", w.Code, w.Body.String())
+	}
+	// Names the database cannot hold are failed logins, not outages. The
+	// first never reaches the database; the second gets a data error.
+	for _, name := range []string{`admin\u0000`, `refused-name`} {
+		w = authRequest(s, "POST", "/api/v1/login", `{"username":"`+name+`","password":"correct horse battery"}`, nil)
+		if w.Code != 401 {
+			t.Fatalf("login as %s answered %d %s", name, w.Code, w.Body.String())
+		}
 	}
 }

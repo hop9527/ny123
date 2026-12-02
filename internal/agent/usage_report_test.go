@@ -142,28 +142,68 @@ func TestDeletedRuleCountersAreDroppedOnceRecorded(t *testing.T) {
 	// Rule 3 counted more after the recorded report; rule 4 still exists.
 	e.counters[3].Add(5)
 	forget := &pb.ControlMessage{Revision: 2, Node: &pb.NodeConfig{NodeId: 1, Enabled: true}, Users: []*pb.UserPolicy{{Id: 1, Enabled: true, Issued: 1 << 30}}, Rules: []*pb.Rule{{Id: 4, UserId: 1}}, ForgetRuleUsage: []int64{2, 3, 4, 999}}
+	kept := func(id int64) bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_, ok := e.counters[id]
+		return ok
+	}
+	// Writes in flight when the rule's connections were cancelled still
+	// count, so the first listing only starts the wait.
 	if err := e.Apply(forget); err != nil {
 		t.Fatal(err)
 	}
+	if !kept(2) {
+		t.Fatal("counter dropped in the apply that removed its rule")
+	}
+	if err := e.Apply(forget); err != nil {
+		t.Fatal(err)
+	}
+	if !kept(2) {
+		t.Fatalf("counter dropped before %v", forgetRuleAfter)
+	}
 	e.mu.Lock()
-	_, kept2 := e.counters[2]
-	_, kept3 := e.counters[3]
-	_, kept4 := e.counters[4]
+	for id := range e.ruleRemovedAt {
+		e.ruleRemovedAt[id] = e.ruleRemovedAt[id].Add(-forgetRuleAfter)
+	}
 	e.mu.Unlock()
-	if kept2 || !kept3 || !kept4 {
-		t.Fatalf("counters after forget: rule 2 kept=%v (want false), rule 3 kept=%v, rule 4 kept=%v", kept2, kept3, kept4)
+	if err := e.Apply(forget); err != nil {
+		t.Fatal(err)
+	}
+	if kept(2) || !kept(3) || !kept(4) {
+		t.Fatalf("counters after forget: rule 2 kept=%v (want false), rule 3 kept=%v, rule 4 kept=%v", kept(2), kept(3), kept(4))
 	}
 	stored, err := e.state.LoadRules()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := stored[2]; ok {
-		t.Fatal("dropped counter still stored")
+		t.Fatal("dropped counter still loaded at startup")
 	}
 	if stored[3] == 0 {
 		t.Fatal("counter with unrecorded traffic removed from disk")
 	}
 	if reportedRules(report(t, e))[2] {
 		t.Fatal("dropped counter still reported")
+	}
+	// A panel database restore can bring the rule back. The panel ignores a
+	// counter below the value it recorded, so the counter resumes there.
+	e.mu.Lock()
+	revived := e.ruleCounter(2).Load()
+	e.mu.Unlock()
+	if revived != 2000 {
+		t.Fatalf("revived counter starts at %d, want its last value 2000", revived)
+	}
+	if _, err := e.reportUsage(false); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err = e.state.LoadRules(); err != nil || stored[2] != 2000 {
+		t.Fatalf("revived counter not stored again: %d %v", stored[2], err)
+	}
+	e.mu.Lock()
+	fresh := e.ruleCounter(5000).Load()
+	e.mu.Unlock()
+	if fresh != 0 {
+		t.Fatalf("new rule counter starts at %d", fresh)
 	}
 }

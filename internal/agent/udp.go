@@ -183,11 +183,7 @@ func (e *Engine) configureUDP(c *pb.ControlMessage) []string {
 		l.runtime.egress = e.egress
 		l.runtime.h2 = e.h2
 		e.udpListeners[id] = l
-		counter := e.counters[id]
-		if counter == nil {
-			counter = &atomic.Int64{}
-			e.counters[id] = counter
-		}
+		counter := e.ruleCounter(id)
 		e.wg.Add(1)
 		go e.readUDP(l, e.users[r.UserId], counter)
 	}

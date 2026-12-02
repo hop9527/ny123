@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nekopass/nekopass/internal/payment"
 	"github.com/nekopass/nekopass/internal/payment/epay"
@@ -431,7 +432,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if email, err := registration.Email(in.Username); err == nil {
 		in.Username = email
 	}
-	if len(in.Username) == 0 || len(in.Username) > 254 || len(in.Password) < 12 || len(in.Password) > 72 {
+	// PostgreSQL rejects a NUL byte outright; no account name contains one.
+	if len(in.Username) == 0 || len(in.Username) > 254 || strings.ContainsRune(in.Username, 0) || len(in.Password) < 12 || len(in.Password) > 72 {
 		fail(w, 401, "账号或密码错误")
 		return
 	}
@@ -453,9 +455,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(e, pgx.ErrNoRows) && originalUsername != in.Username {
 		u, e = s.query.FindUserByName(r.Context(), originalUsername)
 	}
-	// Only a missing account is a failed login. A database that cannot answer
-	// says nothing about the password: telling the user it was wrong would send
-	// them to reset a correct one.
+	// Only a missing account, or a name the database refused as data, is a
+	// failed login. A database that cannot answer says nothing about the
+	// password: telling the user it was wrong would send them to reset a
+	// correct one.
+	var dataError *pgconn.PgError
+	if errors.As(e, &dataError) && strings.HasPrefix(dataError.Code, "22") {
+		e = pgx.ErrNoRows
+	}
 	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
 		s.logDatabaseError("login lookup", e)
 		fail(w, 503, "暂时无法验证账号，请稍后重试")

@@ -41,7 +41,7 @@ func OpenState(path string) (*State, error) {
 	}
 	s := &State{db: db}
 	e = db.Update(func(tx *bolt.Tx) error {
-		for _, n := range []string{"meta", "users", "rules", "retired_users", "handshake_replay", "handshake_replay_expiry"} {
+		for _, n := range []string{"meta", "users", "rules", "retired_users", "handshake_replay", "handshake_replay_expiry", "forgotten_rules"} {
 			if _, e := tx.CreateBucketIfNotExists([]byte(n)); e != nil {
 				return e
 			}
@@ -120,6 +120,7 @@ func storedConfig(c *pb.ControlMessage) ([]byte, error) {
 	dst.SetUnknown(src.GetUnknown())
 	saved.StateRestore = nil
 	saved.AcknowledgedUsage = nil
+	saved.ForgetRuleUsage = nil
 	if len(c.Users) > 0 {
 		saved.Users = make([]*pb.UserPolicy, len(c.Users))
 		for i, p := range c.Users {
@@ -235,16 +236,45 @@ func (s *State) SaveRules(values map[int64]int64) error {
 	})
 }
 
-// DropRules deletes the stored counters of rules that no longer exist.
-func (s *State) DropRules(ids []int64) error {
+// ForgetRules moves the counters of deleted rules out of the rules bucket,
+// which is loaded and reported, into one that is only read back by
+// ReviveRule.
+func (s *State) ForgetRules(values map[int64]int64) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(rulesBucket)
-		for _, id := range ids {
-			if err := b.Delete([]byte(strconv.FormatInt(id, 10))); err != nil {
+		rules, forgotten := tx.Bucket(rulesBucket), tx.Bucket(forgottenRulesBucket)
+		for id, n := range values {
+			key := []byte(strconv.FormatInt(id, 10))
+			if err := forgotten.Put(key, []byte(strconv.FormatInt(n, 10))); err != nil {
+				return err
+			}
+			if err := rules.Delete(key); err != nil {
 				return err
 			}
 		}
 		return nil
+	})
+}
+
+// ReviveRule returns the last value of a forgotten counter, moving it back to
+// the rules bucket, or 0 if the rule was never forgotten.
+func (s *State) ReviveRule(id int64) (int64, error) {
+	key := []byte(strconv.FormatInt(id, 10))
+	var stored []byte
+	if err := s.db.View(func(tx *bolt.Tx) error {
+		stored = append([]byte(nil), tx.Bucket(forgottenRulesBucket).Get(key)...)
+		return nil
+	}); err != nil || len(stored) == 0 {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(string(stored), 10, 64)
+	if err != nil || n < 0 {
+		return 0, errors.New("corrupt forgotten rule counter")
+	}
+	return n, s.db.Update(func(tx *bolt.Tx) error {
+		if err := tx.Bucket(rulesBucket).Put(key, stored); err != nil {
+			return err
+		}
+		return tx.Bucket(forgottenRulesBucket).Delete(key)
 	})
 }
 
@@ -298,7 +328,8 @@ func (s *State) checkpoint(users map[int64]DiskUser, rules map[int64]int64, reti
 }
 
 var (
-	usersBucket   = []byte("users")
-	rulesBucket   = []byte("rules")
-	retiredBucket = []byte("retired_users")
+	usersBucket          = []byte("users")
+	rulesBucket          = []byte("rules")
+	retiredBucket        = []byte("retired_users")
+	forgottenRulesBucket = []byte("forgotten_rules")
 )

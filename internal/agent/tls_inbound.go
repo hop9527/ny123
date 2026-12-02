@@ -130,11 +130,7 @@ func (e *Engine) configureTLSInbounds(c *pb.ControlMessage, restart bool) []stri
 				runtime.egress = e.egress
 				runtime.h2 = e.h2
 				runtime.dialTarget = e.dialTarget
-				count := e.counters[rule.Id]
-				if count == nil {
-					count = &atomic.Int64{}
-					e.counters[rule.Id] = count
-				}
+				count := e.ruleCounter(rule.Id)
 				route = &inboundRoute{l: &listener{rule: rule, runtime: runtime, ctx: ctx, cancel: cancel}, account: e.users[rule.UserId], count: count}
 			}
 			route.l.runtime.group.Store(rule)

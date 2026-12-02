@@ -1,7 +1,11 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 38
+const CurrentVersion int32 = 39
+
+// ForgetRuleUsageVersion agents send rule counters only when they change and
+// drop the counters of deleted rules listed in forget_rule_usage.
+const ForgetRuleUsageVersion int32 = 39
 
 // ScopedSyncErrorVersion agents advance their applied revision when every
 // error names one rule or user ("rule 5: ...", "UDP rule 5: ...",

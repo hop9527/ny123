@@ -386,9 +386,10 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	}
 	out := &pb.ControlMessage{Node: &pb.NodeConfig{}, AcknowledgedUsage: r.Usage}
 	// Counters of deleted rules are recorded above; the Agent may drop them.
-	// Rule ids come from a sequence and are never reused.
-	if len(reportedRules) > 0 {
-		if e = tx.QueryRow(ctx, "SELECT COALESCE(array_agg(id),'{}') FROM unnest($1::bigint[]) AS reported(id) WHERE NOT EXISTS(SELECT 1 FROM rules WHERE rules.id=reported.id)", reportedRules).Scan(&out.ForgetRuleUsage); e != nil {
+	// Rule ids come from a sequence and are never reused. Sorted, so an
+	// unchanged list encodes the same way.
+	if len(reportedRules) > 0 && r.ProtocolVersion >= pb.ForgetRuleUsageVersion {
+		if e = tx.QueryRow(ctx, "SELECT COALESCE(array_agg(id ORDER BY id),'{}') FROM unnest($1::bigint[]) AS reported(id) WHERE NOT EXISTS(SELECT 1 FROM rules WHERE rules.id=reported.id)", reportedRules).Scan(&out.ForgetRuleUsage); e != nil {
 			return nil, e
 		}
 	}

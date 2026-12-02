@@ -323,6 +323,12 @@ func TestPanelReleasesCountersOfDeletedRules(t *testing.T) {
 	if err := f.p.QueryRow(ctx, "SELECT traffic FROM rule_usage WHERE node_id=$1 AND rule_id=$2", node, deleted).Scan(&traffic); err != nil || traffic != 25 {
 		t.Fatalf("final traffic of the deleted rule not recorded: %d %v", traffic, err)
 	}
+	// Agents before ForgetRuleUsageVersion cannot use the list.
+	report.ProtocolVersion = pb.ForgetRuleUsageVersion - 1
+	if out, err = stream.exchange(ctx, f.p, node, report); err != nil || len(out.ForgetRuleUsage) != 0 {
+		t.Fatalf("old Agent sent forget list %v, err %v", out.GetForgetRuleUsage(), err)
+	}
+	report.ProtocolVersion = pb.CurrentVersion
 	report.RuleUsage = nil
 	if out, err = stream.exchange(ctx, f.p, node, report); err != nil || len(out.ForgetRuleUsage) != 0 {
 		t.Fatalf("report without counters: forget %v, err %v", out.GetForgetRuleUsage(), err)

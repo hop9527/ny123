@@ -130,21 +130,24 @@ type nodeStream struct {
 	takeoverOnce sync.Once
 	done         chan struct{} // closed once the stream released the node
 	// waitingSince is when the stream started waiting for the Agent's next
-	// report, in Unix nanoseconds; 0 while it handles one.
+	// report, as monotonic time since streamClock plus one; 0 while it
+	// handles one. The wall clock may step.
 	waitingSince atomic.Int64
 }
 
+var streamClock = time.Now()
+
 func (n *nodeStream) waiting(on bool) {
 	if on {
-		n.waitingSince.Store(time.Now().UnixNano())
+		n.waitingSince.Store(int64(time.Since(streamClock)) + 1)
 	} else {
 		n.waitingSince.Store(0)
 	}
 }
 
-func (n *nodeStream) stale(now time.Time) bool {
+func (n *nodeStream) stale() bool {
 	since := n.waitingSince.Load()
-	return since != 0 && now.Sub(time.Unix(0, since)) >= streamTakeoverAfter
+	return since != 0 && time.Since(streamClock)-time.Duration(since-1) >= streamTakeoverAfter
 }
 
 // claimNode registers a stream for nodeID. It returns nil when another live
@@ -157,7 +160,7 @@ func (s *StreamServer) claimNode(ctx context.Context, nodeID int64) (mine *nodeS
 			return mine, replaced, nil
 		}
 		old := existing.(*nodeStream)
-		if !old.stale(time.Now()) {
+		if !old.stale() {
 			return nil, false, nil
 		}
 		old.takeoverOnce.Do(func() { close(old.takeover) })

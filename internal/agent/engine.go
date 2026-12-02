@@ -99,6 +99,8 @@ type Engine struct {
 	ackedUsage     map[int64]usageSnapshot
 	ackedRules     map[int64]int64
 	reportSequence uint64
+	// When the panel first listed a deleted rule's counter for dropping.
+	ruleRemovedAt map[int64]time.Time
 }
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, BufferSize); return &b }}
@@ -327,11 +329,7 @@ func (e *Engine) apply(c *pb.ControlMessage) error {
 		l.runtime.h2 = e.h2
 		l.runtime.dialTarget = e.dialTarget
 		e.listeners[id] = l
-		count := e.counters[id]
-		if count == nil {
-			count = &atomic.Int64{}
-			e.counters[id] = count
-		}
+		count := e.ruleCounter(id)
 		a := e.users[r.UserId]
 		e.wg.Add(1)
 		go e.accept(l, a, count)
