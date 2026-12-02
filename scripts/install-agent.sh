@@ -10,6 +10,8 @@ write_updater_payload() { return 1; }
 # PACKAGED_UPDATER
 
 SERVER=''; TOKEN=''; TOKEN_FILE=''; PANEL_URL=''; INSTALL_TOKEN=''
+# -u: the panel URL nodes connect through (URL_SERVER) and download from.
+URL=''; URL_SERVER=''; CONNECT_HOST=''; BASE_GIVEN=0
 DOWNLOAD_BASE='https://github.com/hajidishu/nekopass/releases/download'
 VERSION='v0.20.4'; ARCH='auto'; BINARY_URL=''
 SOURCE_COMMIT=''
@@ -22,13 +24,22 @@ usage() {
  if [[ -n $SOURCE_COMMIT ]]; then
   cat <<HELP
 Install a Nekopass agent built from hop9527/ny123 commit $SOURCE_COMMIT.
+Run as root; copy the commands from the panel's node management page.
 
-New node:
-  sudo bash install-agent.sh --server https://control.example.com:9443 --token-file /root/node.token --download-base https://panel.example.com/downloads/ny123
+New node, connecting through the panel URL:
+  bash <(curl -fsSL https://panel.example.com/install.sh) -t NODE_TOKEN -u https://panel.example.com
 Existing node, preserving its configuration and state:
-  sudo bash install-agent.sh --upgrade-existing --download-base https://panel.example.com/downloads/ny123
+  bash <(curl -fsSL https://panel.example.com/install.sh) --upgrade-existing -u https://panel.example.com
 
-Use the HTTPS download base from this panel's node management page.
+  -u, --url URL            Panel URL https://host[:port][/path]. The node connects
+                           through it (WebSocket) and downloads from URL/downloads/ny123.
+  -t, --token TOKEN        Node token from the panel
+      --connect-host HOST  Hostname or IP that ingress nodes use to reach this server
+                           (exit servers); kept on later installs unless replaced
+
+A direct control port also works (the panel can advertise one later):
+  bash install-agent.sh --server https://control.example.com:9443 --token-file /root/node.token --download-base https://panel.example.com/downloads/ny123
+With --upgrade-existing, -u or --download-base only selects the download source.
 For a named instance add --service-name nekopass-agent-NAME.
 Add --no-terminal to skip (or remove) the root web terminal helper.
 HELP
@@ -37,6 +48,9 @@ HELP
  cat <<'HELP'
 Nekopass Agent installer (Linux + systemd, run as root)
 
+Through the panel URL:
+  bash install-agent.sh -t NODE_TOKEN -u https://panel.example.com
+
 Direct mode:
   bash install-agent.sh -s https://panel.example.com:9443 -t NODE_TOKEN \
     -d https://github.com/hajidishu/nekopass/releases/download -v v0.20.4
@@ -44,9 +58,14 @@ Direct mode:
 Legacy installation credential (compatibility only):
   bash install-agent.sh -p https://panel.example.com -i INSTALL_TOKEN
 
-  -s, --server URL             https://host:port for public TLS; http://host:port for test h2c
+  -u, --url URL                Panel URL https://host[:port][/path]: connect through it
+                               (wss://) and download from URL/downloads/ny123 unless -d;
+                               http:// (ws://) for test panels, which need an HTTPS -d
+  -s, --server URL             https://host:port for public TLS; http://host:port for test h2c;
+                               wss://host[:port][/path] through a panel URL
   -t, --token TOKEN            Node token, never a global management API key
       --token-file PATH       Read node token from a file
+      --connect-host HOST     Hostname or IP that ingress nodes use to reach this server
   -p, --panel-url URL          Legacy install-token API root; unused with --server/--token
   -i, --install-token TOKEN    One-time node-specific installation credential
   -d, --download-base URL      HTTPS release directory
@@ -62,8 +81,9 @@ Legacy installation credential (compatibility only):
   -h, --help                  Show this help
 
 New hosts install normally; existing services overwrite the binary and agent.env.
-Supplied --server/--token values replace old connection settings. Local accounting
-state is retained when using the same credentials. No bandwidth/port/resource flags are needed:
+Supplied --url/--server/--token/--connect-host values replace old connection settings.
+Local accounting state is retained when using the same credentials (with --url, the same
+token). No bandwidth/port/resource flags are needed:
 those settings are delivered by the control panel.
 The release installer also installs the service menu: nekopassctl
 HELP
@@ -74,12 +94,14 @@ need_value() { [[ $# -ge 2 && -n "$2" ]] || die "Missing value for $1"; }
 while (($#)); do
  case "$1" in
   -h|--help) usage; exit 0;;
+  -u|--url) need_value "$@"; URL=$2; shift 2;;
   -s|--server) need_value "$@"; SERVER=$2; shift 2;;
   -t|--token) need_value "$@"; TOKEN=$2; shift 2;;
   --token-file) need_value "$@"; TOKEN_FILE=$2; shift 2;;
+  --connect-host) need_value "$@"; CONNECT_HOST=$2; shift 2;;
   -p|--panel-url) need_value "$@"; PANEL_URL=${2%/}; shift 2;;
   -i|--install-token) need_value "$@"; INSTALL_TOKEN=$2; shift 2;;
-  -d|--download-base) need_value "$@"; DOWNLOAD_BASE=${2%/}; shift 2;;
+  -d|--download-base) need_value "$@"; DOWNLOAD_BASE=${2%/}; BASE_GIVEN=1; shift 2;;
   -v|--version) need_value "$@"; VERSION=$2; shift 2;;
   -a|--arch) need_value "$@"; ARCH=$2; shift 2;;
   --binary-url) need_value "$@"; BINARY_URL=$2; shift 2;;
@@ -98,7 +120,51 @@ if [[ -n $SOURCE_COMMIT ]]; then
  [[ $SOURCE_COMMIT =~ ^[a-f0-9]{40}$ && $VERSION == "$SOURCE_COMMIT" && -z $BINARY_URL ]] || die 'Use the installer for the requested source commit and architecture'
 fi
 if ((UPGRADE_EXISTING)); then
- [[ -n $SOURCE_COMMIT && -z $SERVER$TOKEN$TOKEN_FILE$PANEL_URL$INSTALL_TOKEN && $NO_START == 0 ]] || die '--upgrade-existing uses only the installed configuration'
+ [[ -n $SOURCE_COMMIT && -z $SERVER$TOKEN$TOKEN_FILE$PANEL_URL$INSTALL_TOKEN$CONNECT_HOST && $NO_START == 0 ]] || die '--upgrade-existing uses only the installed configuration'
+fi
+# valid_host HOST: a DNS name or an IP address (IPv6 without brackets).
+valid_host() {
+ local host=$1 label labels
+ if [[ $host == *:* ]]; then
+  [[ $host =~ ^[0-9A-Fa-f:.]{2,45}$ && $host == *:*:* ]]
+  return
+ fi
+ [[ ${#host} -le 253 && $host =~ ^[A-Za-z0-9.-]+$ ]] || return 1
+ IFS=. read -r -a labels <<< "${host%.}"
+ ((${#labels[@]})) || return 1
+ for label in "${labels[@]}"; do
+  [[ $label =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || return 1
+ done
+}
+# panel_url URL: accept a panel URL http(s)://host[:port][/path] and set URL
+# to it without trailing slashes and URL_SERVER to its WebSocket control
+# endpoint ws(s)://host[:port][/path]. No user, query or fragment.
+panel_url() {
+ local pattern='^(https?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:([0-9]{1,5}))?((/[A-Za-z0-9._~-]*)*)$'
+ [[ $1 =~ $pattern ]] || return 1
+ local scheme=${BASH_REMATCH[1]} host=${BASH_REMATCH[2]} port=${BASH_REMATCH[4]} path=${BASH_REMATCH[5]} bare
+ bare=${host#[}; bare=${bare%]}
+ valid_host "$bare" || return 1
+ if [[ $host == \[* ]]; then [[ $bare == *:* ]] || return 1; fi
+ if [[ -n $port ]]; then ((10#$port >= 1 && 10#$port <= 65535)) || return 1; fi
+ while [[ $path == */ ]]; do path=${path%/}; done
+ if [[ -n $path && ( $path/ == *//* || $path/ == */./* || $path/ == */../* ) ]]; then return 1; fi
+ URL="$scheme://$host${port:+:$port}$path"
+ URL_SERVER="ws${scheme#http}://$host${port:+:$port}$path"
+}
+if [[ -n $URL ]]; then
+ [[ -z $SERVER$PANEL_URL$INSTALL_TOKEN ]] || die '--url replaces --server, --panel-url and --install-token'
+ panel_url "$URL" || die 'Invalid --url: use https://panel.example.com[:port][/path] (http:// only for test panels)'
+ # --upgrade-existing keeps the installed connection; -u then only selects
+ # where to download from.
+ if ((!UPGRADE_EXISTING)); then SERVER=$URL_SERVER; fi
+ # Downloads need HTTPS: a plain-HTTP test panel needs --download-base.
+ if ((!BASE_GIVEN)) && [[ $URL == https://* ]]; then DOWNLOAD_BASE="$URL/downloads/ny123"; fi
+ [[ -n $DOWNLOAD_BASE$BINARY_URL ]] || ((UPGRADE_EXISTING)) || die 'A plain-HTTP --url needs --download-base https://... for the downloads'
+fi
+if [[ -n $CONNECT_HOST ]]; then
+ CONNECT_HOST=${CONNECT_HOST#[}; CONNECT_HOST=${CONNECT_HOST%]}
+ valid_host "$CONNECT_HOST" || die 'Invalid --connect-host: use a hostname or IP address, without scheme or port'
 fi
 case "$(uname -m)" in x86_64|amd64) MACHINE=amd64;; aarch64|arm64) MACHINE=arm64;; *) die 'Only Linux amd64/arm64 are supported';; esac
 [[ "$(uname -s)" == Linux ]] || die 'Linux is required'
@@ -107,6 +173,11 @@ case "$(uname -m)" in x86_64|amd64) MACHINE=amd64;; aarch64|arm64) MACHINE=arm64
 if ((DRY_RUN)); then
  log "Dry run: architecture=$ARCH service=$SERVICE version=$VERSION"
  if [[ -n "$INSTALL_TOKEN" ]]; then log 'Configuration would be redeemed from the panel; no credential consumed.'; else log 'Direct installation; secrets are not displayed.'; fi
+ if [[ -n $URL ]]; then
+  if ((UPGRADE_EXISTING)); then log "Panel URL: $URL (the installed connection is kept)"; else log "Panel URL: $URL (control endpoint $URL_SERVER)"; fi
+  if [[ $DOWNLOAD_BASE == "$URL/downloads/ny123" ]]; then log "Download base: $DOWNLOAD_BASE"; fi
+ fi
+ if [[ -n $CONNECT_HOST ]]; then log "Connect host: $CONNECT_HOST"; fi
  exit 0
 fi
 [[ $(id -u) -eq 0 ]] || die 'Run this script as root'
@@ -210,6 +281,11 @@ OLD_TOKEN=$(read_env NEKOPASS_NODE_TOKEN); OLD_SERVER=$(read_env NEKOPASS_SERVER
 if [[ -n "$TOKEN_FILE" ]]; then [[ -f "$TOKEN_FILE" ]] || die 'Token file missing'; TOKEN=$(cat "$TOKEN_FILE"); fi
 [[ -n "$TOKEN" ]] || TOKEN=$OLD_TOKEN
 [[ -n "$SERVER" ]] || SERVER=$OLD_SERVER
+# The connect host describes this machine: keep it unless replaced.
+if [[ -z $CONNECT_HOST ]]; then
+ OLD_CONNECT_HOST=$(read_env NEKOPASS_CONNECT_HOST)
+ if valid_host "$OLD_CONNECT_HOST"; then CONNECT_HOST=$OLD_CONNECT_HOST; fi
+fi
 check_url() { python3 - "$1" <<'PY'
 import sys,urllib.parse
 u=urllib.parse.urlsplit(sys.argv[1])
@@ -251,15 +327,20 @@ PY
 fi
 if [[ -n $SOURCE_COMMIT && $VERSION != "$SOURCE_COMMIT" ]]; then die 'Bootstrap commit differs from the installer; obtain a fresh installation command'; fi
 [[ "$TOKEN" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || die 'A valid node token is required'
-python3 - "$SERVER" <<'PY'
-import re,sys,urllib.parse
+[[ -n $SERVER ]] || die 'Pass --url with the panel URL (or --server with a direct control endpoint)'
+# Control endpoints: ws(s)://host[:port][/path] through a panel URL, or a
+# direct gRPC port https://host:port (verified TLS) / http://host:port (h2c).
+python3 - "$SERVER" <<'PY_CHECK_SERVER'
+import sys,urllib.parse
 raw=sys.argv[1]
 if any(c in raw for c in '\r\n\0'):sys.exit('Invalid server endpoint')
 v=urllib.parse.urlsplit(raw if '://' in raw else '//'+raw)
 try:port=v.port
 except ValueError:sys.exit('Invalid server port')
-if v.scheme not in ('','http','https') or not v.hostname or not port or not 1<=port<=65535 or v.path not in ('','/') or v.query or v.fragment or v.username or v.password:sys.exit('Use https://host:port or http://host:port')
-PY
+if v.scheme in ('ws','wss'):
+ if not v.hostname or port==0 or v.netloc.endswith(':') or v.path.endswith('/') or any(c in raw for c in ' \\?#@'):sys.exit('Use wss://panel-host[:port][/path]')
+elif v.scheme not in ('','http','https') or not v.hostname or not port or not 1<=port<=65535 or v.path not in ('','/') or v.query or v.fragment or v.username or v.password:sys.exit('Use https://host:port or http://host:port')
+PY_CHECK_SERVER
 [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$VERSION" != *..* ]] || die 'Invalid release version'
 if [[ -z "$BINARY_URL" ]]; then
  [[ -n "$DOWNLOAD_BASE" ]] || die 'Configure --download-base or the panel download settings'
@@ -268,14 +349,18 @@ if [[ -z "$BINARY_URL" ]]; then
 fi
 # A different key/controller must not use cached policies or accounting from
 # the previous connection. Archive its state and let the controller restore it.
+# With --url the token identifies the node, so re-installing with the same
+# token keeps the state; a --server endpoint must keep its host and port.
 if [[ -f "$STATE_DIR/state.db" ]]; then
  if [[ -z "$OLD_TOKEN" || "$TOKEN" != "$OLD_TOKEN" ]]; then RESET_STATE=1
- elif [[ "$SERVER" != "$OLD_SERVER" ]]; then
+ elif [[ -z $URL && "$SERVER" != "$OLD_SERVER" ]]; then
   if ! python3 - "$OLD_SERVER" "$SERVER" <<'PY_COMPARE_ENDPOINTS'
 import sys,urllib.parse
 def authority(raw):
  u=urllib.parse.urlsplit(raw if '://' in raw else '//'+raw)
- return (u.hostname,u.port)
+ try:port=u.port
+ except ValueError:port=None
+ return (u.hostname,port or {'ws':80,'wss':443}.get(u.scheme))
 sys.exit(0 if authority(sys.argv[1])==authority(sys.argv[2]) else 1)
 PY_COMPARE_ENDPOINTS
   then RESET_STATE=1; fi
@@ -323,7 +408,10 @@ if ((RESET_STATE)); then
 fi
 install -m 755 "$WORK/agent" "$BIN"
 if ((!UPGRADE_EXISTING)); then
-printf 'NEKOPASS_SERVER=%s\nNEKOPASS_NODE_TOKEN=%s\n' "$SERVER" "$TOKEN" > "$WORK/agent.env"
+{
+ printf 'NEKOPASS_SERVER=%s\nNEKOPASS_NODE_TOKEN=%s\n' "$SERVER" "$TOKEN"
+ if [[ -n $CONNECT_HOST ]]; then printf 'NEKOPASS_CONNECT_HOST=%s\n' "$CONNECT_HOST"; fi
+} > "$WORK/agent.env"
 install -m 600 "$WORK/agent.env" "$ENV_FILE"
 cat > "$WORK/agent.service" <<UNIT
 [Unit]
