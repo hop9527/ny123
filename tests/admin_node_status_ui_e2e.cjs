@@ -1,108 +1,361 @@
-// Build web first. This browser test uses only in-memory API responses.
+// Build web first. This browser test uses only in-memory API responses and a
+// mocked status WebSocket (and, in the fallback case, GET polling).
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const dist = path.resolve(__dirname, '../web/dist');
 const base = 'http://status.example.test';
-const member = (id, name, extra = {}) => ({
-  id, name, enabled: true, bound: true, online: true, weight: 1, terminal_configured: false,
-  public_address: '', tunnel_public_host: '', today_rx_bytes: null, today_tx_bytes: null,
-  metrics: null, probe_received_at: null, last_seen: null, ...extra,
-});
+// The policy the panel sends with every page (internal/control/server.go).
+const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://status.example.test; frame-ancestors 'none'";
+const oldVersion = 'c'.repeat(40), panelVersion = 'd'.repeat(40);
+const now = Date.now(), iso = ms => new Date(ms).toISOString();
+const metrics = () => ({sampled_at: Math.floor(now / 1000), cpu_ready: true, cpu_percent: 12.5, memory_ready: true, memory_total: 8e9, memory_used: 2e9,
+  disk_ready: true, disk_total: 100e9, disk_used: 40e9, network_ready: true, rx_mbps: 1.5, tx_mbps: 2.5, connections_ready: true, tcp_connections: 10,
+  udp_sockets: 3, load_ready: true, load1: 0.5, load5: 0.4, load15: 0.3, uptime_ready: true, uptime_seconds: 3600, system_ready: true, process_count: 99,
+  swap_total: 2e9, swap_used: 1e9, arch: 'amd64', platform: 'Debian GNU/Linux 12 (bookworm)', kernel: '6.1.0-27-amd64', cpu_cores: 4});
+const server = (id, name, extra = {}) => ({id, name, primary: false, enabled: true, online: true, bound: true, weight: 1, hostname: name,
+  agent_version: oldVersion, protocol_version: 42, update_supported: true, update_status: null, terminal_supported: true, terminal: false,
+  deletable: false, arch: 'amd64', platform: 'Debian GNU/Linux 12 (bookworm)', kernel: '6.1.0-27-amd64', cpu_cores: 4,
+  public_address: '', tunnel_public_host: '', last_seen: iso(now), probe_received_at: iso(now), boot_time: iso(now - 3 * 86400e3),
+  today_tx_bytes: 5 << 20, today_rx_bytes: 9 << 20, metrics: metrics(), ...extra});
+const offline = {online: false, metrics: null, boot_time: null};
+function inventory() {
+  return [
+    {id: 10, name: '香港出口', enabled: true, ingress_enabled: false, tunnel_exit_enabled: true, servers: [
+      server(10, 'hk-edge-1', {primary: true, weight: 2, terminal: true, reported_ipv4: '203.0.113.10', boot_time: iso(now - 9 * 86400e3)}),
+      server(22, 'hk-edge-2', {weight: 4, terminal_supported: false, reported_ipv4: '203.0.113.2', reported_ipv6: '2001:db8::2', boot_time: iso(now - 86400e3)}),
+      server(23, 'hk-edge-3', {...offline, weight: 0, deletable: true, reported_ipv6: '2001:db8::1', last_seen: iso(now - 600e3)}),
+      server(24, 'hk-edge-4', {...offline, enabled: false, deletable: true}),
+    ]},
+    {id: 12, name: '东京入口', enabled: true, ingress_enabled: true, tunnel_exit_enabled: false, servers: [
+      server(12, '东京 1', {...offline, primary: true, bound: false, hostname: '', last_seen: null, probe_received_at: null, agent_version: '',
+        protocol_version: 0, update_supported: false, terminal_supported: false, arch: '', platform: '', kernel: '', cpu_cores: 0}),
+      server(30, 'tokyo-2', {agent_version: 'v1.8.0', protocol_version: 41, update_supported: false, terminal_supported: false, peer_ip: '198.51.100.30'}),
+    ]},
+  ];
+}
+
+async function until(check, message, timeout = 8000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error('timed out: ' + message);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+// mockPanel serves the built app and an in-memory panel API. With socket
+// false the status WebSocket closes at once, so the page has to poll.
+async function mockPanel(context, {socket = true} = {}) {
+  const state = {nodes: inventory(), writes: [], gets: 0, pulls: 0, sockets: 0};
+  const find = (node, id) => state.nodes.find(n => n.id === node)?.servers.find(s => s.id === id);
+  await context.route(base + '/**', async route => {
+    const request = route.request(), url = new URL(request.url()), method = request.method();
+    if (url.pathname.startsWith('/api/v1/')) {
+      const api = url.pathname.slice('/api/v1/'.length);
+      let m;
+      if (api === 'admin/node-status') {
+        state.gets++;
+        return route.fulfill({json: state.nodes});
+      }
+      if ((m = api.match(/^admin\/nodes\/(\d+)\/servers\/(\d+)\/weight$/)) && method === 'PUT') {
+        const body = request.postDataJSON(), node = state.nodes.find(n => n.id === +m[1]), target = find(+m[1], +m[2]);
+        state.writes.push([method, api, body]);
+        // As the panel does: an exit node keeps an enabled server with weight > 0.
+        if (body.weight === 0 && !node.servers.some(s => s !== target && s.enabled && s.weight > 0)) {
+          return route.fulfill({status: 409, json: {error: '出口节点至少需要一台权重大于 0 的启用服务器'}});
+        }
+        target.weight = body.weight;
+        return route.fulfill({json: {id: target.id}});
+      }
+      if ((m = api.match(/^admin\/nodes\/(\d+)\/servers\/(\d+)$/)) && method === 'DELETE') {
+        state.writes.push([method, api]);
+        const node = state.nodes.find(n => n.id === +m[1]);
+        node.servers = node.servers.filter(s => s.id !== +m[2]);
+        return route.fulfill({json: {ok: true}});
+      }
+      if ((m = api.match(/^admin\/nodes\/(\d+)\/update$/)) && method === 'POST') {
+        const body = request.postDataJSON();
+        state.writes.push([method, api, body]);
+        for (const n of state.nodes) for (const s of n.servers) if (s.id === +m[1]) s.update_status = {generation: 1, version: body.version, state: 'queued', error: ''};
+        return route.fulfill({json: {generation: 1, version: body.version, state: 'queued'}});
+      }
+      if ((m = api.match(/^admin\/nodes\/(\d+)\/upgrade-command$/))) {
+        return route.fulfill({json: {command: `sudo bash nekopass-install-agent.sh --upgrade-existing # ${m[1]}`, version: 'latest'}});
+      }
+      const responses = {
+        me: {id: 1, username: 'admin', is_admin: true},
+        site: {site_name: 'Node status test'},
+        'admin/updates': {current_version: panelVersion, latest: {version: panelVersion, url: 'https://releases.example.test'}, update_available: false},
+      };
+      return route.fulfill({json: responses[api] ?? {}});
+    }
+    if (url.pathname === '/admin/node_status') return route.fulfill({path: path.join(dist, 'index.html'), headers: {'Content-Security-Policy': csp}});
+    if (/^\/assets\/[\w.-]+$/.test(url.pathname)) return route.fulfill({path: path.join(dist, url.pathname), headers: {'Content-Security-Policy': csp}});
+    return route.fulfill({status: 404});
+  });
+  await context.routeWebSocket(/\/api\/v1\/admin\/node-status\/ws$/, ws => {
+    state.sockets++;
+    if (!socket) {
+      ws.close();
+      return;
+    }
+    ws.onMessage(message => {
+      if (message !== 'pull') return;
+      state.pulls++;
+      ws.send(JSON.stringify(state.nodes));
+    });
+  });
+  return state;
+}
+
+async function openPage(browser, options) {
+  const context = await browser.newContext({viewport: {width: 1366, height: 900}});
+  const state = await mockPanel(context, options);
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error' && /Content Security Policy/i.test(m.text())) errors.push(m.text()); });
+  await page.goto(base + '/admin/node_status');
+  return {context, page, state, errors};
+}
+
+const section = (page, name) => page.locator('section.status-node').filter({has: page.getByRole('heading', {name, exact: true})});
+const idsOf = locator => locator.evaluateAll(els => els.map(e => Number(e.dataset.serverId)));
+const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+
+async function choose(page, combobox, option) {
+  await page.locator('.el-select').filter({has: page.getByRole('combobox', {name: combobox})}).click();
+  await page.getByRole('option', {name: option, exact: true}).click();
+}
+
+async function confirm(page, title, button) {
+  const box = page.getByRole('dialog', {name: title});
+  await box.waitFor();
+  await box.getByRole('button', {name: button, exact: true}).click();
+  await box.waitFor({state: 'hidden'});
+  return box;
+}
+
+async function setHidden(page, hidden) {
+  await page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', {configurable: true, get: () => value});
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
 
 async function main() {
   const browser = await chromium.launch({executablePath: process.env.NEKOPASS_BROWSER});
   try {
-    const page = await browser.newPage();
-    const fixture = [
-      {id: 10, name: '香港出口', enabled: true, servers: [
-        member(10, '香港 1', {weight: 2, terminal_configured: true}),
-        member(22, '香港 2', {weight: 4, online: false}),
-      ]},
-      {id: 12, name: '东京出口', enabled: true, servers: [member(12, '东京 1', {bound: false, online: false})]},
-    ];
-    const writes = [], terminalReads = [];
-    const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
-    await page.route(base + '/**', async route => {
-      const url = new URL(route.request().url());
-      if (url.pathname.startsWith('/api/v1/')) {
-        if (url.pathname.endsWith('/terminal')) {
-          terminalReads.push([route.request().method(), url.pathname]);
-          return url.pathname === '/api/v1/admin/nodes/10/servers/10/terminal'
-            ? route.fulfill({json: {url: 'https://console.example.test/terminal'}})
-            : route.fulfill({status:404, json: {error:'服务器终端不可用'}});
-        }
-        if (url.pathname.endsWith('/weight')) {
-          const body = route.request().postDataJSON();
-          writes.push({method: route.request().method(), path: url.pathname, body});
-          fixture[0].servers[1].weight = body.weight;
-          return route.fulfill({json: {ok:true}});
-        }
-        const responses = {
-          me: {id: 1, username: 'admin', is_admin: true},
-          site: {site_name: 'Node status test'},
-          'admin/node-status': fixture,
-        };
-        return route.fulfill({json: responses[url.pathname.slice('/api/v1/'.length)] ?? []});
-      }
-      if (url.pathname === '/admin/node_status' || /^\/admin\/nodes\/\d+\/servers\/\d+\/terminal$/.test(url.pathname)) {
-        return route.fulfill({path: path.join(dist, 'index.html')});
-      }
-      if (/^\/assets\/[\w.-]+$/.test(url.pathname)) return route.fulfill({path: path.join(dist, url.pathname)});
-      return route.fulfill({status: 404});
-    });
-    await page.goto(base + '/admin/node_status');
-    const section = page.locator('section.surface').filter({has: page.getByRole('heading', {name:'香港出口'})});
-    const table = section.getByRole('table');
+    const {page, state, errors} = await openPage(browser);
+    const hk = section(page, '香港出口'), tokyo = section(page, '东京入口');
+    await hk.locator('article.status-card').first().waitFor();
+    // Live data comes over the WebSocket; nothing polls.
+    await page.getByRole('status').filter({hasText: '实时连接'}).waitFor();
+    assert.ok(state.pulls >= 1 && state.gets === 0, `pulls ${state.pulls}, GETs ${state.gets}`);
+    await page.getByText('共 6 个服务器，3 个在线').waitFor();
+    assert.equal(await hk.getByText('2 / 4 台在线').count(), 1);
+    assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24]);
+    // Faster refreshes for the rest of the test, kept in this browser.
+    const settings = page.getByRole('dialog', {name: '状态页设置'});
+    await page.getByRole('button', {name: '设置'}).click();
+    await settings.getByRole('spinbutton', {name: '前台刷新间隔（毫秒）'}).fill('1000');
+    await settings.getByRole('spinbutton', {name: '后台刷新间隔（毫秒）'}).fill('1000');
+    await settings.getByRole('button', {name: '保存', exact: true}).click();
+    await settings.waitFor({state: 'hidden'});
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.background')), '1000');
+
+    // The node filter.
+    await choose(page, '按节点筛选', '东京入口');
+    await hk.waitFor({state: 'detached'});
+    await page.getByText('共 2 个服务器，1 个在线').waitFor();
+    // Weights only matter on exit nodes.
+    assert.equal(await tokyo.getByRole('button', {name: /的权重/}).count(), 0);
+    await choose(page, '按节点筛选', '所有分组');
+    await hk.waitFor();
+
+    // Terminals: a new-tab link when ready, the reason otherwise.
+    const terminal = hk.getByRole('link', {name: '打开 hk-edge-1 的终端'});
+    assert.equal(await terminal.getAttribute('href'), '/admin/nodes/10/servers/10/terminal');
+    assert.equal(await terminal.getAttribute('target'), '_blank');
+    assert.match(await terminal.getAttribute('rel'), /noopener/);
+    assert.equal(await page.getByRole('link', {name: /的终端/}).count(), 1);
+    const hint = '未启用终端：请在服务器上重新运行升级命令';
+    const unavailable = hk.getByRole('button', {name: `打开 hk-edge-2 的终端：${hint}`});
+    assert.equal(await unavailable.getAttribute('aria-disabled'), 'true');
+    assert.equal(await unavailable.getAttribute('title'), hint);
+    // aria-disabled: still clickable for the explanation.
+    await unavailable.click({force: true});
+    await page.locator('.el-message').filter({hasText: hint}).waitFor();
+    assert.equal(await hk.getByRole('button', {name: '打开 hk-edge-3 的终端：服务器离线，无法打开终端'}).count(), 1);
+    assert.equal(await hk.getByRole('button', {name: '打开 hk-edge-4 的终端：服务器已停用，无法打开终端'}).count(), 1);
+    assert.equal(await tokyo.getByRole('button', {name: `打开 tokyo-2 的终端：${hint}`}).count(), 1);
+
+    // Weights: an unfinished edit survives refreshes, 0 is allowed, and
+    // the panel's refusal is shown.
+    await hk.getByRole('button', {name: '调整 hk-edge-2 的权重，当前 4'}).click();
+    const weight = page.getByRole('dialog', {name: '调整权重 · hk-edge-2'});
+    await weight.getByText('权重 0 即不在隧道转发中使用此服务器。建议：组内配置最低的机器设为 1，高配机器按 CPU 核心数等适量增加。').waitFor();
+    await weight.getByRole('spinbutton', {name: '权重'}).fill('7');
+    const pulled = state.pulls;
+    await until(() => state.pulls >= pulled + 2, 'refreshes while the weight is edited');
+    assert.equal(await weight.getByRole('spinbutton', {name: '权重'}).inputValue(), '7');
+    await weight.getByRole('button', {name: '保存', exact: true}).click();
+    await weight.waitFor({state: 'hidden'});
+    await hk.getByRole('button', {name: '调整 hk-edge-2 的权重，当前 7'}).click();
+    await weight.getByRole('spinbutton', {name: '权重'}).fill('0');
+    await weight.getByRole('button', {name: '保存', exact: true}).click();
+    await weight.waitFor({state: 'hidden'});
+    await page.locator('.el-message').filter({hasText: '权重已设为 0'}).waitFor();
+    await hk.getByRole('button', {name: '调整 hk-edge-2 的权重，当前 0'}).waitFor();
+    await hk.getByRole('button', {name: '调整 hk-edge-1 的权重，当前 2'}).click();
+    const primary = page.getByRole('dialog', {name: '调整权重 · hk-edge-1'});
+    await primary.getByRole('spinbutton', {name: '权重'}).fill('0');
+    await primary.getByRole('button', {name: '保存', exact: true}).click();
+    await primary.getByRole('alert').filter({hasText: '出口节点至少需要一台权重大于 0 的启用服务器'}).waitFor();
+    await primary.getByRole('button', {name: '取消'}).click();
+    await primary.waitFor({state: 'hidden'});
+    await hk.getByRole('button', {name: '调整 hk-edge-1 的权重，当前 2'}).waitFor();
+    assert.deepEqual(state.writes, [
+      ['PUT', 'admin/nodes/10/servers/22/weight', {weight: 7}],
+      ['PUT', 'admin/nodes/10/servers/22/weight', {weight: 0}],
+      ['PUT', 'admin/nodes/10/servers/10/weight', {weight: 0}],
+    ]);
+
+    // Upgrades: one server, then every server of the node the panel can
+    // upgrade; others are explained.
+    await hk.getByRole('button', {name: '升级 hk-edge-2 的节点端'}).click();
+    const upgrade = page.getByRole('dialog', {name: '升级节点端'});
+    await upgrade.getByText(/hk-edge-2.*dddddddddddd/).waitFor();
+    await confirm(page, '升级节点端', '升级');
+    await until(() => state.writes.length === 4, 'upgrade request');
+    assert.deepEqual(state.writes[3], ['POST', 'admin/nodes/22/update', {version: panelVersion}]);
+    await hk.getByRole('button', {name: '升级 hk-edge-2 的节点端'}).filter({hasText: '升级中'}).waitFor();
+    await hk.getByRole('button', {name: '升级所有服务器'}).click();
+    await page.getByRole('dialog', {name: '升级所有服务器'}).getByText(/1 台服务器.*另有 3 台/).waitFor();
+    await confirm(page, '升级所有服务器', '全部升级');
+    await until(() => state.writes.length === 5, 'upgrade of the whole node');
+    assert.deepEqual(state.writes[4], ['POST', 'admin/nodes/10/update', {version: panelVersion}]);
+    await tokyo.getByRole('button', {name: '升级 tokyo-2 的节点端'}).click();
+    const command = page.getByRole('dialog', {name: '在服务器上升级'});
+    await command.getByText('--upgrade-existing # 30').waitFor();
+    await confirm(page, '在服务器上升级', '关闭');
+    await hk.getByRole('button', {name: '升级 hk-edge-3 的节点端'}).click({force: true});
+    await page.locator('.el-message').filter({hasText: '服务器离线，请上线后升级'}).waitFor();
+    assert.equal(state.writes.length, 5);
+
+    // The table and its sort orders; servers without the value come last.
+    await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
+    const table = hk.getByRole('table');
     await table.waitFor();
-    assert.equal(await section.getByText('1 / 2 台在线').count(), 1);
-    assert.equal(await page.getByText('0 / 0 台在线').count(), 1);
-    await section.getByRole('button', {name:'香港出口'}).click();
-    await table.waitFor({state:'hidden'});
-    await section.getByRole('button', {name:'香港出口'}).click();
+    for (const name of ['调整顺序', '服务器', '状态', 'v4 / v6', '出口 IP', '速率', '开机时长', '今日流量', '存储', '操作', '信息']) {
+      assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
+    }
+    const rows = () => idsOf(hk.locator('tbody tr'));
+    const sorted = (want, message) => until(async () => JSON.stringify(await rows()) === JSON.stringify(want), message);
+    assert.deepEqual(await rows(), [10, 22, 23, 24]);
+    assert.equal(await hk.locator('tr[data-server-id="22"] .status-family.on').count(), 2);
+    await hk.locator('tr[data-server-id="22"]').getByText('203.0.113.2', {exact: true}).waitFor();
+    await choose(page, '排序方式', '排序：IPv4');
+    await sorted([22, 10, 23, 24], 'IPv4 ascending');
+    await page.getByRole('button', {name: '升序，点击改为降序'}).click();
+    await sorted([10, 22, 23, 24], 'IPv4 descending');
+    await choose(page, '排序方式', '排序：启动时间');
+    await sorted([22, 10, 23, 24], 'latest boot first');
+    await choose(page, '排序方式', '排序：主机名');
+    await sorted([24, 23, 22, 10], 'host names descending');
+    await page.getByRole('button', {name: '降序，点击改为升序'}).click();
+    await choose(page, '排序方式', '排序：IPv6');
+    await sorted([23, 22, 10, 24], 'IPv6 ascending');
+    // Moving a server switches to the manual order, kept in this browser.
+    await hk.getByRole('button', {name: '上移 hk-edge-1'}).click();
+    await sorted([23, 10, 22, 24], 'moved up');
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.sort')), 'manual');
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[23,10,22,24]}');
+    assert.ok(await page.getByRole('button', {name: /^(升序|降序)，/}).isDisabled());
+    await hk.locator('tr[data-server-id="24"] .status-grip').dragTo(hk.locator('tr[data-server-id="23"]'));
+    await sorted([24, 23, 10, 22], 'dragged to the top');
+    await page.reload();
     await table.waitFor();
-    const row = table.getByRole('row').filter({hasText:'香港 2'});
-    assert.equal(await row.getByRole('link').count(), 0);
-    const primaryPath = '/admin/nodes/10/servers/10/terminal';
-    assert.equal(await section.locator('.node-actions a').getAttribute('href'), primaryPath);
-    assert.equal(await page.getByText('配置终端', {exact:true}).count(), 0);
-    await row.getByRole('button', {name:/修改.*权重/}).click();
-    await row.getByRole('spinbutton').fill('7');
-    // A probe refresh must not reset an unfinished weight edit.
-    await page.getByRole('button', {name:'刷新', exact: true}).click();
-    assert.equal(await row.getByRole('spinbutton').inputValue(), '7');
-    await row.getByRole('button', {name:'保存', exact:true}).click();
-    await row.getByRole('button', {name:/当前 7/}).waitFor();
-    assert.deepEqual(writes, [{method:'PUT', path:'/api/v1/admin/nodes/10/servers/22/weight', body:{weight:7}}]);
-    fixture[0].servers[1].terminal_configured = true;
-    fixture[0].servers.push(member(23, '停用服务器', {enabled:false, terminal_configured:true}));
-    await page.getByRole('button', {name:'刷新', exact:true}).click();
-    await section.getByRole('button', {name:'打开终端'}).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.waitFor();
-    assert.deepEqual(await dialog.getByRole('link', {name:'打开终端'}).evaluateAll(links => links.map(a => a.getAttribute('href'))),
-      [primaryPath, '/admin/nodes/10/servers/22/terminal']);
-    await page.keyboard.press('Escape');
-    await dialog.waitFor({state:'hidden'});
-    const solo = page.locator('section.surface').filter({has: page.getByRole('heading', {name:'东京出口'})});
-    assert.equal(await solo.getByRole('link').count(), 0);
-    assert.equal(await solo.getByRole('button', {name:'打开终端'}).count(), 0);
-    await page.setViewportSize({width:390,height:844});
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-    await page.goto(base + primaryPath + '?settings=1');
-    await page.getByText('页面不存在', {exact:true}).waitFor();
-    assert.equal(await page.getByRole('textbox').count(), 0);
-    assert.deepEqual(terminalReads, []);
-    // The terminal page asks the panel for a session and shows a refusal.
-    await page.goto(base + '/admin/nodes/12/servers/12/terminal');
-    await page.getByRole('status').filter({hasText:'服务器终端不可用'}).waitFor();
-    assert.deepEqual(terminalReads, [['POST','/api/v1/admin/nodes/12/servers/12/terminal']]);
+    assert.deepEqual(await rows(), [24, 23, 10, 22]);
+
+    // Deleting offline servers, one and then all of a node.
+    await hk.getByRole('button', {name: '删除离线服务器 hk-edge-3'}).click();
+    await page.getByRole('dialog', {name: '删除服务器'}).getByText(/hk-edge-3/).waitFor();
+    await confirm(page, '删除服务器', '删除');
+    await hk.locator('tr[data-server-id="23"]').waitFor({state: 'detached'});
+    await hk.getByRole('button', {name: '删除所有离线服务器（1）'}).click();
+    await page.getByRole('dialog', {name: '删除所有离线服务器'}).getByText(/hk-edge-4/).waitFor();
+    await confirm(page, '删除所有离线服务器', '全部删除');
+    await hk.locator('tr[data-server-id="24"]').waitFor({state: 'detached'});
+    assert.deepEqual(state.writes.filter(w => w[0] === 'DELETE'), [['DELETE', 'admin/nodes/10/servers/23'], ['DELETE', 'admin/nodes/10/servers/24']]);
+    assert.equal(await hk.getByRole('button', {name: /删除/}).count(), 0);
+
+    // Details and a note kept only in this browser; the note can title the server.
+    await hk.getByRole('button', {name: 'hk-edge-2 的信息与本地备注'}).click();
+    const info = page.getByRole('dialog', {name: '服务器信息 · hk-edge-2'});
+    for (const text of ['Debian GNU/Linux 12 (bookworm)', '6.1.0-27-amd64', '2001:db8::2', '等待升级', '4 核 · 使用 12.5%', '99']) {
+      await info.getByText(text, {exact: true}).first().waitFor();
+    }
+    await info.getByRole('textbox', {name: '本地备注'}).fill('备用线路');
+    await info.getByRole('button', {name: '保存备注'}).click();
+    await info.waitFor({state: 'hidden'});
+    await hk.locator('tr[data-server-id="22"] .status-info').getByText('备用线路').waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.notes')), '{"22":"备用线路"}');
+    await page.getByRole('button', {name: '设置'}).click();
+    await settings.getByText('本地备注', {exact: true}).click();
+    await settings.getByRole('button', {name: '保存', exact: true}).click();
+    await settings.waitFor({state: 'hidden'});
+    const named = hk.locator('tr[data-server-id="22"] .status-name');
+    assert.equal(await named.locator('strong').innerText(), '备用线路');
+    assert.equal(await named.locator('small').first().innerText(), 'hk-edge-2');
+    assert.equal(await hk.locator('tr[data-server-id="10"] .status-name strong').innerText(), 'hk-edge-1');
+
+    // A hidden tab pulls nothing; it pulls again once visible.
+    await setHidden(page, true);
+    await page.getByRole('status').filter({hasText: '已暂停刷新'}).waitFor();
+    await page.waitForTimeout(400);
+    const paused = state.pulls;
+    await page.waitForTimeout(2500);
+    assert.equal(state.pulls, paused, 'pulled while hidden');
+    await setHidden(page, false);
+    await until(() => state.pulls > paused, 'pull after the tab is shown again');
+
+    // Phones: the table scrolls inside its frame and the cards reflow.
+    await page.setViewportSize({width: 390, height: 844});
+    await page.waitForTimeout(200);
+    assert.ok(await fits(page), 'the table view overflows the phone screen');
+    assert.ok(await hk.locator('.status-table-scroll').evaluate(e => e.scrollWidth > e.clientWidth), 'the table does not scroll sideways');
+    await page.locator('.el-radio-button').filter({hasText: '卡片'}).click();
+    await hk.locator('article.status-card').first().waitFor();
+    assert.ok(await fits(page), 'the cards overflow the phone screen');
+    const lefts = await hk.locator('article.status-card').evaluateAll(cards => cards.map(c => Math.round(c.getBoundingClientRect().left)));
+    assert.equal(new Set(lefts).size, 1, 'cards are not stacked in one column');
+    await page.setViewportSize({width: 1366, height: 900});
+
+    // Clearing the local preferences removes everything this page stored.
+    await page.getByRole('button', {name: '设置'}).click();
+    await settings.getByRole('button', {name: '清除本地偏好'}).click();
+    await confirm(page, '清除本地偏好', '清除');
+    await hk.locator('article[data-server-id="22"] .status-card-title strong').filter({hasText: 'hk-edge-2'}).waitFor();
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('nekopass.status.'))), []);
     assert.deepEqual(errors, []);
-    console.log('Node status: member identity, weight edits across refresh, offline consoles, chooser and mobile layout passed.');
+
+    // Without the WebSocket the page polls with GET and keeps reconnecting.
+    const fallback = await openPage(browser, {socket: false});
+    const fallbackHK = section(fallback.page, '香港出口');
+    await fallbackHK.locator('article.status-card').first().waitFor();
+    await fallback.page.getByRole('status').filter({hasText: '轮询刷新'}).waitFor();
+    const gets = fallback.state.gets;
+    assert.ok(gets >= 1 && fallback.state.pulls === 0, `GETs ${gets}, pulls ${fallback.state.pulls}`);
+    await until(() => fallback.state.sockets >= 2, 'reconnect attempt');
+    await until(() => fallback.state.gets > gets, 'next poll', 15000);
+    assert.deepEqual(fallback.errors, []);
+    console.log('Node status: live socket and polling fallback, filter, cards and table, sorting and manual order, weights incl. 0 and refusal, terminal links and hints, upgrades, offline deletion, notes, title priority, hidden-tab pause and phone layouts passed.');
   } finally {
     await browser.close();
   }
 }
-main().catch(error => {console.error(error); process.exitCode=1;});
+main().catch(error => { console.error(error); process.exitCode = 1; });
