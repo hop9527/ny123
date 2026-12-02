@@ -1,0 +1,178 @@
+package control
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nekopass/nekopass/internal/wsconn"
+)
+
+// The status page pulls the node inventory over one WebSocket instead of
+// polling: the browser sends the text message "pull" whenever it wants fresh
+// data, and the panel answers with the JSON of GET /api/v1/admin/node-status,
+// or {"error": "..."} when it cannot read it.
+const (
+	statusPullInterval = 500 * time.Millisecond // at most one answer per interval
+	statusQueryTimeout = 10 * time.Second
+	statusWriteTimeout = 15 * time.Second
+)
+
+// Variables so tests can shorten them.
+var (
+	statusIdleTimeout  = 120 * time.Second // closed after this long without a pull
+	statusAuthInterval = 30 * time.Second  // the viewer's credentials are checked again
+)
+
+func (s *Server) adminNodeStatusSocket(w http.ResponseWriter, r *http.Request) {
+	if !admin(w, r) {
+		return
+	}
+	viewer := s.statusViewer(r)
+	wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true, MaxMessage: 64}, func(ws *wsconn.Conn) {
+		checked, every := time.Now(), statusAuthInterval
+		serveStatusSocket(ws, func(ctx context.Context) (string, bool) {
+			return s.statusAnswer(ctx, viewer, &checked, every)
+		})
+	})
+}
+
+// statusViewer re-checks the credentials a status socket was opened with, as
+// the API authentication does, so that a logout, a disabled or demoted
+// account or a rotated API key stops the updates. A check that could not
+// reach the database returns its error.
+func (s *Server) statusViewer(r *http.Request) func(context.Context) (bool, error) {
+	session := ""
+	if c, err := r.Cookie(s.sessionCookieName(r)); err == nil {
+		session = Hash(c.Value)
+	}
+	keyed := r.Header.Get("Authorization") != ""
+	request := r.Clone(context.Background())
+	return func(ctx context.Context) (bool, error) {
+		if session != "" {
+			found, err := s.query.FindSession(ctx, session)
+			if err == nil && found.User.Enabled && found.User.IsAdmin {
+				return true, nil
+			}
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return false, err
+			}
+		}
+		if keyed {
+			_, err := s.apiKeyUser(request.WithContext(ctx))
+			if errors.Is(err, errCredentialCheckUnavailable) {
+				return false, err
+			}
+			return err == nil, nil
+		}
+		return false, nil
+	}
+}
+
+// serveStatusSocket answers pulls until the browser leaves, stays silent for
+// statusIdleTimeout or loses access (answer returns false after its last
+// message). Pulls that arrive faster than statusPullInterval share one answer.
+func serveStatusSocket(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool)) {
+	pulls := make(chan struct{}, 1)
+	gone := make(chan struct{})
+	var lastPull atomic.Int64
+	lastPull.Store(time.Now().UnixNano())
+	go func() {
+		defer close(gone)
+		for {
+			data, text, err := wsconn.Receive(ws)
+			if err != nil {
+				return
+			}
+			if !text || string(data) != "pull" {
+				continue
+			}
+			lastPull.Store(time.Now().UnixNano())
+			select {
+			case pulls <- struct{}{}:
+			default: // one is pending; its answer serves both
+			}
+		}
+	}()
+	defer func() {
+		// Say goodbye with a close frame, without waiting on a stalled peer.
+		_ = ws.SetWriteDeadline(time.Now().Add(time.Second))
+		_ = ws.Close()
+	}()
+	idleTimeout := statusIdleTimeout
+	idle := time.NewTimer(idleTimeout)
+	defer idle.Stop()
+	var answered time.Time
+	for {
+		select {
+		case <-gone:
+			return
+		case <-idle.C:
+			if rest := idleTimeout - time.Since(time.Unix(0, lastPull.Load())); rest > 0 {
+				idle.Reset(rest)
+				continue
+			}
+			return
+		case <-pulls:
+		}
+		if wait := statusPullInterval - time.Since(answered); wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-gone:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		select { // a pull that arrived meanwhile gets this answer too
+		case <-pulls:
+		default:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), statusQueryTimeout)
+		message, allowed := answer(ctx)
+		cancel()
+		answered = time.Now()
+		_ = ws.SetWriteDeadline(answered.Add(statusWriteTimeout))
+		if wsconn.SendText(ws, message) != nil || !allowed {
+			return
+		}
+	}
+}
+
+// statusAnswer is the reply to one pull. The viewer's access is checked again
+// once every interval; allowed is false when it ended, and the reply says so.
+func (s *Server) statusAnswer(ctx context.Context, viewer func(context.Context) (bool, error), checked *time.Time, every time.Duration) (message string, allowed bool) {
+	if time.Since(*checked) >= every {
+		ok, err := viewer(ctx)
+		if err == nil {
+			*checked = time.Now()
+			if !ok {
+				return statusError("登录已失效，请重新登录"), false
+			}
+		}
+		// An unanswered check is repeated on the next pull; the inventory
+		// query below reports the outage.
+	}
+	nodes, err := s.loadNodeStatus(ctx)
+	if err != nil {
+		s.logDatabaseError("node status", err)
+		if databaseUnavailable(err) {
+			return statusError("数据库暂时不可用（连接中断、恢复中或磁盘/连接资源不足），请稍后重试"), true
+		}
+		return statusError("读取节点状态失败，请稍后重试"), true
+	}
+	data, err := json.Marshal(nodes)
+	if err != nil {
+		return statusError("读取节点状态失败，请稍后重试"), true
+	}
+	return string(data), true
+}
+
+func statusError(message string) string {
+	data, _ := json.Marshal(map[string]string{"error": message})
+	return string(data)
+}
