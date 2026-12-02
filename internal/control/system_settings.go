@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -370,6 +371,10 @@ func revokeOverlappingAPIKey(ctx context.Context, db store.DBTX) error {
 	return err
 }
 
+// errCredentialCheckUnavailable marks a credential the database could not
+// check, as opposed to one it rejected.
+var errCredentialCheckUnavailable = errors.New("credential check unavailable")
+
 func (s *Server) apiKeyUser(r *http.Request) (store.User, error) {
 	if !strings.HasPrefix(r.URL.Path, "/api/v1/admin/") {
 		return store.User{}, errors.New("management API only")
@@ -382,7 +387,7 @@ func (s *Server) apiKeyUser(r *http.Request) (store.User, error) {
 	var uid *int64
 	var reused bool
 	if e := s.Pool.QueryRow(r.Context(), "SELECT api_key_hash,api_key_user_id,EXISTS(SELECT 1 FROM nodes WHERE token_hash=api_key_hash) FROM site_settings WHERE id=1").Scan(&hash, &uid, &reused); e != nil {
-		return store.User{}, e
+		return store.User{}, fmt.Errorf("%w: %w", errCredentialCheckUnavailable, e)
 	}
 	if reused {
 		// This snapshot proves the key was shared. Guard against concurrent key
@@ -394,6 +399,9 @@ func (s *Server) apiKeyUser(r *http.Request) (store.User, error) {
 		return store.User{}, errors.New("invalid API key")
 	}
 	u, e := s.query.FindUser(r.Context(), *uid)
+	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		return store.User{}, fmt.Errorf("%w: %w", errCredentialCheckUnavailable, e)
+	}
 	if e != nil || !u.Enabled || !u.IsAdmin {
 		return store.User{}, errors.New("API key owner inactive")
 	}

@@ -399,8 +399,15 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			}
 		}
 		if r.Header.Get("Authorization") != "" {
-			if u, e := s.apiKeyUser(r); e == nil {
+			u, e := s.apiKeyUser(r)
+			if e == nil {
+				s.databaseLog.success()
 				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
+				return
+			}
+			if errors.Is(e, errCredentialCheckUnavailable) {
+				s.logDatabaseError("API key lookup", e)
+				fail(w, 503, "暂时无法验证 API 密钥，请稍后重试")
 				return
 			}
 		}
@@ -443,8 +450,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	u, e := s.query.FindUserByName(r.Context(), in.Username)
 	// Preserve exact login for legacy administrator-created mixed-case emails.
-	if e != nil && originalUsername != in.Username {
+	if errors.Is(e, pgx.ErrNoRows) && originalUsername != in.Username {
 		u, e = s.query.FindUserByName(r.Context(), originalUsername)
+	}
+	// Only a missing account is a failed login. A database that cannot answer
+	// says nothing about the password: telling the user it was wrong would send
+	// them to reset a correct one.
+	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		s.logDatabaseError("login lookup", e)
+		fail(w, 503, "暂时无法验证账号，请稍后重试")
+		return
 	}
 	passwordHash := dummyLoginHash
 	if e == nil && u.Enabled {
