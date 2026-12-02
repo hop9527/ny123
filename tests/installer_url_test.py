@@ -155,6 +155,23 @@ class InstallerPanelURLTests(unittest.TestCase):
         self.assertIn("printf 'NEKOPASS_CONNECT_HOST=%s\\n' \"$CONNECT_HOST\"", SCRIPT)
         self.assertIn('OLD_CONNECT_HOST=$(read_env NEKOPASS_CONNECT_HOST)', SCRIPT)
 
+    def test_service_menu_accepts_the_panel_url(self):
+        # nekopassctl agent configure: a panel URL becomes its WebSocket endpoint.
+        menu = (ROOT / 'scripts/nekopassctl.sh').read_text(encoding='utf-8')
+        code = menu.split('server=$(python3 - "$server" <<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
+
+        def configure(raw):
+            p = subprocess.run([sys.executable, '-c', code, raw], capture_output=True, timeout=30)
+            return p.stdout.decode().strip() if p.returncode == 0 else None
+        for raw, saved in [('https://ny333.fluxapi.pro/', 'wss://ny333.fluxapi.pro'), ('https://panel.example.test/nekopass', 'wss://panel.example.test/nekopass'),
+                           ('http://192.0.2.10:8080', 'http://192.0.2.10:8080'), ('http://192.0.2.10', 'ws://192.0.2.10'),
+                           ('wss://panel.example.test:8443', 'wss://panel.example.test:8443'), ('https://control.example.test:9443', 'https://control.example.test:9443'),
+                           ('192.0.2.10:9443', '192.0.2.10:9443')]:
+            self.assertEqual(configure(raw), saved, raw)
+        for raw in ['panel.example.test', 'https://user@panel.example.test', 'https://panel.example.test?x', 'https://control.example.test:9443/x',
+                    'ftp://panel.example.test', 'https://panel.example.test:0', 'https://panel example.test']:
+            self.assertIsNone(configure(raw), raw)
+
 
 if __name__ == '__main__':
     unittest.main()
