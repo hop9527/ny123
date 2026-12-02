@@ -235,6 +235,19 @@ func (s *State) SaveRules(values map[int64]int64) error {
 	})
 }
 
+// DropRules deletes the stored counters of rules that no longer exist.
+func (s *State) DropRules(ids []int64) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(rulesBucket)
+		for _, id := range ids {
+			if err := b.Delete([]byte(strconv.FormatInt(id, 10))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *State) Checkpoint(users map[int64]DiskUser, rules map[int64]int64) error {
 	return s.checkpoint(users, rules, nil)
 }

@@ -93,6 +93,12 @@ type Engine struct {
 	targetPolicyCompiled   bool
 	targetPolicyConfigured bool
 	targetPolicyCIDRs      []string
+
+	// Values the panel has recorded, by user and by rule, and the number of
+	// reports built; see usage_report.go.
+	ackedUsage     map[int64]usageSnapshot
+	ackedRules     map[int64]int64
+	reportSequence uint64
 }
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, BufferSize); return &b }}
@@ -332,6 +338,9 @@ func (e *Engine) apply(c *pb.ControlMessage) error {
 	}
 	errs = append(errs, e.configureTLSInbounds(c, restartListeners)...)
 	errs = append(errs, e.configureUDP(c)...)
+	if err := e.forgetRuleCounters(c); err != nil {
+		return err
+	}
 	e.syncError = strings.Join(errs, "; ")
 	// An error naming one rule or user leaves the rest of the revision applied;
 	// the panel marks only what the error names as failed.
@@ -635,13 +644,14 @@ func (e *Engine) reportUsage(releaseIdle bool) (*pb.AgentMessage, error) {
 		r.ActiveConnections = 0
 		return r, nil
 	}
+	selection := e.selectReport()
 	users := map[int64]DiskUser{}
 	for _, a := range e.users {
 		u, wanted, err := a.report(releaseIdle)
 		if err != nil {
 			return nil, err
 		}
-		if a.disk.Issued > 0 || u.Spent > 0 || u.Traffic > 0 || u.Released > 0 || u.UnlimitedSpent > 0 {
+		if (a.disk.Issued > 0 || u.Spent > 0 || u.Traffic > 0 || u.Released > 0 || u.UnlimitedSpent > 0) && selection.usage(u, wanted) {
 			r.Usage = append(r.Usage, u)
 		}
 		users[a.id] = a.disk
@@ -660,8 +670,11 @@ func (e *Engine) reportUsage(releaseIdle bool) (*pb.AgentMessage, error) {
 	}
 	values := map[int64]int64{}
 	for id, v := range e.counters {
-		values[id] = v.Load()
-		r.RuleUsage = append(r.RuleUsage, &pb.RuleUsage{RuleId: id, Traffic: values[id]})
+		traffic := v.Load()
+		values[id] = traffic
+		if selection.rule(id, traffic) {
+			r.RuleUsage = append(r.RuleUsage, &pb.RuleUsage{RuleId: id, Traffic: traffic})
+		}
 	}
 	if err := e.state.checkpoint(users, values, retired); err != nil {
 		for _, a := range e.users {

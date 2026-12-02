@@ -29,9 +29,9 @@ const MaxControlMessageBytes = 16 << 20
 type StreamServer struct {
 	pb.UnimplementedControlServer
 	Server *Server
-	// connected holds the nodes whose streams this process serves, so a
-	// duplicate is refused before it opens a database connection. The
-	// advisory lock still decides across processes.
+	// connected holds a *nodeStream for each node whose stream this process
+	// serves, so a duplicate is refused before it opens a database
+	// connection. The advisory lock still decides across processes.
 	connected  sync.Map
 	rejections rejectionLog
 	// duplicates is separate because the connected stream's accepted reports
@@ -56,39 +56,91 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 		}
 		return controlStoreError(e)
 	}
-	if _, duplicate := s.connected.LoadOrStore(node.ID, struct{}{}); duplicate {
+	mine, replaced, e := s.claimNode(ctx, node.ID)
+	if e != nil {
+		return status.Error(codes.Canceled, "connection closed")
+	}
+	if mine == nil {
 		s.duplicates.record(node.ID, "node already connected", nil)
 		return status.Error(codes.AlreadyExists, "node already connected")
 	}
-	defer s.connected.Delete(node.ID)
+	defer s.releaseNode(node.ID, mine)
 	// A node holds its advisory lock on a dedicated session, not an API pool slot.
 	// Long-lived streams must never exhaust the query pool and block login/config updates.
 	conn, e := pgx.ConnectConfig(ctx, streamConnConfig(s.Server.Pool.Config().ConnConfig))
 	if e != nil {
 		return controlStoreError(e)
 	}
+	var locked bool
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
+		// Hand the lock over now rather than when PostgreSQL notices the
+		// session ended, so a replacing stream can take it at once.
+		if locked {
+			_, _ = conn.Exec(closeCtx, "SELECT pg_advisory_unlock($1)", -node.ID)
+		}
 		_ = conn.Close(closeCtx)
 	}()
-	var locked bool
-	e = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", -node.ID).Scan(&locked)
-	if e != nil {
-		return controlStoreError(e)
+	for attempt := 0; ; attempt++ {
+		if e = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", -node.ID).Scan(&locked); e != nil {
+			return controlStoreError(e)
+		}
+		// The session of a stream just replaced may still be ending.
+		if locked || !replaced || attempt == 20 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return status.Error(codes.Canceled, "connection closed")
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	if !locked {
 		s.duplicates.record(node.ID, "node already connected", nil)
 		return status.Error(codes.AlreadyExists, "node already connected")
 	}
+	// Reports arrive on their own goroutine so a silent stream can be ended:
+	// behind a proxy the panel's keepalive pings are answered by the proxy,
+	// and a dead Agent connection would otherwise hold the node for as long as
+	// the proxy keeps it open.
+	reports := make(chan *pb.AgentMessage)
+	received := make(chan error, 1)
+	go func() {
+		for {
+			report, err := stream.Recv()
+			if err != nil {
+				received <- err
+				return
+			}
+			select {
+			case reports <- report:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	idle := time.NewTimer(streamIdleTimeout)
+	defer idle.Stop()
 	// The Agent repeats its latest probe sample until the next one is taken.
 	// An identical sample changes nothing, so skip its row lock and decoding.
 	var lastProbe *pb.Probe
 	for {
-		report, e := stream.Recv()
-		if e != nil {
+		mine.waiting(true)
+		var report *pb.AgentMessage
+		select {
+		case report = <-reports:
+		case e = <-received:
 			return e
+		case <-mine.takeover:
+			return status.Error(codes.Aborted, "replaced by a newer connection from this node")
+		case <-idle.C:
+			slog.Info("node stream silent; closing it", "node_id", node.ID, "after", streamIdleTimeout)
+			return status.Error(codes.DeadlineExceeded, "no report received")
+		case <-ctx.Done():
+			return status.Error(codes.Canceled, "connection closed")
 		}
+		mine.waiting(false)
 		if report.ProtocolVersion < 5 {
 			return s.rejectReport(ctx, conn, node.ID, codes.FailedPrecondition, "upgrade Agent to protocol v5 or newer", nil)
 		}
@@ -120,6 +172,7 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 		if e = stream.Send(result); e != nil {
 			return e
 		}
+		idle.Reset(streamIdleTimeout)
 	}
 }
 
@@ -238,11 +291,12 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			return nil, e
 		}
 	}
-	var ruleIDs, owners, deltas []int64
+	var ruleIDs, owners, deltas, reportedRules []int64
 	for _, u := range r.RuleUsage {
 		if u.Traffic < 0 {
 			return nil, errors.New("negative rule usage")
 		}
+		reportedRules = append(reportedRules, u.RuleId)
 		var before, owner int64
 		e = tx.QueryRow(ctx, "SELECT traffic,user_id FROM rule_usage WHERE node_id=$1 AND rule_id=$2 FOR UPDATE", nodeID, u.RuleId).Scan(&before, &owner)
 		if errors.Is(e, pgx.ErrNoRows) {
@@ -331,6 +385,13 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		}
 	}
 	out := &pb.ControlMessage{Node: &pb.NodeConfig{}, AcknowledgedUsage: r.Usage}
+	// Counters of deleted rules are recorded above; the Agent may drop them.
+	// Rule ids come from a sequence and are never reused.
+	if len(reportedRules) > 0 {
+		if e = tx.QueryRow(ctx, "SELECT COALESCE(array_agg(id),'{}') FROM unnest($1::bigint[]) AS reported(id) WHERE NOT EXISTS(SELECT 1 FROM rules WHERE rules.id=reported.id)", reportedRules).Scan(&out.ForgetRuleUsage); e != nil {
+			return nil, e
+		}
+	}
 	settings, e := readSystemSettings(ctx, tx)
 	if e != nil {
 		return nil, e

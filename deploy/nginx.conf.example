@@ -10,6 +10,9 @@ location / {
 # On a separate Agent TLS virtual host/port, use this location instead.
 # Agent server must be configured with that public host:port.
 # The gRPC backend is plaintext when no legacy gRPC certificates are configured.
+# Nginx answers the panel's keepalive pings, so the panel itself closes a node
+# stream that sends no report for 30 s, and a reconnecting node replaces its
+# silent stream at once; the long read timeout below does not hold nodes out.
 # location / {
 #     grpc_pass grpc://127.0.0.1:9443;
 #     grpc_read_timeout 3600s;

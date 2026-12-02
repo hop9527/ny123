@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -110,4 +111,68 @@ func (l *rejectionLog) clear(nodeID int64) {
 		delete(l.nodes, nodeID)
 	}
 	l.mu.Unlock()
+}
+
+// Variables so tests can shorten them.
+var (
+	// Agents report about once a second. A stream that sends nothing for
+	// this long has lost its Agent; ending it releases the node.
+	streamIdleTimeout = 30 * time.Second
+	// A new stream of a node replaces the current one when that one has
+	// waited this long for a report: the Agent gave up on it and reconnected,
+	// which a proxy in between can hide from the panel.
+	streamTakeoverAfter = 5 * time.Second
+)
+
+// nodeStream is the stream serving one node in this process.
+type nodeStream struct {
+	takeover     chan struct{} // closed to make the stream end
+	takeoverOnce sync.Once
+	done         chan struct{} // closed once the stream released the node
+	// waitingSince is when the stream started waiting for the Agent's next
+	// report, in Unix nanoseconds; 0 while it handles one.
+	waitingSince atomic.Int64
+}
+
+func (n *nodeStream) waiting(on bool) {
+	if on {
+		n.waitingSince.Store(time.Now().UnixNano())
+	} else {
+		n.waitingSince.Store(0)
+	}
+}
+
+func (n *nodeStream) stale(now time.Time) bool {
+	since := n.waitingSince.Load()
+	return since != 0 && now.Sub(time.Unix(0, since)) >= streamTakeoverAfter
+}
+
+// claimNode registers a stream for nodeID. It returns nil when another live
+// stream serves the node, and replaced when it ended a stale one first.
+func (s *StreamServer) claimNode(ctx context.Context, nodeID int64) (mine *nodeStream, replaced bool, err error) {
+	mine = &nodeStream{takeover: make(chan struct{}), done: make(chan struct{})}
+	for {
+		existing, loaded := s.connected.LoadOrStore(nodeID, mine)
+		if !loaded {
+			return mine, replaced, nil
+		}
+		old := existing.(*nodeStream)
+		if !old.stale(time.Now()) {
+			return nil, false, nil
+		}
+		old.takeoverOnce.Do(func() { close(old.takeover) })
+		select {
+		case <-old.done:
+			replaced = true
+		case <-time.After(5 * time.Second):
+			return nil, false, nil
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+	}
+}
+
+func (s *StreamServer) releaseNode(nodeID int64, mine *nodeStream) {
+	s.connected.CompareAndDelete(nodeID, mine)
+	close(mine.done)
 }

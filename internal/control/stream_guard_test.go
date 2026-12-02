@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -276,5 +277,164 @@ func TestRuleScopedSyncErrorFailsOnlyThatRule(t *testing.T) {
 	}
 	if got := statuses(fmt.Sprintf("rule %d: listen tcp :80: bind: address already in use", ids[0])); got != [2]string{"failed", "failed"} {
 		t.Errorf("old Agent with a rule error: statuses %v, want both failed", got)
+	}
+}
+
+// Counters of deleted rules are recorded and then released to the Agent;
+// counters of existing rules, including ones moved to another node, are kept.
+func TestPanelReleasesCountersOfDeletedRules(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	var node int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,protocol_version) VALUES($1,$2,$3) RETURNING id", Secret(), Secret(), pb.CurrentVersion).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	testAuthorize(t, f.p, f.user, node)
+	t.Cleanup(func() {
+		f.p.Exec(context.Background(), "DELETE FROM rule_usage WHERE node_id=$1", node)
+		f.p.Exec(context.Background(), "DELETE FROM rules WHERE node_id=$1", node)
+		f.p.Exec(context.Background(), "DELETE FROM grants WHERE node_id=$1", node)
+		f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", node)
+	})
+	var ids [2]int64
+	for i := range ids {
+		w := f.request(f.user, "rules", "POST", RuleInput{NodeID: node, Targets: []string{"1.1.1.1:443"}, Protocol: "tcp", Enabled: true})
+		securityStatus(t, w, 200)
+		var created struct {
+			ID int64 `json:"id"`
+		}
+		json.Unmarshal(w.Body.Bytes(), &created)
+		ids[i] = created.ID
+	}
+	kept, deleted := ids[0], ids[1]
+	if _, err := f.p.Exec(ctx, "DELETE FROM rules WHERE id=$1", deleted); err != nil {
+		t.Fatal(err)
+	}
+	stream := &StreamServer{Server: f.s}
+	report := &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, InstanceId: Secret(), RuleUsage: []*pb.RuleUsage{{RuleId: kept, Traffic: 10}, {RuleId: deleted, Traffic: 25}}}
+	out, err := stream.exchange(ctx, f.p, node, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.ForgetRuleUsage) != 1 || out.ForgetRuleUsage[0] != deleted {
+		t.Fatalf("forget list %v, want only deleted rule %d", out.ForgetRuleUsage, deleted)
+	}
+	var traffic int64
+	if err := f.p.QueryRow(ctx, "SELECT traffic FROM rule_usage WHERE node_id=$1 AND rule_id=$2", node, deleted).Scan(&traffic); err != nil || traffic != 25 {
+		t.Fatalf("final traffic of the deleted rule not recorded: %d %v", traffic, err)
+	}
+	report.RuleUsage = nil
+	if out, err = stream.exchange(ctx, f.p, node, report); err != nil || len(out.ForgetRuleUsage) != 0 {
+		t.Fatalf("report without counters: forget %v, err %v", out.GetForgetRuleUsage(), err)
+	}
+}
+
+// controlFixture serves the control stream for one new node and returns a
+// function that opens a stream with its token.
+func controlFixture(t *testing.T) (*securityFixture, int64, func(context.Context) (pb.Control_ConnectClient, error)) {
+	t.Helper()
+	f := newSecurityFixture(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	pb.RegisterControlServer(srv, &StreamServer{Server: f.s})
+	go srv.Serve(ln)
+	t.Cleanup(srv.Stop)
+	token := Secret()
+	var node int64
+	if err := f.p.QueryRow(context.Background(), "INSERT INTO nodes(name,token_hash,token) VALUES($1,$2,$3) RETURNING id", Secret(), Hash(token), token).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", node) })
+	client, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	open := func(ctx context.Context) (pb.Control_ConnectClient, error) {
+		return pb.NewControlClient(client).Connect(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token))
+	}
+	return f, node, open
+}
+
+func exchangeOnce(stream pb.Control_ConnectClient, instance string) error {
+	if err := stream.Send(&pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.CurrentVersion, AgentVersion: "dev"}); err != nil {
+		return err
+	}
+	_, err := stream.Recv()
+	return err
+}
+
+// Behind a proxy a dead Agent connection can look alive to the panel. A
+// reconnecting Agent replaces its own silent stream instead of being refused.
+func TestReconnectingAgentReplacesItsSilentStream(t *testing.T) {
+	previous := streamTakeoverAfter
+	streamTakeoverAfter = 300 * time.Millisecond
+	t.Cleanup(func() { streamTakeoverAfter = previous })
+	_, _, open := controlFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	instance := Secret()
+	old, err := open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exchangeOnce(old, instance); err != nil {
+		t.Fatal(err)
+	}
+	// While the current stream is live, a second one is refused.
+	second, err := open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exchangeOnce(second, instance); status.Code(err) != codes.AlreadyExists {
+		t.Fatalf("duplicate of a live stream: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	replacement, err := open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exchangeOnce(replacement, instance); err != nil {
+		t.Fatalf("reconnect refused while the old stream was silent: %v", err)
+	}
+	if _, err := old.Recv(); status.Code(err) != codes.Aborted {
+		t.Fatalf("replaced stream ended with %v, want Aborted", err)
+	}
+	if err := exchangeOnce(replacement, instance); err != nil {
+		t.Fatalf("replacement stream stopped working: %v", err)
+	}
+}
+
+func TestSilentStreamIsClosedAndReleasesTheNode(t *testing.T) {
+	previous := streamIdleTimeout
+	streamIdleTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { streamIdleTimeout = previous })
+	_, _, open := controlFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	instance := Secret()
+	silent, err := open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exchangeOnce(silent, instance); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if _, err := silent.Recv(); status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("silent stream ended with %v, want DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("silent stream closed after %v", elapsed)
+	}
+	next, err := open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exchangeOnce(next, instance); err != nil {
+		t.Fatalf("node still held after its stream was closed: %v", err)
 	}
 }

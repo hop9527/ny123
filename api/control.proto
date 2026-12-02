@@ -138,6 +138,10 @@ message ControlMessage {
   UpdateRequest update = 8;
   string control_endpoint = 9;
   StateRestore state_restore = 10;
+  // Rule usage counters the Agent reported for rules that no longer exist.
+  // Rule ids are never reused, so the Agent may drop such a counter once
+  // the panel has recorded its value.
+  repeated int64 forget_rule_usage = 11;
 }
 
 message UserStateBaseline {
