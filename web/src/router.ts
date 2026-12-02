@@ -40,6 +40,7 @@ const routes: RouteRecordRaw[] = [
   page('/admin/users/:id([1-9]\\d*)/forward_rules', '用户转发规则管理', 'users', () => import('./views/AdminUserRulesView.vue')),
   page('/admin/plans', '套餐管理', 'plans', () => import('./views/AdminPlansView.vue')),
   page('/admin/nodes', '节点管理', 'nodes', nodes, { view: 'nodes' }),
+  page('/admin/node_status', '节点状态', 'node_status', () => import('./views/AdminNodeStatusView.vue')),
   page('/admin/node_groups', '节点组管理', 'nodes', nodes, { view: 'groups' }),
   page('/admin/nodes/:id([1-9]\\d*)/ddns', '节点 DDNS', 'nodes', () => import('./views/AdminNodeDDNSView.vue')),
   page('/admin/nodes/:id([1-9]\\d*)/ip-recovery', '节点自动换 IP', 'nodes', () => import('./views/AdminNodeIPRecoveryView.vue')),

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"net"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -203,7 +205,7 @@ func (m *egressManager) update(rules []*pb.Rule) {
 func scheduleKey(r *pb.Rule) string {
 	return fmt.Sprintf("%d/%s", r.EgressGroupId, r.Protocol)
 }
-func (m *egressManager) choose(r *pb.Rule, excluded map[string]bool) (*pb.Rule, func(), error) {
+func (m *egressManager) choose(r *pb.Rule, clientIP string, excluded map[string]bool) (*pb.Rule, func(), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	skey := scheduleKey(r)
@@ -275,6 +277,14 @@ func (m *egressManager) choose(r *pb.Rule, excluded map[string]bool) (*pb.Rule, 
 		total += c.weight
 	}
 	switch r.EgressStrategy {
+	case "ip_hash":
+		best := math.Inf(1)
+		for i, c := range cs {
+			id := strconv.FormatInt(c.rule.EgressNodeId, 10)
+			if score := ipHashScore(clientIP, id, c.weight); score < best {
+				selected, best = i, score
+			}
+		}
 	case "round_robin":
 		for i, c := range cs {
 			s.current[c.key] += c.weight
@@ -367,11 +377,11 @@ func (m *egressManager) outcomeLocked(key string, err error) {
 		h.failures++
 	}
 }
-func (m *egressManager) dial(ctx, lifetime context.Context, r *pb.Rule, target string, udp bool) (net.Conn, func(), error) {
+func (m *egressManager) dial(ctx, lifetime context.Context, r *pb.Rule, clientIP, target string, udp bool) (net.Conn, func(), error) {
 	excluded := map[string]bool{}
 	var last error
 	for len(excluded) < len(r.EgressPeers) {
-		v, release, err := m.choose(r, excluded)
+		v, release, err := m.choose(r, clientIP, excluded)
 		if err != nil {
 			if last != nil {
 				return nil, nil, last

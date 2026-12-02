@@ -3,6 +3,7 @@ import {computed,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import Icon from './Icon.vue'
 import EgressSelect from './EgressSelect.vue'
+import { targetBalanceLabels } from './balance'
 import {egressChoices,egressValue,splitEgress} from './egress-options'
 import type {RuleEgressGroup} from './api'
 import type {Rule,RuleNode,RuleBatchPatch} from './api'
@@ -60,8 +61,9 @@ function submit(){
     <el-collapse-item title="高级选项（留空不更新）" name="advanced">
      <el-form-item label="负载均衡策略">
       <el-select v-model="form.balance" clearable @clear="clearField('balance')" placeholder="保持原策略" data-testid="batch-rule-balance">
-       <el-option label="随机" value="random"/><el-option label="轮询" value="round_robin"/><el-option label="最少连接" value="least_connections"/>
+       <el-option v-for="(label, value) in targetBalanceLabels" :key="value" :label="label" :value="value"/>
       </el-select>
+      <span v-if="form.balance === 'ip_hash'" class="field-tip">目标地址可用时，同一来源 IP 的连接优先转到同一目标。</span>
      </el-form-item>
      <el-form-item label="接受 Proxy Protocol">
       <el-select v-model="form.proxy_accept_enabled" clearable @clear="clearField('proxy_accept_enabled')" placeholder="保持原设置" :disabled="hasSharedTLS" data-testid="batch-rule-proxy-accept">

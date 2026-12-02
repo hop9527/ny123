@@ -5,7 +5,7 @@ const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'../web/dist');
 const server=http.createServer((req,res)=>{
  let name=new URL(req.url,'http://localhost').pathname;
- if(name==='/forward_rules'||name==='/admin/node_groups')name='/index.html';
+ if(name==='/forward_rules'||name==='/admin/node_groups'||name==='/admin/nodes')name='/index.html';
  const file=path.resolve(root,'.'+name);
  if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);res.end();return}
  res.setHeader('Content-Type',({'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css'})[path.extname(file)]||'application/octet-stream');fs.createReadStream(file).pipe(res);
@@ -25,7 +25,12 @@ const group={id:20,name:'多出口节点组',description:'',enabled:true,sort_or
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/api/v1/**',async route=>{
    const req=route.request(),api=new URL(req.url()).pathname.slice('/api/v1/'.length);
-   if(req.method()!=='GET'){writes.push({api,body:req.postDataJSON()});return route.fulfill({json:{id:1}})}
+   if(req.method()!=='GET'){
+    writes.push({api,body:req.postDataJSON()});
+    if(api==='admin/nodes')return route.fulfill({json:{id:40,token:'fixture-server-token'}});
+    if(api==='admin/nodes/40/install-command')return route.fulfill({json:{command:'fixture-install-for-server-40',existing_node:false}});
+    return route.fulfill({json:{id:1}});
+   }
    let data=[];
    if(api==='me')data={id:2,username:'fixture@example.test',is_admin:admin};
    else if(api==='site')data={name:'Nekopass'};
@@ -50,9 +55,11 @@ const group={id:20,name:'多出口节点组',description:'',enabled:true,sort_or
   assert.match(await single.innerText(),/2 倍/);assert.match(await grouped.innerText(),/1.25–2 倍（按实际出口）/);
   await page.waitForTimeout(250);
   if(process.env.NEKOPASS_UI_SCREENSHOT_DIR){fs.mkdirSync(process.env.NEKOPASS_UI_SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.NEKOPASS_UI_SCREENSHOT_DIR,'group-exit-options.png')})}
+  assert.match(await grouped.innerText(),/逻辑出口 · 2 台/);
   await grouped.click();await field(dlg,'目标地址').locator('textarea').fill('target.example.test:443');
+  await dlg.getByText('高级选项',{exact:true}).click();await select(dlg,'负载均衡策略','源 IP 哈希（ip_hash）');
   await dlg.getByRole('button',{name:'确定',exact:true}).click();await dlg.waitFor({state:'hidden'});
-  assert.equal(writes.at(-1).api,'rules');assert.equal(writes.at(-1).body.egress_node_id,0);assert.equal(writes.at(-1).body.egress_group_id,20);
+  assert.equal(writes.at(-1).api,'rules');assert.equal(writes.at(-1).body.egress_node_id,0);assert.equal(writes.at(-1).body.egress_group_id,20);assert.equal(writes.at(-1).body.balance,'ip_hash');
   // A node and a group with the same numeric ID must remain distinguishable.
   await page.getByRole('button',{name:'添加规则',exact:true}).click();dlg=page.getByRole('dialog',{name:'添加规则',exact:true});
   await select(dlg,'入口','入口节点');await select(dlg,'出口','单个出口');
@@ -71,6 +78,30 @@ const group={id:20,name:'多出口节点组',description:'',enabled:true,sort_or
   if(process.env.NEKOPASS_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.NEKOPASS_UI_SCREENSHOT_DIR,'group-member-settings.png')});
   await dlg.getByRole('button',{name:'保存节点组',exact:true}).click();await dlg.waitFor({state:'hidden'});
   const saved=writes.at(-1);assert.equal(saved.api,'admin/node-groups/20');assert.equal(saved.body.strategy,'round_robin');assert.equal(saved.body.health_failures,4);assert.deepEqual(saved.body.members.find(m=>m.node_id===30),{node_id:30,role:'active',weight:3});
-  assert.deepEqual(errors,[]);console.log('PASS unified exits, green/blue icons, colliding IDs, single/group create, group strategy, role, weight and health settings');
+  await page.goto(base+'/admin/nodes');
+  const exits=page.locator('.exit-server-groups');
+  await exits.getByRole('button',{name:'管理绑定',exact:true}).click();
+  dlg=page.getByRole('dialog',{name:'管理绑定 · 多出口节点组',exact:true});
+  await select(dlg,'出口负载策略','源 IP 哈希（ip_hash）');
+  await field(dlg,'绑定已有出口服务器').locator('.el-select').click();
+  assert.equal(await page.getByRole('option',{name:'入口节点',exact:true}).count(),0);
+  await page.getByRole('option',{name:'备用出口',exact:true}).click();
+  await page.keyboard.press('Escape');
+  await dlg.getByRole('button',{name:'保存逻辑出口',exact:true}).click();await dlg.waitFor({state:'hidden'});
+  assert.equal(writes.at(-1).body.strategy,'ip_hash');
+  assert.deepEqual([...writes.at(-1).body.node_ids].sort(),[10,20]);
+  assert.deepEqual(writes.at(-1).body.members.find(m=>m.node_id===10),{node_id:10,role:'disabled',weight:1});
+  await exits.getByRole('button',{name:'对接新服务器',exact:true}).click();
+  dlg=page.getByRole('dialog',{name:'对接新服务器 · 多出口节点组',exact:true});
+  await field(dlg,'节点名称').locator('input').fill('第四台服务器');
+  await field(dlg,'隧道对外地址').locator('input').fill('exit-four.example.test');
+  await field(dlg,'出口监听端口').locator('input').fill('54123');
+  await select(dlg,'允许哪些入口使用此出口','入口节点');await page.keyboard.press('Escape');
+  await dlg.getByRole('button',{name:'保存并获取安装命令',exact:true}).click();
+  const install=page.getByRole('dialog',{name:'节点一键安装命令',exact:true});await install.waitFor();
+  assert.equal(await install.locator('textarea').inputValue(),'fixture-install-for-server-40');
+  const serverWrites=writes.slice(-2);assert.equal(serverWrites[0].api,'admin/nodes');assert.equal(serverWrites[1].api,'admin/nodes/40/install-command');
+  assert.deepEqual(serverWrites[0].body.group_ids,[20]);assert.deepEqual(serverWrites[0].body.allowed_ingress_ids,[10]);assert.equal(serverWrites[0].body.ingress_enabled,false);assert.equal(serverWrites[0].body.tunnel_exit_enabled,true);
+  assert.deepEqual(errors,[]);console.log('PASS rule and logical exit IP hash, independent enrollment command, exit-only membership preserving entry grants, single/group policies and health settings');
  } finally {await browser.close();await new Promise(resolve=>server.close(resolve))}
 })().catch(err=>{console.error(err);server.close();process.exitCode=1});

@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// DDNS already reports observations. Independent discovery is enabled by the
-// controller only for notification-enabled nodes without active DDNS.
+// DDNS already reports observations. The controller enables independent
+// discovery between samples for inventory and continuously for notifications.
 func (e *Engine) configurePublicIP(enabled bool) {
 	if enabled == (e.publicIPCancel != nil) {
 		return

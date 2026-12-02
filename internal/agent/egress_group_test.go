@@ -32,7 +32,7 @@ func TestGroupWeightedSchedulingStandbyAndRecovery(t *testing.T) {
 	m.update([]*pb.Rule{r})
 	counts := map[int64]int{}
 	for i := 0; i < 300; i++ {
-		v, release, err := m.choose(r, nil)
+		v, release, err := m.choose(r, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +46,7 @@ func TestGroupWeightedSchedulingStandbyAndRecovery(t *testing.T) {
 	var releases []func()
 	counts = map[int64]int{}
 	for i := 0; i < 30; i++ {
-		v, release, err := m.choose(r, nil)
+		v, release, err := m.choose(r, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,20 +64,20 @@ func TestGroupWeightedSchedulingStandbyAndRecovery(t *testing.T) {
 			m.outcome(peerKey(peerRule(r, p)), errors.New("unreachable"))
 		}
 	}
-	v, release, err := m.choose(r, nil)
+	v, release, err := m.choose(r, "", nil)
 	if err != nil || v.EgressNodeId != 5 {
 		t.Fatal("standby not activated", err)
 	}
 	release()
 	key := peerKey(peerRule(r, r.EgressPeers[0]))
 	m.outcome(key, nil)
-	v, release, err = m.choose(r, nil)
+	v, release, err = m.choose(r, "", nil)
 	if err != nil || v.EgressNodeId != 5 {
 		t.Fatal("primary recovered prematurely", err)
 	}
 	release()
 	m.outcome(key, nil)
-	v, release, err = m.choose(r, nil)
+	v, release, err = m.choose(r, "", nil)
 	if err != nil || v.EgressNodeId != 3 {
 		t.Fatal("primary did not recover", err)
 	}
@@ -86,7 +86,7 @@ func TestGroupWeightedSchedulingStandbyAndRecovery(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		m.outcome(key, errTunnelTarget)
 	}
-	v, release, err = m.choose(r, nil)
+	v, release, err = m.choose(r, "", nil)
 	if err != nil || v.EgressNodeId != 3 {
 		t.Fatal("target failure poisoned exit health", err)
 	}
@@ -111,18 +111,18 @@ func TestGroupRecoveryThresholdWithoutUserTraffic(t *testing.T) {
 	}
 	m.outcome(key, nil)
 	// No choose() took place while the primary was offline.
-	v, release, err := m.choose(r, nil)
+	v, release, err := m.choose(r, "", nil)
 	if err != nil || v.EgressNodeId != 2 {
 		t.Fatal("primary recovered after just one success", err)
 	}
 	release()
-	v, release, err = m.choose(other, nil)
+	v, release, err = m.choose(other, "", nil)
 	if err != nil || v.EgressNodeId != 1 {
 		t.Fatal("shared probe ignored independent group thresholds", err)
 	}
 	release()
 	m.outcome(key, nil)
-	v, release, err = m.choose(r, nil)
+	v, release, err = m.choose(r, "", nil)
 	if err != nil || v.EgressNodeId != 1 {
 		t.Fatal("primary did not recover after two successes", err)
 	}
@@ -408,7 +408,7 @@ func TestGroupUDPMixedTransportsStickySessionsAndMetering(t *testing.T) {
 	entry.egress.mu.Unlock()
 	updated := proto.Clone(message).(*pb.ControlMessage)
 	updated.Revision++
-	updated.Rules[0].EgressStrategy = "random"
+	updated.Rules[0].EgressStrategy = "ip_hash"
 	if err = entry.Apply(updated); err != nil {
 		t.Fatal(err)
 	}
@@ -418,6 +418,30 @@ func TestGroupUDPMixedTransportsStickySessionsAndMetering(t *testing.T) {
 	for _, c := range clients {
 		check(c, []byte("still same association"))
 	}
+	// Two more source ports create new associations from the same source IP.
+	for range 2 {
+		c, err := net.DialUDP("udp", nil, l.conn.LocalAddr().(*net.UDPAddr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		check(c, []byte("new association"))
+	}
+	chosenID := int64(30)
+	if ipHashScore("127.0.0.1", "31", 1) < ipHashScore("127.0.0.1", "30", 1) {
+		chosenID = 31
+	}
+	entry.egress.mu.Lock()
+	for _, h := range entry.egress.peers {
+		want := int64(1)
+		if h.rule.EgressNodeId == chosenID {
+			want += 2
+		}
+		if h.active != want {
+			t.Errorf("server %d has %d UDP associations, want %d", h.rule.EgressNodeId, h.active, want)
+		}
+	}
+	entry.egress.mu.Unlock()
 	deadline := time.Now().Add(time.Second)
 	for entry.counters[r.Id].Load() != used && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -578,7 +602,7 @@ func TestGroupAllBlockedFallsBackToBlockedPeers(t *testing.T) {
 		t.Helper()
 		counts := map[int64]int{}
 		for range 400 {
-			v, release, err := m.choose(r, excluded)
+			v, release, err := m.choose(r, "", excluded)
 			if err != nil {
 				t.Fatal("every node blocked refused the connection", err)
 			}
@@ -593,7 +617,7 @@ func TestGroupAllBlockedFallsBackToBlockedPeers(t *testing.T) {
 	if got := counts(map[string]bool{keys[1]: true, keys[2]: true}); got[3] != 400 {
 		t.Fatal("blocked standby not tried after blocked primaries", got)
 	}
-	if _, _, err := m.choose(r, map[string]bool{keys[1]: true, keys[2]: true, keys[3]: true}); err == nil {
+	if _, _, err := m.choose(r, "", map[string]bool{keys[1]: true, keys[2]: true, keys[3]: true}); err == nil {
 		t.Fatal("chose an excluded node")
 	}
 	// Real dial outcomes still recover a node used through the fallback.
@@ -604,7 +628,7 @@ func TestGroupAllBlockedFallsBackToBlockedPeers(t *testing.T) {
 	}
 	// A failed attempt on a healthy node does not send the rest of that dial
 	// to blocked nodes.
-	if _, _, err := m.choose(r, map[string]bool{keys[2]: true}); err == nil {
+	if _, _, err := m.choose(r, "", map[string]bool{keys[2]: true}); err == nil {
 		t.Fatal("excluded healthy node diverted the dial to blocked nodes")
 	}
 }
@@ -702,7 +726,7 @@ func TestGroupHealthTransitionsAreLogged(t *testing.T) {
 		}
 		choose := func() {
 			t.Helper()
-			_, release, err := m.choose(r, nil)
+			_, release, err := m.choose(r, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

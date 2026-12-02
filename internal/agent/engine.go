@@ -432,7 +432,7 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 		stopBrutal := e.clientTCPBrutal.register(client)
 		defer stopBrutal()
 	}
-	target, release, address, err := l.runtime.dialRoute(ctx)
+	target, release, address, err := l.runtime.dialRoute(ctx, ip)
 	if err != nil {
 		return
 	}

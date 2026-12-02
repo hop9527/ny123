@@ -1,7 +1,10 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 39
+const CurrentVersion int32 = 40
+
+// IPHashVersion ingress agents can route by source IP to targets and exit peers.
+const IPHashVersion int32 = 40
 
 // ForgetRuleUsageVersion agents send rule counters only when they change and
 // drop the counters of deleted rules listed in forget_rule_usage.

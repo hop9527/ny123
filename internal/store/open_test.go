@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -100,7 +102,8 @@ func TestOpenReportsUnreachableServer(t *testing.T) {
 	}
 	address := ln.Addr().String()
 	ln.Close()
-	_, err = Open(context.Background(), "postgres://nekopass:"+fakePassword+"@"+address+"/nekopass?sslmode=disable&connect_timeout=5")
+	dsn := url.URL{Scheme: "postgres", User: url.UserPassword("nekopass", fakePassword), Host: address, Path: "/nekopass", RawQuery: "sslmode=disable&connect_timeout=5"}
+	_, err = Open(context.Background(), dsn.String())
 	if err == nil || !strings.Contains(err.Error(), address) || strings.Contains(err.Error(), fakePassword) {
 		t.Fatalf("unreachable server reported as %v", err)
 	}
@@ -129,8 +132,8 @@ func TestCheckSchemaAdvisesMigrationOnlyForVersionMismatch(t *testing.T) {
 		schema     []pgproto3.BackendMessage
 		want, deny string
 	}{
-		{"current", nil, schemaVersionRow("42"), "", ""},
-		{"older", nil, schemaVersionRow("41"), "run -mode migrate", ""},
+		{"current", nil, schemaVersionRow(strconv.Itoa(CurrentSchemaVersion)), "", ""},
+		{"older", nil, schemaVersionRow(strconv.Itoa(CurrentSchemaVersion - 1)), "run -mode migrate", ""},
 		{"never migrated", nil, []pgproto3.BackendMessage{&pgproto3.ErrorResponse{Severity: "ERROR", Code: "42P01", Message: `relation "schema_version" does not exist`}}, "run -mode migrate", ""},
 		{"recovering", &pgproto3.ErrorResponse{Severity: "FATAL", Code: "57P03", Message: "the database system is in recovery mode"}, nil, "57P03", "migrate"},
 		{"permission denied", nil, []pgproto3.BackendMessage{&pgproto3.ErrorResponse{Severity: "ERROR", Code: "42501", Message: "permission denied for table schema_version"}}, "42501", "migrate"},

@@ -59,7 +59,7 @@ func TestCertificateFailureLogsOwnErrorsButNotProviderErrors(t *testing.T) {
 		t.Fatalf("this package's own error not logged verbatim:\n%s", out.String())
 	}
 	out.Reset()
-	secret := "LTAI-fixture-access-key"
+	secret := "fixture-alidns-access-key"
 	certificateFailure(7, legoObtainError(fmt.Errorf("alidns: API call failed: AccessKeyId %s is invalid", secret)))
 	if strings.Contains(out.String(), secret) || !strings.Contains(out.String(), "error_type=") {
 		t.Fatalf("DNS provider error must be logged by type only:\n%s", out.String())

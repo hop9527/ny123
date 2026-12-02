@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"math"
 	"math/rand/v2"
 	"net"
 	"strconv"
@@ -71,7 +72,7 @@ func (r *ruleRuntime) removeIP(ip string) {
 		delete(r.ips, ip)
 	}
 }
-func (r *ruleRuntime) selectTarget(excluded map[int]bool) int {
+func (r *ruleRuntime) selectTarget(clientIP string, excluded map[int]bool) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	candidates := []int{}
@@ -83,8 +84,15 @@ func (r *ruleRuntime) selectTarget(excluded map[int]bool) int {
 	if len(candidates) == 0 {
 		return -1
 	}
-	selected := candidates[rand.IntN(len(candidates))]
+	selected := candidates[0]
 	switch r.policy.Balance {
+	case "ip_hash":
+		best := math.Inf(1)
+		for _, i := range candidates {
+			if score := ipHashScore(clientIP, r.targets[i], 1); score < best {
+				selected, best = i, score
+			}
+		}
 	case "round_robin":
 		for j := 0; j < len(r.targets); j++ {
 			i := (r.next + j) % len(r.targets)
@@ -95,21 +103,24 @@ func (r *ruleRuntime) selectTarget(excluded map[int]bool) int {
 			}
 		}
 	case "least_connections":
+		selected = candidates[rand.IntN(len(candidates))]
 		for _, i := range candidates {
 			if r.targetActive[i] < r.targetActive[selected] {
 				selected = i
 			}
 		}
+	default:
+		selected = candidates[rand.IntN(len(candidates))]
 	}
 	r.targetActive[selected]++
 	return selected
 }
 func (r *ruleRuntime) releaseTarget(i int) { r.mu.Lock(); r.targetActive[i]--; r.mu.Unlock() }
 func (r *ruleRuntime) dial(ctx context.Context) (net.Conn, func(), error) {
-	c, release, _, err := r.dialRoute(ctx)
+	c, release, _, err := r.dialRoute(ctx, "")
 	return c, release, err
 }
-func (r *ruleRuntime) dialRoute(ctx context.Context) (net.Conn, func(), string, error) {
+func (r *ruleRuntime) dialRoute(ctx context.Context, clientIP string) (net.Conn, func(), string, error) {
 	tried := map[int]bool{}
 	var last error
 	timeout := r.dialTimeout
@@ -119,14 +130,14 @@ func (r *ruleRuntime) dialRoute(ctx context.Context) (net.Conn, func(), string, 
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for len(tried) < len(r.targets) {
-		i := r.selectTarget(tried)
+		i := r.selectTarget(clientIP, tried)
 		tried[i] = true
 		d := net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}
 		var c net.Conn
 		var e error
 		var releaseExit func()
 		if r.policy.EgressGroupId != 0 {
-			c, releaseExit, e = r.egress.dial(dialCtx, ctx, r.group.Load(), r.targets[i], false)
+			c, releaseExit, e = r.egress.dial(dialCtx, ctx, r.group.Load(), clientIP, r.targets[i], false)
 		} else if r.policy.EgressNodeId == 0 {
 			if r.dialTarget != nil {
 				c, e = r.dialTarget(dialCtx, "tcp", r.targets[i])

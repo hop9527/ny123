@@ -40,7 +40,7 @@ func resolvePage(path string) (pageRoute, bool) {
 	case "/", "/profile", "/forward_rules", "/node_status", "/tickets", "/referrals", "/shop", "/orders":
 		return pageRoute{}, true
 	case "/admin", "/admin/announcements", "/admin/users", "/admin/plans", "/admin/nodes", "/admin/node_groups",
-		"/admin/orders", "/admin/tickets", "/admin/payment_gateways", "/admin/settings":
+		"/admin/node_status", "/admin/orders", "/admin/tickets", "/admin/payment_gateways", "/admin/settings":
 		return pageRoute{admin: true}, true
 	}
 	parts := strings.Split(path, "/")

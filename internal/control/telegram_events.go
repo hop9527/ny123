@@ -27,7 +27,7 @@ func validReportedIP(s string, v6 bool) bool {
 	return err == nil && a.Zone() == "" && a.Is6() == v6 && a.IsGlobalUnicast() && !a.IsPrivate()
 }
 func recordNodeIPs(ctx context.Context, tx pgx.Tx, node, generation, checked int64, v4, v6, state, record string, settings SystemSettings) error {
-	if checked <= 0 || v4 == "" && v6 == "" && state == "off" {
+	if checked <= 0 {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, "INSERT INTO node_ip_state(node_id) VALUES($1) ON CONFLICT DO NOTHING", node); err != nil {
@@ -81,7 +81,7 @@ func recordNodeIPs(ctx context.Context, tx pgx.Tx, node, generation, checked int
 }
 
 func acceptPublicIPReport(ctx context.Context, tx pgx.Tx, node int64, r *pb.PublicIPStatus, settings SystemSettings) error {
-	if r == nil || !settings.Telegram.Enabled || settings.Telegram.Token == "" || len(settings.Telegram.NotificationChatIDs) == 0 {
+	if r == nil {
 		return nil
 	}
 	var enabled bool
@@ -94,7 +94,14 @@ func acceptPublicIPReport(ctx context.Context, tx pgx.Tx, node int64, r *pb.Publ
 	if r.CheckedUnix <= 0 || !validReportedIP(r.Ipv4, false) || !validReportedIP(r.Ipv6, true) {
 		return errors.New("公网 IP 上报无效")
 	}
-	return recordNodeIPs(ctx, tx, node, 0, r.CheckedUnix, r.Ipv4, r.Ipv6, "off", "", settings)
+	checked := r.CheckedUnix
+	if !settings.Telegram.Enabled || settings.Telegram.Token == "" || len(settings.Telegram.NotificationChatIDs) == 0 {
+		// Schedule inventory discovery from the controller clock, including a
+		// failed attempt (both addresses empty), so a node cannot poll on
+		// every heartbeat if its clock is behind or its provider is down.
+		checked = time.Now().Unix()
+	}
+	return recordNodeIPs(ctx, tx, node, 0, checked, r.Ipv4, r.Ipv6, "off", "", settings)
 }
 
 func (s *Server) sendTelegramNotifications(ctx context.Context, api telegram.API, token string) error {

@@ -1084,6 +1084,14 @@ paths:
       summary: Explicitly authorized egress groups, without node credentials
       responses:
         '200': {description: 'Array of id, name, strategy and eligible member node_ids; filter by ingress links and business protocol when selecting'}
+  /admin/node-status:
+    get:
+      summary: Administrator view of servers grouped by node group
+      responses:
+        '200':
+          description: Ordered groups with id, name, enabled and servers. Unassigned servers appear under a null group id. Servers include the group role, configured addresses, last reported public addresses (reported_ipv4 and reported_ipv6), authenticated direct connection source (peer_ip) when available, heartbeat time, live metrics and today's reported interface traffic in UTC+8. Metrics are null when disabled, offline or stale.
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /node-status:
     get:
       summary: User probe grouped by allowed plan node groups; no address or admin configuration fields
@@ -1580,7 +1588,7 @@ components:
         node_id: {type: integer, format: int64, minimum: 1, nullable: true, description: 'Changing an ordinary ingress assigns a new random port; same ingress retains the port. Shared TLS rules cannot move through this patch.'}
         egress_group_id: {type: integer, format: int64, minimum: 0, nullable: true, description: 'Nonzero selects an explicitly authorized group and clears the single-node exit'}
         egress_node_id: {type: integer, format: int64, minimum: 0, nullable: true, description: '0 explicitly selects direct forwarding; requires permission on every effective ingress'}
-        balance: {type: string, enum: [random, round_robin, least_connections], nullable: true}
+        balance: {type: string, enum: [random, round_robin, least_connections, ip_hash], nullable: true}
         proxy_accept_enabled: {type: boolean, nullable: true, description: 'False disables; true preserves an enabled mode or enables auto detection. Shared TLS listener reception remains administrator-managed. Enabling is TCP-only and requires administrator-configured trusted CIDRs.'}
         proxy_send_enabled: {type: boolean, nullable: true, description: 'False disables; true preserves the existing enabled version or enables v2. Enabling is TCP-only.'}
     RuleInput:
@@ -1600,7 +1608,7 @@ components:
         group_id: {type: integer, format: int64, description: 0 means ungrouped; must belong to owner}
         listen_port: {type: integer, minimum: 0, maximum: 65535, description: '0 or omitted allocates randomly for ordinary rules. Shared TLS ignores this field and uses its listener port.'}
         targets: {type: array, minItems: 1, maxItems: 32, items: {type: string}, description: 'host:port or [IPv6]:port; required unless legacy target_host/target_port supplied'}
-        balance: {type: string, enum: [random, round_robin, least_connections], default: random}
+        balance: {type: string, enum: [random, round_robin, least_connections, ip_hash], default: random}
         speed_mbps: {type: integer, enum: [0], default: 0, deprecated: true, description: 'Must be 0; runtime uses the user personal per-rule speed limit. Plans provide initial values; administrators may change user resources.'}
         ip_limit: {type: integer, enum: [0], default: 0, deprecated: true, description: 'Must be 0; runtime uses the user personal per-rule IP cap. Plans provide initial values; administrators may change user resources.'}
         connection_limit: {type: integer, enum: [0], default: 0, deprecated: true, description: 'Must be 0; runtime uses the user personal per-rule connection cap. Plans provide initial values; administrators may change user resources.'}
@@ -1640,7 +1648,7 @@ components:
         description: {type: string}
         enabled: {type: boolean}
         sort_order: {type: integer}
-        strategy: {type: string, enum: [least_connections, round_robin, random], default: least_connections}
+        strategy: {type: string, enum: [least_connections, round_robin, random, ip_hash], default: least_connections}
         health_interval_seconds: {type: integer, minimum: 2, maximum: 60, default: 5}
         health_failures: {type: integer, minimum: 1, maximum: 20, default: 3}
         health_successes: {type: integer, minimum: 1, maximum: 20, default: 2}

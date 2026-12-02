@@ -36,7 +36,7 @@ func TestGroupProbeCompletionRespectsCurrentGrant(t *testing.T) {
 	}
 	m.mu.Unlock()
 	m.probeOutcome(key, oldHealth, oldRule, errors.New("old grant revoked"))
-	chosen, release, err := m.choose(updated, nil)
+	chosen, release, err := m.choose(updated, "", nil)
 	if err != nil || chosen.EgressNodeId != 4 {
 		t.Fatal("stale probe disabled a healthy shared exit", err)
 	}
@@ -49,7 +49,7 @@ func TestGroupProbeCompletionRespectsCurrentGrant(t *testing.T) {
 	m.mu.Unlock()
 	m.update([]*pb.Rule{proto.Clone(updated).(*pb.Rule)})
 	m.probeOutcome(key, currentHealth, currentRule, errors.New("real transport failure"))
-	chosen, release, err = m.choose(updated, nil)
+	chosen, release, err = m.choose(updated, "", nil)
 	if err != nil || chosen.EgressNodeId != 5 {
 		t.Fatal("real failure was discarded across an identical heartbeat", err)
 	}
@@ -60,7 +60,7 @@ func TestGroupProbeCompletionRespectsCurrentGrant(t *testing.T) {
 	m.update(nil)
 	m.update([]*pb.Rule{updated})
 	m.probeOutcome(key, currentHealth, currentRule, errors.New("removed endpoint failure"))
-	chosen, release, err = m.choose(updated, nil)
+	chosen, release, err = m.choose(updated, "", nil)
 	if err != nil || chosen.EgressNodeId != 4 {
 		t.Fatal("old endpoint lifetime poisoned its replacement", err)
 	}

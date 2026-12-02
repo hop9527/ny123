@@ -41,7 +41,7 @@ func TestUnsyncedRuleAuthorizationDoesNotBlockSharedEgress(t *testing.T) {
 	m.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	conn, release, err := m.dial(ctx, ctx, ruleB, target, false)
+	conn, release, err := m.dial(ctx, ctx, ruleB, "", target, false)
 	cancel()
 	if err != nil {
 		t.Fatal("control rule B should work before the unsynced A attempt:", err)
@@ -59,7 +59,7 @@ func TestUnsyncedRuleAuthorizationDoesNotBlockSharedEgress(t *testing.T) {
 	}
 
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-	_, release, err = m.dial(ctx, ctx, ruleA, target, false)
+	_, release, err = m.dial(ctx, ctx, ruleA, "", target, false)
 	cancel()
 	if release != nil {
 		release()
@@ -72,7 +72,7 @@ func TestUnsyncedRuleAuthorizationDoesNotBlockSharedEgress(t *testing.T) {
 	m.mu.Unlock()
 
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-	conn, release, err = m.dial(ctx, ctx, ruleB, target, false)
+	conn, release, err = m.dial(ctx, ctx, ruleB, "", target, false)
 	cancel()
 	if blockedAfterA || err != nil {
 		t.Fatalf("unsynchronized rule A polluted the shared egress: blocked=%t; previously working rule B dial error=%v", blockedAfterA, err)
@@ -102,7 +102,7 @@ func TestGroupWeightedRandomExcludesStandby(t *testing.T) {
 	m.update([]*pb.Rule{r})
 	counts := map[int64]int{}
 	for i := 0; i < 10000; i++ {
-		peer, release, err := m.choose(r, nil)
+		peer, release, err := m.choose(r, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

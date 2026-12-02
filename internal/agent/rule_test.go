@@ -100,11 +100,11 @@ func TestRuleConnectionAndIPLimits(t *testing.T) {
 }
 func TestTargetSelectionAndFallback(t *testing.T) {
 	r := newRuleRuntime(&pb.Rule{Targets: []string{"a", "b"}, Balance: "round_robin"})
-	if r.selectTarget(nil) != 0 || r.selectTarget(nil) != 1 || r.selectTarget(nil) != 0 {
+	if r.selectTarget("", nil) != 0 || r.selectTarget("", nil) != 1 || r.selectTarget("", nil) != 0 {
 		t.Fatal("round robin")
 	}
 	r.policy.Balance = "least_connections"
-	if r.selectTarget(nil) != 1 {
+	if r.selectTarget("", nil) != 1 {
 		t.Fatal("least connections")
 	}
 	target, err := net.Listen("tcp", "127.0.0.1:0")

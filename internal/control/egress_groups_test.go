@@ -131,6 +131,22 @@ func TestEgressGroupAuthorizationDistributionAndBatch(t *testing.T) {
 		t.Fatal("revoked exit grant still delivered")
 	}
 	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/node-groups/%d", gid), "DELETE", nil), 409)
+	group.Strategy = "ip_hash"
+	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/node-groups/%d", gid), "PUT", group), 200)
+	if exchange(entry, pb.IPHashVersion-1).Rules[0].Enabled {
+		t.Fatal("older entry silently accepted IP hash group scheduling")
+	}
+	w = f.request(f.user, "rules", "GET", nil)
+	securityStatus(t, w, 200)
+	if !bytes.Contains(w.Body.Bytes(), []byte(`"status":"upgrade_required"`)) {
+		t.Fatal("missing upgrade status for IP hash")
+	}
+	hash := "ip_hash"
+	securityStatus(t, f.request(f.user, "rules/batch", "POST", BatchInput{Action: "edit", IDs: []int64{rid}, Patch: &RuleBatchPatch{Balance: &hash}}), 200)
+	c = exchange(entry, pb.IPHashVersion)
+	if !c.Rules[0].Enabled || c.Rules[0].Balance != hash || c.Rules[0].EgressStrategy != hash {
+		t.Fatal("IP hash policies missing from capable entry")
+	}
 	// Losing the explicit group grant cannot retain access through another group.
 	f.p.Exec(ctx, "DELETE FROM user_node_groups WHERE user_id=$1 AND group_id=$2", f.user, gid)
 	c = exchange(entry, 24)
@@ -150,5 +166,19 @@ func TestGroupFinalSnapshotReleasesDraftReferences(t *testing.T) {
 	}
 	if backing[1] != nil || cap(out.Rules) > 1 {
 		t.Fatal("snapshot retains temporary candidate rules")
+	}
+}
+
+func TestIPHashRequiresCapableIngress(t *testing.T) {
+	for _, version := range []int32{pb.IPHashVersion - 1, pb.IPHashVersion} {
+		target := &pb.Rule{Balance: "ip_hash", Enabled: true}
+		group := &pb.Rule{EgressGroupId: 9, EgressStrategy: "ip_hash", Enabled: true, EgressPeers: []*pb.EgressPeer{{NodeId: 3}}}
+		legacy := &pb.Rule{Balance: "round_robin", Enabled: true}
+		out := &pb.ControlMessage{Rules: []*pb.Rule{target, group, legacy}}
+		finishGroupDrafts(out, nil, version, 3)
+		want := version == pb.IPHashVersion
+		if target.Enabled != want || group.Enabled != want || !legacy.Enabled {
+			t.Fatalf("version %d: target=%t group=%t legacy=%t", version, target.Enabled, group.Enabled, legacy.Enabled)
+		}
 	}
 }

@@ -37,6 +37,7 @@ type Server struct {
 	telegramFactory func(string) telegram.API
 	telegramStatus  atomic.Pointer[telegramStatus]
 	panelProbe      atomic.Pointer[pb.Probe]
+	statusPeers     sync.Map // physical node ID -> *string, for authenticated direct connections
 	mailWorkers     chan struct{}
 	sendMail        func(context.Context, registration.SMTP, string, string, string) error
 	payments        *payment.Registry
@@ -201,6 +202,7 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/v1/admin/users/{id}/logout", s.logoutUser)
 	api.HandleFunc("GET /api/v1/admin/settings", s.getSettings)
 	api.HandleFunc("GET /api/v1/admin/dashboard", s.adminDashboard)
+	api.HandleFunc("GET /api/v1/admin/node-status", s.adminNodeStatus)
 	api.HandleFunc("GET /api/v1/admin/updates", s.checkUpdates)
 	api.HandleFunc("GET /api/v1/admin/updates/panel", s.panelUpdateStatus)
 	api.HandleFunc("POST /api/v1/admin/updates/panel", s.updatePanel)

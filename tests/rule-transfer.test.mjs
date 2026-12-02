@@ -54,6 +54,15 @@ test('native backup preserves advanced options and pins owner to current managed
   }
 })
 
+test('IP hash and logical exit survive full backup together', () => {
+  const native = { ...convert(JSON.stringify(example))[0], egress_node_id: 0, egress_group_id: 42, balance: 'ip_hash' }
+  assert.throws(() => encodeNyanpassRules([native]), /完整备份保留 ip_hash/)
+  const [restored] = convert(JSON.stringify({rules: [native]}))
+  assert.equal(restored.balance, 'ip_hash')
+  assert.equal(restored.egress_group_id, 42)
+  assert.equal(restored.egress_node_id, 0)
+})
+
 test('optional random ports and direct forwarding use selected destination', () => {
   const data = parseRuleImport(JSON.stringify(example))
   const [rule] = prepareRuleImport(data, { ...destination, randomPorts: true, egressNodeID: 0 })

@@ -28,7 +28,7 @@ type nodeGroupInput struct {
 }
 
 func (v *nodeGroupInput) normalize() error {
-	if v.Strategy != "round_robin" && v.Strategy != "random" && v.Strategy != "least_connections" {
+	if !validBalance(v.Strategy) {
 		return errors.New("节点组负载策略无效")
 	}
 	if v.HealthIntervalSeconds < 2 || v.HealthIntervalSeconds > 60 || v.HealthFailures < 1 || v.HealthFailures > 20 || v.HealthSuccesses < 1 || v.HealthSuccesses > 20 {
@@ -156,6 +156,9 @@ func finishGroupDrafts(out *pb.ControlMessage, drafts []groupRuleDraft, version 
 		out.Rules = append([]*pb.Rule(nil), out.Rules[:originalCount]...)
 	}
 	for _, r := range out.Rules {
+		if version < pb.IPHashVersion && (r.Balance == "ip_hash" || r.EgressStrategy == "ip_hash") {
+			r.Enabled = false
+		}
 		if r.EgressGroupId != 0 && (version < 24 || len(r.EgressPeers) == 0) {
 			r.Enabled = false
 		}

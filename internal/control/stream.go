@@ -19,6 +19,7 @@ import (
 	"github.com/nekopass/nekopass/internal/tunnel"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -125,6 +126,9 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 	// The Agent repeats its latest probe sample until the next one is taken.
 	// An identical sample changes nothing, so skip its row lock and decoding.
 	var lastProbe *pb.Probe
+	streamPeer, _ := peer.FromContext(ctx)
+	directIP := s.Server.directStatusIP(streamPeer)
+	publishIP := directIP != ""
 	for {
 		mine.waiting(true)
 		var report *pb.AgentMessage
@@ -159,6 +163,11 @@ func (s *StreamServer) Connect(stream pb.Control_ConnectServer) error {
 			return s.rejectReport(ctx, conn, node.ID, codes.FailedPrecondition, publicOperationError(e), e)
 		}
 		lastProbe = probe
+		if publishIP {
+			s.Server.statusPeers.Store(node.ID, &directIP)
+			defer s.Server.statusPeers.CompareAndDelete(node.ID, &directIP)
+			publishIP = false
+		}
 		if report.ProtocolVersion >= 12 {
 			result.ControlEndpoint = s.Server.controlEndpoint()
 		}
@@ -401,8 +410,12 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	out.Node.ProxyTrustedCidrs = settings.ProxyTrustedCIDRs
 	out.Node.ProxyNyanpassCompat = settings.ProxyNyanpassCompat
 	out.Node.TargetDenyCidrs = settings.TargetDenyCIDRs
-	out.Node.ReportPublicIp = r.ProtocolVersion >= 18 && settings.Telegram.Enabled && settings.Telegram.Token != "" && len(settings.Telegram.NotificationChatIDs) > 0
-	if e = tx.QueryRow(ctx, "SELECT udp_idle_timeout_seconds FROM nodes WHERE id=$1", nodeID).Scan(&out.Node.UdpIdleTimeoutSeconds); e != nil {
+	var statusIPDue, ddnsEnabled bool
+	if e = tx.QueryRow(ctx, `SELECT n.udp_idle_timeout_seconds,
+		COALESCE(i.checked_unix < extract(epoch FROM now()-interval '1 hour'), true),
+		COALESCE(d.config->>'enabled'='true', false)
+		FROM nodes n LEFT JOIN node_ip_state i ON i.node_id=n.id
+		LEFT JOIN node_ddns d ON d.node_id=n.id WHERE n.id=$1`, nodeID).Scan(&out.Node.UdpIdleTimeoutSeconds, &statusIPDue, &ddnsEnabled); e != nil {
 		return nil, e
 	}
 	var interfaces []byte
@@ -654,6 +667,12 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	if e = appendDDNSControl(ctx, tx, nodeID, out); e != nil {
 		return nil, e
 	}
+	// Existing agents start discovery immediately when this flag is enabled.
+	// Once the first sample arrives we turn it off until the next hourly check.
+	// Telegram retains its existing minute cadence; DDNS supplies its own data.
+	notifyIPs := settings.Telegram.Enabled && settings.Telegram.Token != "" && len(settings.Telegram.NotificationChatIDs) > 0
+	out.Node.ReportPublicIp = r.ProtocolVersion >= 18 && !ddnsEnabled &&
+		(notifyIPs || (statusIPDue && out.Node.Enabled && r.PublicIp == nil))
 	if e = acceptDDNSReport(ctx, tx, nodeID, r.DdnsStatus); e != nil {
 		return nil, e
 	}

@@ -111,7 +111,7 @@ func TestGroupSlowTargetResponseRespectsConfiguredBudget(t *testing.T) {
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	conn, release, err := m.dial(ctx, ctx, r, "target.test:443", false)
+	conn, release, err := m.dial(ctx, ctx, r, "", "target.test:443", false)
 	if release != nil {
 		release()
 	}
@@ -175,7 +175,7 @@ func TestGroupLiveExitFailureAndRecoveryUsesStandbyAndReturnsToPrimary(t *testin
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		conn, release, err := m.dial(ctx, ctx, r, target, false)
+		conn, release, err := m.dial(ctx, ctx, r, "", target, false)
 		if err != nil {
 			t.Fatal("group dial failed:", err)
 		}

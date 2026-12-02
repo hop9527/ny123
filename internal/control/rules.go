@@ -45,6 +45,14 @@ type RuleInput struct {
 	Enabled           bool                 `json:"enabled"`
 }
 
+func validBalance(strategy string) bool {
+	switch strategy {
+	case "random", "round_robin", "least_connections", "ip_hash":
+		return true
+	}
+	return false
+}
+
 func (in *RuleInput) normalize() error {
 	if in.Protocol == "" {
 		in.Protocol = "tcp"
@@ -127,7 +135,7 @@ func (in *RuleInput) normalize() error {
 	if in.Balance == "" {
 		in.Balance = "random"
 	}
-	if in.Balance != "random" && in.Balance != "round_robin" && in.Balance != "least_connections" {
+	if !validBalance(in.Balance) {
 		return errors.New("负载均衡策略无效")
 	}
 	if in.ProxyAccept == "" {
@@ -369,6 +377,7 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
  COALESCE(g.name,'') AS group_name,GREATEST(COALESCE((SELECT sum(t.traffic) FROM all_rule_usage t WHERE t.rule_id=r.id),0)::bigint-r.traffic_baseline,0) AS traffic_bytes,
  CASE WHEN NOT r.enabled THEN 'disabled' WHEN NOT u.account_enabled THEN 'user_disabled' WHEN u.plan_id IS NULL THEN 'no_plan' WHEN NOT u.plan_enabled THEN 'plan_disabled' WHEN u.expires_at<=now() THEN 'expired' WHEN NOT n.ingress_enabled OR NOT EXISTS(SELECT 1 FROM user_nodes un WHERE un.user_id=r.user_id AND un.node_id=r.node_id) OR (r.egress_node_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM user_nodes un WHERE un.user_id=r.user_id AND un.node_id=r.egress_node_id)) THEN 'unauthorized'
  WHEN r.egress_group_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM rule_outbound_routes o WHERE o.rule_id=r.id) THEN 'unauthorized'
+ WHEN (r.balance='ip_hash' OR eg.strategy='ip_hash') AND n.protocol_version<$7 THEN 'upgrade_required'
  WHEN r.egress_group_id IS NOT NULL AND n.protocol_version<24 THEN 'upgrade_required'
  WHEN r.egress_group_id IS NOT NULL AND gc.compatible=0 THEN 'upgrade_required'
  WHEN r.egress_group_id IS NOT NULL AND gc.usable=0 AND gc.online_compatible>0 THEN 'bandwidth_required'
@@ -417,7 +426,7 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
    FROM rule_outbound_routes o JOIN nodes x ON x.id=o.egress_node_id WHERE r.egress_group_id IS NOT NULL AND o.rule_id=r.id
   ) c
  ) gc ON true
- WHERE $1 OR r.user_id=$2 ORDER BY r.id DESC`, u.IsAdmin, u.ID, len(settings.TargetDenyCIDRs) > 0, len(settings.ProxyTrustedCIDRs) == 0, pb.EncryptedTunnelVersion, pb.ScopedSyncErrorVersion)
+ WHERE $1 OR r.user_id=$2 ORDER BY r.id DESC`, u.IsAdmin, u.ID, len(settings.TargetDenyCIDRs) > 0, len(settings.ProxyTrustedCIDRs) == 0, pb.EncryptedTunnelVersion, pb.ScopedSyncErrorVersion, pb.IPHashVersion)
 	if e != nil {
 		s.dbError(w, e)
 		return

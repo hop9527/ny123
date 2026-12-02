@@ -270,17 +270,17 @@ func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
 	}
 }
 
-func (r *ruleRuntime) dialDatagram(ctx context.Context, queued *atomic.Int64) (net.Conn, func(), error) {
+func (r *ruleRuntime) dialDatagram(ctx context.Context, clientIP string, queued *atomic.Int64) (net.Conn, func(), error) {
 	tried := map[int]bool{}
 	for len(tried) < len(r.targets) {
-		i := r.selectTarget(tried)
+		i := r.selectTarget(clientIP, tried)
 		tried[i] = true
 		dialCtx, cancel := context.WithTimeout(ctx, r.dialTimeout)
 		var conn net.Conn
 		var err error
 		var releaseExit func()
 		if r.policy.EgressGroupId != 0 {
-			conn, releaseExit, err = r.egress.dial(dialCtx, ctx, r.group.Load(), r.targets[i], true)
+			conn, releaseExit, err = r.egress.dial(dialCtx, ctx, r.group.Load(), clientIP, r.targets[i], true)
 		} else if r.policy.EgressNodeId == 0 {
 			conn, err = r.dialTarget(dialCtx, "udp", r.targets[i])
 		} else {
@@ -326,7 +326,7 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 			}
 		}
 	}()
-	target, release, err := l.runtime.dialDatagram(s.ctx, &e.udpQueued)
+	target, release, err := l.runtime.dialDatagram(s.ctx, s.source.Addr().String(), &e.udpQueued)
 	if err != nil {
 		return
 	}
