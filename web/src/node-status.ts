@@ -228,10 +228,14 @@ export function bandwidthParts(mbps: number | null) {
   return { value: rateNumber.format(mbps / scale.mbps), unit: scale.unit }
 }
 
+export function bandwidthText(mbps: number | null) {
+  const { value, unit } = bandwidthParts(mbps)
+  return unit ? `${value} ${unit}` : value
+}
+
 export function sampleBandwidth(metrics: StatusServer['metrics'], direction: 'tx_mbps' | 'rx_mbps') {
   // A valid network sample omits a direction when its rate is zero.
-  const { value, unit } = bandwidthParts(metrics?.network_ready ? metrics[direction] ?? 0 : null)
-  return unit ? `${value} ${unit}` : value
+  return bandwidthText(metrics?.network_ready ? metrics[direction] ?? 0 : null)
 }
 
 export function percentOf(used?: number, total?: number) {

@@ -1,6 +1,7 @@
-import {reactive} from 'vue'
+import {reactive, ref} from 'vue'
 export const loginBrand = 'fast_n3'
 export const site=reactive({name:'Nekopass'})
+export const darkTheme = ref(false)
 export async function loadSite(){
  try {
   const response=await fetch('/api/v1/site')
@@ -9,6 +10,7 @@ export async function loadSite(){
 }
 
 export function applyTheme(dark: boolean) {
+ darkTheme.value = dark
  document.documentElement.classList.toggle('dark', dark)
  localStorage.setItem('nekopass-theme-v3', dark ? 'dark' : 'light')
  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#101b2d' : '#ffffff')

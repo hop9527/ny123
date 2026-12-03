@@ -453,11 +453,12 @@ async function main() {
     await until(() => state.writes.length === 4, 'upgrade request');
     assert.deepEqual(state.writes[3], ['POST', 'admin/nodes/22/update', {version: panelVersion}]);
     await hk.getByRole('button', {name: '升级 hk-edge-2 的节点端'}).filter({hasText: '升级中'}).waitFor();
-    const more = hk.getByRole('button', {name: /更多操作/});
+    const more = hk.getByRole('button', {name: '香港出口的更多操作', exact: true});
     const upgradeAll = page.getByRole('menuitem', {name: '升级所有服务器', exact: true});
     assert.equal(await hk.getByRole('button', {name: '升级所有服务器'}).count(), 0);
     assert.equal(await upgradeAll.isVisible(), false);
     await more.click();
+    assert.equal(await page.getByRole('menuitem', {name: '信息', exact: true}).count(), 0);
     await upgradeAll.click();
     await page.getByRole('dialog', {name: '升级所有服务器'}).getByText(/1 台服务器.*另有 3 台/).waitFor();
     await confirm(page, '升级所有服务器', '取消');
@@ -603,12 +604,20 @@ async function main() {
       }
     }
     await hoverDetails(fourActions.getByRole('button', {name:/打开.*终端/}), '服务器离线，无法打开终端');
-    const weightIcon = fourActions.getByRole('button', {name:/调整.*权重/});
-    await weightIcon.focus();
-    const weightTip = page.getByRole('tooltip').filter({hasText:'调整权重（当前 0）'});
-    await weightTip.waitFor();
-    await weightIcon.blur();
-    await weightTip.waitFor({state:'hidden'});
+    assert.equal(await fourActions.getByRole('button', {name: /权重/}).count(), 0, 'table weights are inside the server menu');
+    const rowMore = (scope, title) => scope.getByRole('button', {name: title + ' 的更多', exact: true});
+    const weightMenuItem = page.getByRole('menuitem', {name: '调整权重', exact: true});
+    const infoMenuItem = page.getByRole('menuitem', {name: '信息', exact: true});
+    const childMore = rowMore(cell(table, 22, '操作'), 'hk-edge-2');
+    await childMore.focus();
+    await page.keyboard.press('Enter');
+    await weightMenuItem.waitFor();
+    await infoMenuItem.waitFor();
+    await weightMenuItem.click();
+    await weight.waitFor();
+    assert.equal(await weight.getByRole('spinbutton', {name: '权重'}).inputValue(), '0');
+    await weight.getByRole('button', {name: '取消', exact: true}).click();
+    await weight.waitFor({state:'hidden'});
     for (const width of [320,390,1366]) {
       await page.setViewportSize({width, height: 900});
       const actionsFit = await fourActions.evaluate(group => {
@@ -688,10 +697,8 @@ async function main() {
     await upgradeAll.waitFor({state: 'hidden'});
 
     // Details and a note kept only in this browser; the note can title the server.
-    await more.click();
-    await page.getByRole('menuitem', {name: '信息', exact: true}).click();
-    const picker = page.getByRole('dialog', {name: '选择服务器 · 香港出口', exact: true});
-    await picker.getByRole('button', {name: 'hk-edge-2，服务器 ID 22', exact: true}).click();
+    await childMore.click();
+    await infoMenuItem.click();
     const info = page.getByRole('dialog', {name: '服务器信息 · hk-edge-2'});
     for (const text of ['Debian GNU/Linux 12 (bookworm)', '6.1.0-27-amd64', '2001:db8::2', '等待升级', '4 核 · 使用 12.5%', '99', '↑ 2.50 Mbps · ↓ 1.50 Mbps']) {
       await info.getByText(text, {exact: true}).first().waitFor();
@@ -712,8 +719,10 @@ async function main() {
       servers: [server(99, 'single-member', {primary: true})]};
     state.nodes.push(single);
     const singleNode = section(page, single.name);
-    await singleNode.getByRole('button', {name: /更多操作/}).click();
-    await page.getByRole('menuitem', {name: '信息', exact: true}).click();
+    await rowMore(singleNode, 'single-member').click();
+    await infoMenuItem.waitFor();
+    assert.equal(await weightMenuItem.count(), 0, 'an ingress-only server has no exit weight');
+    await infoMenuItem.click();
     const singleInfo = page.getByRole('dialog', {name: '服务器信息 · single-member', exact: true});
     await singleInfo.getByRole('button', {name: '关闭', exact: true}).last().click();
     await singleInfo.waitFor({state: 'hidden'});

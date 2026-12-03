@@ -23,7 +23,7 @@ function openTerminal() {
       :aria-disabled="!server.terminal" :aria-haspopup="server.terminal ? 'dialog' : undefined"
       :aria-label="`打开 ${title} 的终端${server.terminal ? '' : '：' + hint}`"
       @click="openTerminal">打开终端</NodeStatusActionButton>
-    <NodeStatusActionButton v-if="node.tunnel_exit_enabled" :icon="table ? 'sliders' : undefined"
+    <NodeStatusActionButton v-if="!table && node.tunnel_exit_enabled"
       :hint="`调整权重（当前 ${server.weight}）`" :aria-label="`调整 ${title} 的权重，当前 ${server.weight}`"
       @click="emit('weight')">权重 {{ server.weight }}</NodeStatusActionButton>
     <NodeStatusActionButton :icon="table ? 'upgrade' : undefined" :hint="upgradeHint || '升级此服务器的节点端'"
@@ -32,7 +32,13 @@ function openTerminal() {
     <NodeStatusActionButton v-if="server.deletable" class="danger" :icon="table ? 'delete' : undefined"
       hint="删除已停用或离线的服务器" :aria-disabled="busy" :aria-label="`删除已停用或离线的服务器 ${title}`"
       @click="!busy && emit('remove')">删除</NodeStatusActionButton>
-    <NodeStatusActionButton v-if="!table" hint="信息 / 本地备注" :aria-label="`${title} 的信息与本地备注`"
+    <NodeStatusActionButton v-if="table" icon="more" hint="更多" :aria-label="`${title} 的更多`">
+      <template #menu>
+        <el-dropdown-item v-if="node.tunnel_exit_enabled" @click="emit('weight')">调整权重</el-dropdown-item>
+        <el-dropdown-item @click="emit('info')">信息</el-dropdown-item>
+      </template>
+    </NodeStatusActionButton>
+    <NodeStatusActionButton v-else hint="信息 / 本地备注" :aria-label="`${title} 的信息与本地备注`"
       @click="emit('info')">信息</NodeStatusActionButton>
   </div>
 </template>

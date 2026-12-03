@@ -115,7 +115,7 @@ const deletable = (node: StatusNode) => node.servers.filter(s => s.deletable).le
 
 type Target = { node: StatusNode; server: StatusServer }
 const weightFor = ref<Target>()
-const infoFor = ref<{ node: StatusNode; server?: StatusServer }>()
+const infoFor = ref<Target>()
 const terminalFor = ref<Target>()
 const terminalOpen = ref(false)
 const weightOpen = ref(false), infoOpen = ref(false), settingsOpen = ref(false)
@@ -132,9 +132,8 @@ function weightSaved(weight: number) {
   ElMessage.success(weight === 0 ? '权重已设为 0：此服务器不再用于隧道转发' : '服务器权重已保存')
   feed.refresh()
 }
-function showInfo(node: StatusNode, server?: StatusServer) {
-  if (!node.servers.length) return
-  infoFor.value = { node, server: server ?? (node.servers.length === 1 ? node.servers[0] : undefined) }
+function showInfo(node: StatusNode, server: StatusServer) {
+  infoFor.value = { node, server }
   infoOpen.value = true
 }
 // The dialog follows live data while the server is listed.
@@ -142,16 +141,11 @@ const info = computed(() => {
   const target = infoFor.value
   if (!target) return undefined
   const node = nodes.value.find(n => n.id === target.node.id) ?? target.node
-  const server = target.server && (node.servers.find(s => s.id === target.server?.id) ?? target.server)
+  const server = node.servers.find(s => s.id === target.server.id) ?? target.server
   return { node, server }
 })
-const infoChoices = computed(() => {
-  const target = info.value
-  if (!infoOpen.value || !target || target.server) return []
-  return inSavedOrder(target.node.servers, prefs.order[target.node.id] ?? []).map(row)
-})
 function saveNote(value: string) {
-  const id = infoFor.value?.server?.id
+  const id = infoFor.value?.server.id
   if (!id) return
   const notes = { ...prefs.notes }
   if (value) notes[id] = value
@@ -235,7 +229,6 @@ function clearAll() {
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item :disabled="!group.node.servers.length" @click="showInfo(group.node)">信息</el-dropdown-item>
                   <el-dropdown-item :disabled="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-dropdown-item>
                   <el-dropdown-item v-if="deletable(group.node)" :disabled="busy === group.node.id" divided @click="actions.removeOffline(group.node)">
                     <span class="danger">删除已停用/离线服务器（{{ deletable(group.node) }}）</span>
@@ -250,7 +243,7 @@ function clearAll() {
             <div class="status-node-body-inner">
               <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :drag="drag" :compact="compactTable"
                 @terminal="openTerminal(group.node, $event)"
-                @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)"
+                @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)" @info="s => showInfo(group.node, s)"
                 @upgrade="s => actions.upgradeServer(s)" @remove="s => actions.removeServer(group.node, s)" />
               <div v-else class="status-cards">
                 <NodeStatusCard v-for="(r, i) in group.rows" :key="r.server.id" :node="group.node" :server="r.server" :title="r.title" :subtitle="r.subtitle" :note="r.note"
@@ -268,9 +261,8 @@ function clearAll() {
       <NodeTerminalDialog v-if="terminalFor" :key="terminalFor.server.id" v-model="terminalOpen"
         :node-id="terminalFor.node.id" :server-id="terminalFor.server.id" :title="title(terminalFor.server)" />
       <NodeStatusWeightDialog v-model="weightOpen" :node="weightFor?.node" :server="weightFor?.server" :title="weightFor ? title(weightFor.server) : ''" @saved="weightSaved" />
-      <NodeStatusInfoDialog v-model="infoOpen" :node="info?.node" :server="info?.server" :choices="infoChoices"
-        :title="info?.server ? title(info.server) : ''" :note="info?.server ? note(info.server) : ''" :now="now"
-        @select="s => info && showInfo(info.node, s)" @note="saveNote" />
+      <NodeStatusInfoDialog v-model="infoOpen" :node="info?.node" :server="info?.server"
+        :title="info ? title(info.server) : ''" :note="info ? note(info.server) : ''" :now="now" @note="saveNote" />
       <NodeStatusSettingsDialog v-model="settingsOpen" :settings="settings" @save="saveSettings" @clear="clearAll" />
     </div>
   </PageContent>

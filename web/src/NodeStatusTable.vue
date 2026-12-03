@@ -8,7 +8,7 @@ import NodeUsageMeter from './NodeUsageMeter.vue'
 import { exitIP, sampleBandwidth, shortStamp, stamp, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
 
 const props = defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; drag: Reorder; compact: boolean }>()
-const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
+const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
 const traffic = (value: number | null) => value == null ? '—' : bytes(value)
 const directions = [
   { field: 'tx_mbps', label: '上传', icon: 'arrow-up' },
@@ -94,7 +94,7 @@ function dropRow(event: DragEvent) {
     <el-table-column label="操作" class-name="status-action-cell" fixed="right" :width="compact ? 100 : 134">
       <template #default="{ row }">
         <NodeStatusActions table :node="node" :server="row.server" :title="row.title" :busy="busy === row.server.id || busy === node.id"
-          @terminal="emit('terminal', $event)" @weight="emit('weight', row.server)" @upgrade="emit('upgrade', row.server)" @remove="emit('remove', row.server)" />
+          @terminal="emit('terminal', $event)" @weight="emit('weight', row.server)" @info="emit('info', row.server)" @upgrade="emit('upgrade', row.server)" @remove="emit('remove', row.server)" />
       </template>
     </el-table-column>
   </el-table>

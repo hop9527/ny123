@@ -38,7 +38,12 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, redir
   }
   return data
 }
-export function bytes(n: number) { if (!n) return '0 B'; const i = Math.min(4, Math.floor(Math.log(n) / Math.log(1024))); return `${(n / 1024 ** i).toFixed(i ? 2 : 0)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]}` }
+const byteUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
+export function bytes(n: number) {
+  if (!n) return '0 B'
+  const i = Math.min(byteUnits.length - 1, Math.max(0, Math.floor(Math.log(n) / Math.log(1024))))
+  return `${(n / 1024 ** i).toFixed(i ? 2 : 0)} ${byteUnits[i]}`
+}
 export function address(host: string, port: number) { return `${host.includes(':') ? '[' + host + ']' : host}:${port}` }
 export function quotaText(value: number) { return value === -1 ? '不限制' : bytes(value) }
 export function limitText(value: number, unit = '') { return value === 0 ? '不限制' : `${value}${unit ? ' ' + unit : ''}` }
