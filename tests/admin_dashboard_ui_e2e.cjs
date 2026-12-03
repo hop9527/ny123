@@ -177,7 +177,23 @@ async function checkHoverLines(page, traffic, dark) {
   await page.goto(base+'/admin/nodes?status=offline');await page.getByText('仅显示已启用的离线节点',{exact:false}).waitFor();assert.equal(await page.locator('.el-table__body-wrapper').getByText('在线节点',{exact:true}).count(),0);await page.getByRole('button',{name:'显示全部节点'}).click();await page.locator('.el-table__body-wrapper').getByText('在线节点',{exact:true}).waitFor();
   for(const target of ['nodes','users','announcements']){await page.goto(base+'/admin/'+target+'?create=1');const dialog=page.getByRole('dialog');await dialog.waitFor();assert.equal(new URL(page.url()).searchParams.has('create'),false,'create shortcut was not consumed');await page.getByRole('button',{name:'取消',exact:true}).count().then(async n=>{if(n)await page.getByRole('button',{name:'取消',exact:true}).last().click()})}
   await page.goto(base+'/admin/tickets?status=waiting_staff&priority=high');await page.getByText('暂无工单',{exact:true}).waitFor();assert.ok(requests.some(p=>p.includes('/admin/tickets?page=1&status=waiting_staff&priority=high')));
-  await page.goto(base+'/admin/orders');
+  function assertDarkNeutral(color) {
+   const channels = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+   assert.ok(channels, 'expected an opaque fill: ' + color);
+   const rgb = channels.slice(1).map(Number);
+   assert.ok(Math.max(...rgb) < 128 && Math.max(...rgb) - Math.min(...rgb) <= 12, color);
+  }
+  let releaseOrders;
+  const gate = new Promise(resolve => { releaseOrders = resolve; });
+  await page.route('**/api/v1/admin/orders?*', async route => { await gate; await route.fallback(); }, {times:1});
+  try {
+   await page.goto(base+'/admin/orders');
+   const item = page.locator('.el-skeleton.is-animated .el-skeleton__item').first();
+   const gradient = await item.evaluate(el => getComputedStyle(el).backgroundImage);
+   const stops = new Set(gradient.match(/rgb\([^)]+\)/g));
+   assert.ok(stops.size >= 2, 'skeleton shimmer must have distinct shades');
+   for (const stop of stops) assertDarkNeutral(stop);
+  } finally { releaseOrders(); }
   await page.getByText('没有符合条件的订单',{exact:true}).waitFor();
   for (const selector of ['.admin-area-badge', '.sidebar a[aria-current="page"]', '.el-table th', '.el-pager li.is-active', '.account-button']) {
    const control = page.locator(selector).first();
@@ -187,6 +203,21 @@ async function checkHoverLines(page, traffic, dark) {
    });
    assert.deepEqual(fill, ['rgb(24, 27, 28)', 'none'], selector + ' dark background');
   }
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  const filters = page.getByRole('dialog',{name:'筛选订单'});
+  for (const selector of ['.el-input .el-input__wrapper', '.el-select__wrapper', '.el-range-editor']) {
+   const color = await filters.locator(selector).first().evaluate(el => getComputedStyle(el).backgroundColor);
+   assertDarkNeutral(color);
+  }
+  await filters.getByRole('button',{name:'取消',exact:true}).click();
+  const activeLink = page.locator('.sidebar a[aria-current="page"]');
+  const linkStyle = el => {
+   const s = getComputedStyle(el);
+   return [s.borderRadius, s.fontWeight, s.boxShadow];
+  };
+  assert.deepEqual(await activeLink.evaluate(linkStyle), ['4px','600','none']);
+  await page.getByRole('button',{name:'切换浅色模式',exact:true}).click();
+  assert.deepEqual(await activeLink.evaluate(linkStyle), ['4px','600','none']);
   assert.deepEqual(errors,[]);console.log('PASS dashboard native ECharts palette, tooltip, legend, adaptive units, idle without polling, manual refresh, ranges, responsive layout, empty states and shortcuts');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);process.exitCode=1});

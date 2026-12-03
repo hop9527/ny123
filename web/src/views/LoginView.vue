@@ -86,7 +86,7 @@ async function login() {
   --ink: #f2f2ec;
   --secondary: #c5c8bf;
   --line: #535a56;
-  --field: #202425;
+  --field: var(--el-fill-color-lighter);
   --action: var(--el-color-warning);
   --action-text: #201c17;
   --action-hover: var(--el-color-warning-dark-2);
