@@ -1,6 +1,6 @@
 export const dashboardPeriods = {
   '1h':  { label: '近1小时', step: 60, count: 60, unit: 'mbps', caption: '每分钟平均速率' },
-  '24h': { label: '24 小时', step: 3600, count: 24, unit: 'mbps', caption: '每小时平均速率' },
+  '24h': { label: '24 小时', step: 3600, count: 24, unit: 'bytes', caption: '每小时累计流量' },
   '7d':  { label: '7 天', step: 86400, count: 7, unit: 'bytes', caption: '每日累计流量' },
   '30d': { label: '30 天', step: 86400, count: 30, unit: 'bytes', caption: '每日累计流量' },
 } as const

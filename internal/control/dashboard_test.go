@@ -287,8 +287,8 @@ func TestDashboardHourlyAndDailyBuckets(t *testing.T) {
 	}
 	hour := time.Now().Truncate(time.Hour)
 	today := hour.In(probeLocation).Format("2006-01-02")
-	// Seed both sides of each window. The two servers observed different
-	// portions of each hour, so the API must sum their duration-weighted rates.
+	// Both servers forwarded the same bytes over different portions of the
+	// hour. The observed durations must not affect the bucket's byte totals.
 	for i := 1; i <= 2; i++ {
 		var id int64
 		if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&id); err != nil {
@@ -307,21 +307,21 @@ func TestDashboardHourlyAndDailyBuckets(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		period, unit string
-		count        int
-		step         time.Duration
-		rx, tx       float64
+		period string
+		count  int
+		step   time.Duration
+		rx, tx float64
 	}{
-		{"24h", "mbps", 24, time.Hour, 1.5, 3},
-		{"7d", "bytes", 7, 24 * time.Hour, 200, 400},
-		{"30d", "bytes", 30, 24 * time.Hour, 200, 400},
+		{"24h", 24, time.Hour, 15000000, 30000000},
+		{"7d", 7, 24 * time.Hour, 200, 400},
+		{"30d", 30, 24 * time.Hour, 200, 400},
 	} {
 		d := get(tc.period)
-		if d.Unit != tc.unit || len(d.Traffic) != tc.count {
+		if d.Unit != "bytes" || len(d.Traffic) != tc.count {
 			t.Fatalf("%s: got %d buckets in %s", tc.period, len(d.Traffic), d.Unit)
 		}
 		end := d.Generated.Truncate(time.Hour)
-		if tc.unit == "bytes" {
+		if tc.step == 24*time.Hour {
 			local := d.Generated.In(probeLocation)
 			end = time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, probeLocation)
 		}

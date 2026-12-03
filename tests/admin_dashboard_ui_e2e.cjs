@@ -24,6 +24,8 @@ function defaultChartColors(dark) {
 
 async function checkGroupedTraffic(traffic, payload, count) {
  const hourly = payload.range === '24h';
+ assert.equal(payload.unit, 'bytes');
+ await traffic.getByText(hourly ? /每小时累计流量/ : /每日累计流量/).waitFor();
  const plot = traffic.getByRole('img', {name:/全网上传下载流量趋势/});
  const tooltip = traffic.locator('.dashboard-chart-tooltip');
  const axisLabels = plot.locator('svg text').filter({hasText:hourly ? /^\d{2}时$/ : /^\d{1,2}月\d{1,2}日$/});
@@ -39,6 +41,11 @@ async function checkGroupedTraffic(traffic, payload, count) {
   const label = hourly ? date + ' ' + pad(hour) + '时至' + pad(hour+1) + '时' : date + ' · 当日累计';
   await plot.press('ArrowRight');
   await tooltip.getByText(label + (index === count-1 ? '（统计中）' : ''), {exact:true}).waitFor();
+  assert.equal(await tooltip.getByText(/bps$/).count(), 0, 'bucket traffic is a byte count');
+  if (!hourly && index === 1) {
+   await tooltip.getByText('256.00 MiB', {exact:true}).waitFor();
+   await tooltip.getByText('128.00 MiB', {exact:true}).waitFor();
+  }
  }
  await plot.press('Escape');
 }
@@ -110,17 +117,20 @@ async function checkHoverLines(page, traffic, dark) {
   function dashboard(range){
    const now=Date.now(),at=Math.floor(now/1000),day=Math.floor((at+28800)/86400)*86400-28800;
    const metrics={sampled_at:at,cpu_ready:true,cpu_percent:18.4,memory_ready:true,memory_total:4*1024**3,memory_used:2*1024**3,disk_ready:true,disk_total:40*1024**3,disk_used:10*1024**3,network_ready:true,rx_mbps:7,tx_mbps:9,forwarded_ready:true,forwarded_download_mbps:.25,forwarded_upload_mbps:1500,uptime_ready:true,uptime_seconds:12*86400};
-   const rate=range==='1h'||range==='24h';
+   const rate=range==='1h';
    const step=range==='1h'?60:range==='24h'?3600:86400;
    const length={ '1h':60, '24h':24, '7d':7, '30d':30 }[range];
-   const last=rate?Math.floor(at/step)*step:day;
+   const last=step===86400?day:Math.floor(at/step)*step;
    const traffic=Array.from({length},(_,i)=>{
     const timestamp=last-(length-1-i)*step;
-    if(!rate)return {at:timestamp,rx:i===0?512*1024:(i+1)*1024**3,tx:(i+2)*1024**3};
-    if(range==='1h')return {at:timestamp,rx:.5+i,tx:2250+i};
-    if(i===0)return {at:timestamp,rx:.25,tx:1500};
+    if(rate)return {at:timestamp,rx:.5+i,tx:2250+i};
+    if(step===86400){
+     if(i===1)return {at:timestamp,rx:256*1024**2,tx:128*1024**2};
+     return {at:timestamp,rx:i===0?512*1024:(i+1)*1024**3,tx:(i+2)*1024**3};
+    }
+    if(i===0)return {at:timestamp,rx:256*1024,tx:1.5*1024**3};
     if(i===2)return {at:timestamp,rx:null,tx:0};
-    return {at:timestamp,rx:200+i*15+Math.sin(i)*90,tx:100+i*9+Math.sin(i)*40};
+    return {at:timestamp,rx:Math.round((200+i*15+Math.sin(i)*90)*1024**2),tx:Math.round((100+i*9+Math.sin(i)*40)*1024**2)};
    });
    return {generated_at:new Date(now+revision).toISOString(),timezone:'Asia/Shanghai',range,unit:rate?'mbps':'bytes',stats:{users:1284+revision,new_users:12,nodes:20,enabled_nodes:20,online_nodes:18,offline_nodes:2,rules:312,connections:8642,recharge_cents:128000,recharge_orders:24,waiting_tickets:empty?0:3,high_tickets:empty?0:1,medium_tickets:empty?0:1,low_tickets:empty?0:1,today_rx:864*1024**3,today_tx:1.02*1024**4,traffic_ready:!empty},traffic:empty?[]:traffic,nodes:empty?[]:['香港 01','香港 02','东京 01','新加坡 01','洛杉矶 01'].map((name,i)=>({id:i+1,name,enabled:true,online:i!==1,metrics:i===1?null:{...metrics,cpu_percent:18+i*9},history:Array.from({length:20},(_,j)=>({at:at-100+j*5,cpu:15+i*9+j/4+Math.sin(j)*3,memory:50+i+j/6,disk:25,disk_read:0,disk_write:0}))})),orders:empty?[]:[['recharge',10000,'paid'],['purchase',6000,'paid'],['renewal',12000,'paid'],['recharge',20000,'pending']].map((v,i)=>({id:i+1,order_no:'R-fixture-'+i,user_id:1024-i,username:'用户 #'+(1024-i),kind:v[0],amount_cents:v[1],status:v[2],created_at:new Date(now-i*3600000).toISOString()})),host:{...metrics,cpu_percent:12.6,memory_total:2*1024**3,memory_used:834*1024**2}};
   }
@@ -161,18 +171,19 @@ async function checkHoverLines(page, traffic, dark) {
   await cpuTooltipRow.getByText(/^\d+(?:\.\d+)?%$/).waitFor();
   await page.mouse.move(0,0);
   await checkHoverLines(page,traffic,true);
-  await plot.locator('svg text').filter({hasText:/Gbps$/}).first().waitFor();
+  await traffic.getByText(/每小时累计流量/).waitFor();
+  await plot.locator('svg text').filter({hasText:/GiB$/}).first().waitFor();
   const network=page.locator('.dashboard-network').first();
   await network.getByText(/1\.50 Gbps/).waitFor();await network.getByText(/250\.00 kbps/).waitFor();
   await plot.focus();await plot.press('ArrowRight');
   const tooltip=traffic.locator('.dashboard-chart-tooltip');
-  await tooltip.getByText('250.00 kbps',{exact:true}).waitFor();
-  await tooltip.getByText('1.50 Gbps',{exact:true}).waitFor();
-  await plot.press('ArrowRight');await tooltip.getByText('290.73 Mbps',{exact:true}).waitFor();
-  await plot.press('ArrowRight');await tooltip.getByText('0.00 Mbps',{exact:true}).waitFor();
-  assert.equal(await tooltip.getByText('0.00 Mbps',{exact:true}).count(),1,'missing samples remain distinct from measured zero');
-  await plot.press('ArrowLeft');await tooltip.getByText('290.73 Mbps',{exact:true}).waitFor();
-  await plot.press('ArrowLeft');await tooltip.getByText('250.00 kbps',{exact:true}).waitFor();
+  await tooltip.getByText('256.00 KiB',{exact:true}).waitFor();
+  await tooltip.getByText('1.50 GiB',{exact:true}).waitFor();
+  await plot.press('ArrowRight');await tooltip.getByText('290.73 MiB',{exact:true}).waitFor();
+  await plot.press('ArrowRight');await tooltip.getByText('0 B',{exact:true}).waitFor();
+  assert.equal(await tooltip.getByText('0 B',{exact:true}).count(),1,'missing samples remain distinct from measured zero');
+  await plot.press('ArrowLeft');await tooltip.getByText('290.73 MiB',{exact:true}).waitFor();
+  await plot.press('ArrowLeft');await tooltip.getByText('256.00 KiB',{exact:true}).waitFor();
   const hourlyTooltip=await tooltip.elementHandle();
   const lastHour = periods.getByRole('button',{name:'近1小时',exact:true});
   await lastHour.click();

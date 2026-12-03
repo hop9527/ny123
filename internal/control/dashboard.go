@@ -150,7 +150,7 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	local := now.In(probeLocation)
 	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, probeLocation)
-	out := dashboardResponse{Generated: now, Timezone: "Asia/Shanghai", Range: period, Unit: "mbps", Traffic: []dashboardTrafficPoint{}, Nodes: []dashboardNode{}, Orders: []dashboardOrder{}, Host: dashboardPublicProbe(s.panelProbe.Load())}
+	out := dashboardResponse{Generated: now, Timezone: "Asia/Shanghai", Range: period, Unit: "bytes", Traffic: []dashboardTrafficPoint{}, Nodes: []dashboardNode{}, Orders: []dashboardOrder{}, Host: dashboardPublicProbe(s.panelProbe.Load())}
 	v := &out.Stats
 	err = tx.QueryRow(ctx, `WITH node_state AS (
  SELECT n.enabled, EXISTS(SELECT 1 FROM nodes m WHERE coalesce(m.parent_node_id,m.id)=n.id AND m.enabled
@@ -175,22 +175,25 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rows pgx.Rows
+	const byteTotals = `sum(rx_bytes)::double precision, sum(tx_bytes)::double precision`
 	if period == "1h" || period == "24h" {
 		resolution, count := hourlyTraffic, 24
+		aggregate := byteTotals
 		if period == "1h" {
 			resolution, count = minuteTraffic, 60
+			out.Unit = "mbps"
+			aggregate = `sum(rx_bytes::numeric*8000/observed_ns)::double precision, sum(tx_bytes::numeric*8000/observed_ns)::double precision`
 		}
 		end := now.Truncate(resolution.width)
 		start := end.Add(-time.Duration(count-1) * resolution.width)
-		rows, err = tx.Query(ctx, `SELECT bucket_at,sum(rx_bytes::numeric*8000/observed_ns)::double precision,sum(tx_bytes::numeric*8000/observed_ns)::double precision
+		rows, err = tx.Query(ctx, `SELECT bucket_at,`+aggregate+`
  FROM `+resolution.table+` WHERE bucket_at BETWEEN $1 AND $2 GROUP BY bucket_at ORDER BY bucket_at LIMIT $3`, start, end, count)
 	} else {
 		days := 7
 		if period == "30d" {
 			days = 30
 		}
-		out.Unit = "bytes"
-		rows, err = tx.Query(ctx, `SELECT day::timestamp AT TIME ZONE 'Asia/Shanghai',LEAST(COALESCE(sum(rx_bytes)::numeric,0),9223372036854775807)::double precision,LEAST(COALESCE(sum(tx_bytes)::numeric,0),9223372036854775807)::double precision FROM node_probe_traffic_daily WHERE day BETWEEN $1::date AND $2::date GROUP BY day ORDER BY day LIMIT 30`, day.AddDate(0, 0, -days+1).Format("2006-01-02"), day.Format("2006-01-02"))
+		rows, err = tx.Query(ctx, `SELECT day::timestamp AT TIME ZONE 'Asia/Shanghai',`+byteTotals+` FROM node_probe_traffic_daily WHERE day BETWEEN $1::date AND $2::date GROUP BY day ORDER BY day LIMIT 30`, day.AddDate(0, 0, -days+1).Format("2006-01-02"), day.Format("2006-01-02"))
 	}
 	if err != nil {
 		s.dbError(w, err)

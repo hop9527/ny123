@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dashboardDomain, trafficBucketLabel, trafficBuckets, sparkSamples } from '../web/src/dashboard-chart.ts'
+import { dashboardDomain, dashboardPeriods, trafficBucketLabel, trafficBuckets, sparkSamples } from '../web/src/dashboard-chart.ts'
 
 test('dashboard calendar uses UTC+8 and bounded requested ranges', () => {
   const now = Date.parse('2026-11-10T01:00:00Z') / 1000
@@ -26,6 +26,20 @@ test('traffic series keep missing hours distinct from measured idle zeroes', () 
   const days = trafficBuckets([], '7d', now)
   assert.equal(days.length, 7)
   assert.ok(days.every(point => point.rx === null && point.tx === null))
+})
+
+test('hourly and daily volumes belong to individual buckets', () => {
+  assert.equal(dashboardPeriods['1h'].unit, 'mbps')
+  const now = Date.parse('2026-12-03T16:00:00Z') / 1000
+  for (const period of ['24h', '7d', '30d']) {
+    const {unit, step} = dashboardPeriods[period]
+    assert.equal(unit, 'bytes')
+    const points = [
+      { at: now - step, rx: 2 ** 32, tx: 500 },
+      { at: now, rx: 0, tx: 15 },
+    ]
+    assert.deepEqual(trafficBuckets(points, period, now).slice(-2), points)
+  }
 })
 
 test('axes and tooltip headings describe minute, hour and calendar-day buckets in UTC+8', () => {
