@@ -13,6 +13,13 @@ const fixtures = {
   profile: [],
   'profile/auto-renew': [],
   orders: { items: [], total: 0 },
+  tickets: {
+    items: ['low', 'medium', 'high'].map((priority, i) => ({
+      id: i + 1, title: priority, priority, status: 'waiting_staff', updated_at: '2026-01-01T00:00:00Z',
+    })),
+    total: 3,
+  },
+  'tickets/config': { captcha_mode: 'off' },
   registration: { enabled: true, email_verification: false, captcha_mode: 'off', terms_url: termsURL },
 };
 const contentTypes = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.html': 'text/html; charset=utf-8' };
@@ -78,6 +85,36 @@ async function verifyChunkRecovery(browser, base, direct) {
     servePreviousEntry = false;
     await page.close();
   }
+}
+
+async function verifyTicketTheme(page) {
+  const colors = el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.color];
+  };
+  const root = page.locator('html');
+  const dark = await root.evaluate(colors);
+  await page.getByRole('button', { name: '切换浅色模式' }).click();
+  const light = await root.evaluate(colors);
+  assert.notDeepEqual(light, dark);
+  await page.locator('nav a[href="/tickets"]').click();
+  await page.locator('.priority-label.high').waitFor();
+  assert.deepEqual(await root.evaluate(colors), light, 'loading tickets must preserve the light page colors');
+  for (const [priority, background, text] of [
+    ['low', 'rgb(233, 244, 255)', 'rgb(50, 111, 176)'],
+    ['medium', 'rgb(255, 247, 223)', 'rgb(149, 114, 35)'],
+    ['high', 'rgb(255, 237, 240)', 'rgb(180, 78, 96)'],
+  ]) {
+    assert.deepEqual(await page.locator('.priority-label.' + priority).evaluate(colors), [background, text]);
+  }
+  await page.getByRole('button', { name: '切换深色模式' }).click();
+  assert.deepEqual(await root.evaluate(colors), dark);
+  assert.deepEqual(await page.locator('.priority-label.high').evaluate(colors),
+    ['rgba(248, 137, 151, 0.16)', 'rgb(239, 153, 162)'], 'dark theme should use its own high-priority badge colors');
+  await page.getByRole('button', { name: '切换浅色模式' }).click();
+  await page.goBack();
+  await page.getByText('已从支付页面返回', { exact: false }).waitFor();
+  assert.deepEqual(await root.evaluate(colors), light, 'leaving tickets must preserve the light page colors');
 }
 
 async function run() {
@@ -148,6 +185,8 @@ async function run() {
     await returned.waitFor();
     assert.equal(page.url(), base + '/orders?payment=return');
     assert.deepEqual(documents, ['/profile', '/orders?payment=return']);
+    await verifyTicketTheme(page);
+    assert.deepEqual(documents, ['/profile', '/orders?payment=return'], 'ticket navigation should reuse the document');
 
     // Keep the external terms link fully local using a browser response fixture.
     await context.route(termsURL, route => route.fulfill({ contentType: 'text/html', body: '<h1>Fixture terms</h1>' }));
@@ -161,7 +200,7 @@ async function run() {
     assert.deepEqual(errors, []);
     await verifyChunkRecovery(browser, base, false);
     await verifyChunkRecovery(browser, base, true);
-    console.log('PASS single-document navigation, shared assets and shell, history, direct query URLs, native links and recovery from expired chunks');
+    console.log('PASS single-document navigation, ticket theme isolation, shared assets and shell, history, direct query URLs, native links and recovery from expired chunks');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
