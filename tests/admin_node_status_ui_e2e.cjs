@@ -160,7 +160,7 @@ async function usageMeter(container, label, value, level) {
   await meter.waitFor();
   const measured = await meter.getAttribute('aria-valuenow');
   assert.ok(measured !== null && Math.abs(Number(measured) - value) < 1e-8, label + ' meter reading');
-  assert.equal(await meter.getAttribute('data-level'), level);
+  if (level) assert.equal(await meter.getAttribute('data-level'), level);
   await meter.getByText(value + '%', {exact: true}).waitFor();
   assert.ok((await meter.boundingBox()).height >= 26, label + ' meter should be taller than the old 22px track');
   const fill = meter.locator('.usage-fill');
@@ -322,9 +322,10 @@ async function main() {
     assert.deepEqual(await nodeNames(), ['香港出口', '东京入口']);
     await tokyo.getByRole('button', {name: '上移节点 东京入口'}).click();
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.nodeOrder')), '[12,10]');
-    const samples = [[10,35,55], [75,85,95]];
-    state.nodes.unshift({id: 91, name: '新增节点', enabled: true, servers: samples.map(([cpu,memory,disk], i) =>
-      server(91 + i, '颜色样本' + i, {metrics: {...metrics(), cpu_percent: cpu, memory_total: 100, memory_used: memory, disk_total: 100, disk_used: disk}}))});
+    const samples = [[10,60,70], [80,90,95], [85,92,99]];
+    const sampleNode = {id: 91, name: '新增节点', enabled: true, servers: samples.map(([cpu,memory,disk], i) =>
+      server(91 + i, '颜色样本' + i, {metrics: {...metrics(), cpu_percent: cpu, memory_total: 100, memory_used: memory, disk_total: 100, disk_used: disk}}))};
+    state.nodes.unshift(sampleNode);
     const added = section(page, '新增节点');
     await added.waitFor();
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口', '新增节点']);
@@ -428,7 +429,7 @@ async function main() {
     await page.locator('.el-message').filter({hasText: '服务器离线，请上线后升级'}).waitFor();
     assert.equal(state.writes.length, 5);
 
-    // The table shares the card order and resource colors.
+    // The table uses the same server order, with a continuous resource palette.
     await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
     const table = hk.locator('.el-table.status-table');
     await table.waitFor();
@@ -443,12 +444,6 @@ async function main() {
     const cell = (nodeTable, id, label) => serverRow(nodeTable, id).locator(':scope > td').nth(headers.indexOf(label));
     assert.equal(await table.getByRole('columnheader', {name: 'v4 / v6', exact: true}).count(), 0);
     assert.ok(!(await cell(table, 10, '服务器').innerText()).includes('首台'));
-    const tableColors = [
-      await usageMeter(cell(table, 10, 'CPU'), 'CPU', 80, 'normal'),
-      await usageMeter(cell(table, 10, '内存'), '内存', 90, 'warning'),
-      await usageMeter(cell(table, 10, '磁盘'), '磁盘', 91, 'danger'),
-    ];
-    assert.deepEqual(tableColors, cardColors);
     for (const [label, detail] of Object.entries(resourceDetails)) {
       const resource = cell(table, 10, label);
       assert.ok(!(await resource.innerText()).includes(detail), 'table shows inline ' + label + ' detail');
@@ -456,25 +451,58 @@ async function main() {
     }
     const tokyoTable = tokyo.locator('.el-table.status-table');
     const tokyoRates = cell(tokyoTable, 30, '速率');
-    await tokyoRates.locator('.status-rate').filter({hasText: '上传'}).getByText('1.25 Gbps', {exact: true}).waitFor();
-    await tokyoRates.locator('.status-rate').filter({hasText: '下载'}).getByText('250 kbps', {exact: true}).waitFor();
+    const rateIcons = [];
+    for (const [direction, value] of [['上传','1.25 Gbps'],['下载','250 kbps']]) {
+      const line = tokyoRates.locator('.status-rate').filter({has: page.getByRole('img', {name: direction, exact: true})});
+      await line.getByText(value, {exact: true}).waitFor();
+      const icon = line.getByRole('img', {name: direction, exact: true});
+      assert.equal(await icon.getAttribute('title'), direction);
+      const svg = icon.locator('svg');
+      assert.ok(await svg.isVisible());
+      rateIcons.push(await svg.innerHTML());
+      assert.equal((await line.innerText()).trim(), value, 'only the numerical rate should be printed');
+    }
+    assert.notEqual(rateIcons[0], rateIcons[1], 'direction glyphs should be visually distinct');
     await atMostTwoLines(tokyoRates);
     assert.equal(await cell(table, 23, '速率').getByText('—', {exact: true}).count(), 2);
+    state.nodes.push(sampleNode);
+    const sampleTable = added.locator('.el-table.status-table');
+    await sampleTable.waitFor();
     for (const nextTheme of ['浅色', '深色']) {
       for (const [id, label, stateClass] of [[10,'在线','online'],[23,'离线','offline'],[24,'已停用','muted']]) {
         const badge = cell(table, id, '状态').locator('.status-badge.' + stateClass);
         assert.equal(await badge.innerText(), label);
+        assert.equal(await badge.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', 'table status has a transparent background');
         const [r,g,b] = await badge.evaluate(el => getComputedStyle(el).color.match(/\d+/g).map(Number));
         if (stateClass === 'online') assert.ok(g > r && g > b, 'online badge is green');
         if (stateClass === 'offline') assert.ok(r > g && r > b, 'offline badge is red');
       }
+      const fills = new Map();
+      for (const [index, readings] of samples.entries()) {
+        for (const [offset, metric] of ['CPU','内存','磁盘'].entries()) {
+          const value = readings[offset];
+          fills.set(value, await usageMeter(cell(sampleTable, 91 + index, metric), metric, value));
+        }
+      }
+      assert.deepEqual(fills.get(10), fills.get(60), '60% still uses the neutral fill');
+      assert.equal(new Set([60,70,80,85,90,92,95].map(value => fills.get(value).join(','))).size, 7, 'fill should vary gradually past 60%');
+      const red = fills.get(90), critical = fills.get(95);
+      assert.ok(red[0] > 1.35 * Math.max(red[1], red[2]) && Math.abs(red[1] - red[2]) < .3 * (red[0] - red[2]), '90% is red');
+      assert.ok(critical[1] / critical[0] < red[1] / red[0], '95% uses a stronger red than 90%');
+      assert.deepEqual(fills.get(95), fills.get(99), 'at and above 95% keep the critical color');
+      const trackColors = await sampleTable.getByRole('meter').evaluateAll(meters => meters.map(el => getComputedStyle(el).backgroundColor));
+      assert.deepEqual(trackColors[0], trackColors[1], 'neutral tracks through 60%');
+      assert.ok(new Set(trackColors).size > 3, 'track tints reflect the utilization ramp');
       if (process.env.NEKOPASS_UI_SCREENSHOT_DIR) {
         await hk.screenshot({animations: 'disabled', path: path.join(process.env.NEKOPASS_UI_SCREENSHOT_DIR, 'status-metrics-' + await activeTheme() + '.png')});
+        await added.screenshot({animations: 'disabled', path: path.join(process.env.NEKOPASS_UI_SCREENSHOT_DIR, 'status-ramp-' + await activeTheme() + '.png')});
       }
       await page.getByRole('button', {name: '切换' + nextTheme + '模式'}).click();
     }
-    await usageMeter(cell(tokyoTable, 30, 'CPU'), 'CPU', 80.1, 'warning');
-    await usageMeter(cell(tokyoTable, 30, '内存'), '内存', 0, 'normal');
+    state.nodes = state.nodes.filter(n => n.id !== 91);
+    await added.waitFor({state: 'detached'});
+    await usageMeter(cell(tokyoTable, 30, 'CPU'), 'CPU', 80.1);
+    await usageMeter(cell(tokyoTable, 30, '内存'), '内存', 0);
     for (const missing of [cell(tokyoTable, 30, '磁盘'), cell(table, 22, '磁盘'),
       ...['CPU','内存','磁盘'].map(label => cell(table, 23, label))]) {
       assert.equal(await missing.getByRole('meter').count(), 0);
@@ -484,7 +512,7 @@ async function main() {
     const cpuCell = cell(table, 10, 'CPU');
     await until(async () => await cpuCell.getByRole('meter').getAttribute('aria-valuenow') === '90.1',
       'live CPU reading over 90 percent');
-    const liveColor = await usageMeter(cpuCell, 'CPU', 90.1, 'danger');
+    const liveColor = await usageMeter(cpuCell, 'CPU', 90.1);
     assert.ok(liveColor[0] > liveColor[1] && liveColor[0] > liveColor[2], 'live CPU fill should turn red');
     const rows = () => idsOf(table.locator('.el-table__body .status-name [data-server-id]'));
     const sorted = (want, message) => until(async () => JSON.stringify(await rows()) === JSON.stringify(want), message);

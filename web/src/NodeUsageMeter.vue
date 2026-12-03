@@ -8,7 +8,7 @@ const props = defineProps<{
   server: Pick<StatusServer, 'enabled' | 'online' | 'metrics'> & { cpu_cores?: number }
   kind: 'cpu' | 'memory' | 'disk' | 'swap'
   showLabel?: boolean
-  detailsOnHover?: boolean
+  tableCell?: boolean
 }>()
 const track = ref<HTMLElement>()
 const labels = { cpu: 'CPU', memory: '内存', disk: '磁盘', swap: 'Swap' }
@@ -31,7 +31,21 @@ const sample = computed(() => {
     return { percent: percentOf(used, total), detail: capacity(used, total) }
   }
 })
-const hoverDetail = computed(() => props.detailsOnHover && sample.value?.percent != null ? sample.value.detail : '')
+const hoverDetail = computed(() => props.tableCell && sample.value?.percent != null ? sample.value.detail : '')
+
+// Interpolate one fill color for the whole bar. Its width still represents the measurement.
+function mixFill(from: string, to: string, fraction: number) {
+  return `color-mix(in srgb, var(--${from}-fill), var(--${to}-fill) ${fraction * 100}%)`
+}
+const tablePaint = computed(() => {
+  const percent = sample.value?.percent
+  if (!props.tableCell || percent == null) return
+  if (percent <= 60) return { level: 'normal', fill: 'var(--normal-fill)' }
+  if (percent < 80) return { level: 'elevated', fill: mixFill('normal', 'amber', (percent - 60) / 20) }
+  if (percent < 90) return { level: 'warning', fill: mixFill('amber', 'red', (percent - 80) / 10) }
+  if (percent < 95) return { level: 'danger', fill: mixFill('red', 'critical', (percent - 90) / 5) }
+  return { level: 'critical', fill: 'var(--critical-fill)' }
+})
 </script>
 
 <template>
@@ -39,7 +53,8 @@ const hoverDetail = computed(() => props.detailsOnHover && sample.value?.percent
     <span v-if="showLabel" class="usage-label">{{ labels[kind] }}</span>
     <div v-if="sample?.percent != null" ref="track" class="usage-track" role="meter" :aria-label="labels[kind]" :tabindex="hoverDetail ? 0 : undefined"
       aria-valuemin="0" aria-valuemax="100" :aria-valuenow="sample.percent" :aria-valuetext="num(sample.percent) + '%'"
-      :data-level="level(sample.percent)" :class="{ 'resource-track': kind !== 'swap' }">
+      :data-level="tablePaint?.level ?? level(sample.percent)" :class="{ 'resource-track': kind !== 'swap', 'table-track': tableCell }"
+      :style="tablePaint && { '--table-fill': tablePaint.fill }">
       <span class="usage-fill" aria-hidden="true" :style="{ width: sample.percent + '%' }"></span>
       <span class="usage-value">{{ num(sample.percent) }}%</span>
     </div>
@@ -72,16 +87,32 @@ const hoverDetail = computed(() => props.detailsOnHover && sample.value?.percent
   --normal-fill: #bec9d5;
   --warning-fill: #e8bf89;
   --danger-fill: #dfa8ad;
-  background: #edf0f3;
+  --track-bg: #edf0f3;
+  --resource-fill: var(--normal-fill);
+  background: var(--track-bg);
 }
 .dark .status-page .resource-track {
   --normal-fill: #43566b;
   --warning-fill: #795837;
   --danger-fill: #80454e;
-  background: #253244;
+  --track-bg: #253244;
 }
-.status-page .resource-track .usage-fill { background: var(--normal-fill); }
-.status-page .resource-track[data-level="warning"] .usage-fill { background: var(--warning-fill); }
-.status-page .resource-track[data-level="danger"] .usage-fill { background: var(--danger-fill); }
+.status-page .resource-track[data-level="warning"] { --resource-fill: var(--warning-fill); }
+.status-page .resource-track[data-level="danger"] { --resource-fill: var(--danger-fill); }
+.status-page .resource-track .usage-fill { background: var(--table-fill, var(--resource-fill)); }
 .status-page .resource-track .usage-value { padding-inline: 8px; font-size: 13px; }
+.status-page .table-track {
+  --amber-fill: #e8bd87;
+  --red-fill: #fb7275;
+  --critical-fill: #ff3a42;
+  --reading-color: #111c24;
+  background: color-mix(in srgb, var(--track-bg) 84%, var(--table-fill));
+}
+.dark .status-page .table-track {
+  --amber-fill: #87653a;
+  --red-fill: #a74048;
+  --critical-fill: #c9142c;
+  --reading-color: #f4f6f9;
+}
+.status-page .table-track .usage-value { color: var(--reading-color); }
 </style>
