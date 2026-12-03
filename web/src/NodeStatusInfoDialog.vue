@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, bytes, type StatusNode, type StatusServer } from './api'
 import { copyText } from './clipboard'
-import { noteLimit, num, stamp, stateText, terminalHint, updateText, uptimeText } from './node-status'
+import { noteLimit, num, sampleBandwidth, stamp, stateText, terminalHint, updateText, uptimeText } from './node-status'
 import { capacity } from './node-status-units'
 import { shortVersion } from './source-version'
 
@@ -46,7 +46,7 @@ const rows = computed(() => {
     ['磁盘', m?.disk_ready ? capacity(m.disk_used, m.disk_total) : '—'],
     ['进程数', m?.system_ready ? num(m.process_count) : '—'],
     ['网络连接', m?.connections_ready ? `TCP ${num(m.tcp_connections)} · UDP ${num(m.udp_sockets)}` : '—'],
-    ['网速', m?.network_ready ? `↑ ${num(m.tx_mbps)} · ↓ ${num(m.rx_mbps)} Mbps` : '—'],
+    ['网速', m?.network_ready ? `↑ ${sampleBandwidth(m, 'tx_mbps')} · ↓ ${sampleBandwidth(m, 'rx_mbps')}` : '—'],
     ['今日流量（UTC+8）', `↑ ${traffic(s.today_tx_bytes)} · ↓ ${traffic(s.today_rx_bytes)}`],
     ['开机时间', stamp(s.boot_time)],
     ['开机时长', uptimeText(s, props.now)],

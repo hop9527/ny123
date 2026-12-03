@@ -10,5 +10,5 @@ export async function loadSite(){
 export function applyTheme(dark: boolean) {
  document.documentElement.classList.toggle('dark', dark)
  localStorage.setItem('nekopass-theme-v3', dark ? 'dark' : 'light')
- document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#101b2d' : '#eaf2fa')
+ document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#101b2d' : '#ffffff')
 }

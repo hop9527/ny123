@@ -7,8 +7,8 @@ import type { ProbeSeries } from './probe-chart'
 
 defineProps<{ node: ProbeNode; points: ProbeHistoryPoint[]; error?: string; now: number }>()
 const ioSeries: ProbeSeries[] = [
-  { key: 'disk_read', label: '读取', color: '#77b6ff' },
-  { key: 'disk_write', label: '写入', color: '#bd9bff' },
+  { key: 'disk_read', label: '读取', color: 'var(--probe-cpu)' },
+  { key: 'disk_write', label: '写入', color: 'var(--probe-io-write)' },
 ]
 function percent(used?: number, total?: number) {
   return total ? Math.max(0, Math.min(100, Number(used || 0) / total * 100)) : 0

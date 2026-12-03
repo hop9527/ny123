@@ -45,11 +45,12 @@ const server=http.createServer((req,res)=>{
   assert.equal(await card.locator('.el-progress').count(),0,'progress bars should be replaced');
   const chart=card.getByTestId('probe-chart-cpu');
   const pathFor=color=>`[_echarts_instance_] svg path[fill="none"][stroke="${color}"]`;
-  const cpuLine=chart.locator(pathFor('#77b6ff')).first();
-  await page.waitForFunction(selector=>document.querySelector(selector)?.getAttribute('d')?.includes('L'),`[data-node-id="6"] [data-testid="probe-chart-cpu"] ${pathFor('#77b6ff')}`);
+  const cpuPath=pathFor('var(--probe-cpu)');
+  const cpuLine=chart.locator(cpuPath).first();
+  await page.waitForFunction(selector=>document.querySelector(selector)?.getAttribute('d')?.includes('L'),`[data-node-id="6"] [data-testid="probe-chart-cpu"] ${cpuPath}`);
   const original=await cpuLine.getAttribute('d');
   const io=card.getByTestId('probe-chart-io');
-  const readLine=io.locator(pathFor('#77b6ff')).first(),writeLine=io.locator(pathFor('#bd9bff')).first();
+  const readLine=io.locator(cpuPath).first(),writeLine=io.locator(pathFor('var(--probe-io-write)')).first();
   await readLine.waitFor({state:'attached'});await writeLine.waitFor({state:'attached'});
   const originalRead=await readLine.getAttribute('d');
   assert.ok(maxHistory<=4,'history requests exceeded concurrency limit');
@@ -59,7 +60,7 @@ const server=http.createServer((req,res)=>{
   assert.notEqual(await cpuLine.getAttribute('d'),original,'ECharts CPU trend did not update');
   assert.notEqual(await readLine.getAttribute('d'),originalRead,'ECharts I/O trend did not update');
   await card.getByText('资源采样来自服务器 1 / 2',{exact:true}).waitFor();
-  await page.waitForFunction(selector=>document.querySelector(selector)?.getAttribute('d')?.includes('L'),`[data-node-id="6"] [data-testid="probe-chart-cpu"] ${pathFor('#77b6ff')}`);
+  await page.waitForFunction(selector=>document.querySelector(selector)?.getAttribute('d')?.includes('L'),`[data-node-id="6"] [data-testid="probe-chart-cpu"] ${cpuPath}`);
   assert.ok(sampledServers.includes(6),'restored primary server must load its own history');
   assert.equal(historyRequests,9,'charts and duplicate group cards must share one request per sampled machine');
   assert.ok(maxHistory<=4,'history requests exceeded concurrency limit');
@@ -75,6 +76,17 @@ const server=http.createServer((req,res)=>{
   await page.setViewportSize({width:1440,height:1600});
   await page.evaluate(()=>window.scrollTo(0,0));
   await card.screenshot({path:path.resolve(__dirname,'../.local/probe-ui/desktop.png')});
+  const stroke=element=>getComputedStyle(element).stroke;
+  assert.equal(await cpuLine.evaluate(stroke),'rgb(119, 182, 255)','dark CPU trend color');
+  await page.getByRole('button',{name:'切换浅色模式'}).click();
+  for(const [line,label] of [[cpuLine,'.probe-meter-heading strong'],[readLine,'.probe-io-read'],[writeLine,'.probe-io-write']]){
+   const color=await line.evaluate(stroke);
+   assert.equal(color,await card.locator(label).first().evaluate(element=>getComputedStyle(element).color),'legend and series must match');
+   const linear=color.match(/\d+/g).map(c=>Number(c)/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+   const luminance=.2126*linear[0]+.7152*linear[1]+.0722*linear[2];
+   assert.ok(1.05/(luminance+.05)>=4.5,'light-theme chart labels must be readable on the white card');
+  }
+  await card.screenshot({path:path.resolve(__dirname,'../.local/probe-ui/desktop-light.png')});
   await page.mouse.move(0,0);await page.setViewportSize({width:390,height:1600});
   await page.waitForFunction(()=>document.querySelector('.sidebar').getBoundingClientRect().right<=1);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'mobile overflow');

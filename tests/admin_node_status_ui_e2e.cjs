@@ -34,7 +34,7 @@ function inventory() {
       server(12, '东京 1', {...offline, primary: true, bound: false, hostname: '', last_seen: null, probe_received_at: null, agent_version: '',
         protocol_version: 0, update_supported: false, terminal_supported: false, arch: '', platform: '', kernel: '', cpu_cores: 0}),
       server(30, 'tokyo-2', {agent_version: 'v1.8.0', protocol_version: 41, update_supported: false, terminal_supported: false, peer_ip: '198.51.100.30',
-        metrics: {...metrics(), cpu_percent: 80.1, memory_used: 0, disk_total: 0, disk_used: 0}}),
+        metrics: {...metrics(), tx_mbps: 1250, rx_mbps: 0.25, cpu_percent: 80.1, memory_used: 0, disk_total: 0, disk_used: 0}}),
     ]},
   ];
 }
@@ -226,7 +226,8 @@ async function main() {
     assert.equal(await controls.getByRole('button', {name: '刷新', exact: true}).count(), 0);
     assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24]);
     await bandwidth(hk, '5 Mbps', '3 Mbps');
-    await bandwidth(tokyo, '2.5 Mbps', '1.5 Mbps');
+    await bandwidth(tokyo, '1.25 Gbps', '250 kbps');
+    await tokyo.locator('article[data-server-id="30"]').getByText('↑ 1.25 Gbps · ↓ 250 kbps', {exact: true}).waitFor();
     const settings = page.getByRole('dialog', {name: '状态页设置'});
     const setIntervals = async ms => {
       await page.getByRole('button', {name: '设置'}).click();
@@ -274,6 +275,9 @@ async function main() {
     assert.equal(await hkToggle.getAttribute('aria-expanded'), 'false', 'a group stays collapsed when moved');
     assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24], 'moving a group preserves server order');
     const [firstHK, secondHK, offlineHK, disabledHK] = state.nodes[0].servers;
+    firstHK.metrics.tx_mbps = 700;
+    secondHK.metrics.tx_mbps = 300;
+    await bandwidth(hk, '1 Gbps', '3 Mbps');
     firstHK.metrics.tx_mbps = 8.25;
     delete firstHK.metrics.rx_mbps;
     secondHK.metrics.network_ready = false;
@@ -281,7 +285,7 @@ async function main() {
     disabledHK.metrics = metrics();
     disabledHK.online = true;
     await bandwidth(hk, '8.25 Mbps', '0 Mbps');
-    await bandwidth(tokyo, '2.5 Mbps', '1.5 Mbps');
+    await bandwidth(tokyo, '1.25 Gbps', '250 kbps');
     delete firstHK.metrics.tx_mbps;
     await bandwidth(hk, '0 Mbps', '0 Mbps');
     firstHK.metrics.network_ready = false;
@@ -447,6 +451,9 @@ async function main() {
       await hoverDetails(resource.getByRole('meter', {name: label}), detail);
     }
     const tokyoTable = tokyo.locator('.el-table.status-table');
+    await cell(tokyoTable, 30, '速率').getByText('↑ 1.25 Gbps', {exact: true}).waitFor();
+    await cell(tokyoTable, 30, '速率').getByText('↓ 250 kbps', {exact: true}).waitFor();
+    await cell(table, 23, '速率').getByText('↓ —', {exact: true}).waitFor();
     await usageMeter(cell(tokyoTable, 30, 'CPU'), 'CPU', 80.1, 'warning');
     await usageMeter(cell(tokyoTable, 30, '内存'), '内存', 0, 'normal');
     for (const missing of [cell(tokyoTable, 30, '磁盘'), cell(table, 22, '磁盘'),
@@ -528,7 +535,7 @@ async function main() {
     // Details and a note kept only in this browser; the note can title the server.
     await hk.getByRole('button', {name: 'hk-edge-2 的信息与本地备注'}).click();
     const info = page.getByRole('dialog', {name: '服务器信息 · hk-edge-2'});
-    for (const text of ['Debian GNU/Linux 12 (bookworm)', '6.1.0-27-amd64', '2001:db8::2', '等待升级', '4 核 · 使用 12.5%', '99']) {
+    for (const text of ['Debian GNU/Linux 12 (bookworm)', '6.1.0-27-amd64', '2001:db8::2', '等待升级', '4 核 · 使用 12.5%', '99', '↑ 2.5 Mbps · ↓ 1.5 Mbps']) {
       await info.getByText(text, {exact: true}).first().waitFor();
     }
     await info.getByRole('textbox', {name: '本地备注'}).fill('备用线路');

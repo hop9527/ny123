@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { bytes, type StatusNode, type StatusServer } from './api'
 import NodeStatusActions from './NodeStatusActions.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
-import { exitIP, num, shortStamp, stamp, stateClass, stateText, uptimeText } from './node-status'
+import { exitIP, num, sampleBandwidth, shortStamp, stamp, stateClass, stateText, uptimeText } from './node-status'
 import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; server: StatusServer; title: string; subtitle: string; note: string
@@ -33,7 +33,7 @@ const traffic = (v: number | null) => v == null ? '—' : bytes(v)
       <NodeUsageMeter v-for="kind in resources" :key="kind" :server="server" :kind="kind" show-label />
     </div>
     <dl class="status-facts">
-      <div class="wide"><dt>网速</dt><dd>{{ m?.network_ready ? `↑ ${num(m.tx_mbps)} · ↓ ${num(m.rx_mbps)} Mbps` : '—' }}</dd></div>
+      <div class="wide"><dt>网速</dt><dd>{{ m?.network_ready ? `↑ ${sampleBandwidth(m, 'tx_mbps')} · ↓ ${sampleBandwidth(m, 'rx_mbps')}` : '—' }}</dd></div>
       <div class="wide"><dt>今日流量</dt><dd>↑ {{ traffic(server.today_tx_bytes) }} · ↓ {{ traffic(server.today_rx_bytes) }}</dd></div>
       <div><dt>连接</dt><dd>{{ m?.connections_ready ? `TCP ${num(m.tcp_connections)} · UDP ${num(m.udp_sockets)}` : '—' }}</dd></div>
       <div><dt>进程</dt><dd>{{ m?.system_ready ? num(m.process_count) : '—' }}</dd></div>

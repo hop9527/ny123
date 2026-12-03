@@ -3,7 +3,7 @@ import {computed} from 'vue'
 import type {ProbeHistoryPoint} from './api'
 import ProbeTrend from './ProbeTrend.vue'
 const props=defineProps<{points:ProbeHistoryPoint[];kind:'cpu'|'memory'|'disk';label:string;value:number;ready:boolean;detail?:string;error?:string}>()
-const accent=computed(()=>({cpu:'#77b6ff',memory:'#b69bff',disk:'#65d8b0'})[props.kind])
+const accent=computed(()=>`var(--probe-${props.kind})`)
 const series=computed(()=>[{key:props.kind,label:props.label,color:accent.value}])
 </script>
 <template>

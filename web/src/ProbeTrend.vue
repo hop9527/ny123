@@ -52,8 +52,9 @@ const option = computed<EChartsOption>(() => ({
     id: line.key, name: line.label, type: 'line', data: line.data,
     encode: { x: 0, y: 1, tooltip: [1] }, connectNulls: false,
     symbol: 'circle', symbolSize: 3, showSymbol: true,
-    itemStyle: { color: line.color }, lineStyle: { width: 1.8 },
-    areaStyle: props.percentage ? { opacity: .12 } : undefined,
+    itemStyle: { color: line.color }, lineStyle: { color: line.color, width: 1.8 },
+    areaStyle: props.percentage ? { color: line.color, opacity: .12 } : undefined,
+    emphasis: { lineStyle: { color: line.color }, itemStyle: { color: line.color }, areaStyle: { color: line.color } },
   })),
 }))
 </script>

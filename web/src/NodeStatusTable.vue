@@ -3,7 +3,7 @@ import { bytes, type StatusNode, type StatusServer } from './api'
 import NodeStatusActions from './NodeStatusActions.vue'
 import NodeStatusCellText from './NodeStatusCellText.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
-import { exitIP, num, shortStamp, stamp, stateClass, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
+import { exitIP, sampleBandwidth, shortStamp, stamp, stateClass, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
 import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; drag: Reorder; compact: boolean }>()
@@ -62,8 +62,8 @@ function dropRow(event: DragEvent) {
     </el-table-column>
     <el-table-column label="速率" min-width="120">
       <template #default="{ row }">
-        <NodeStatusCellText :primary="`↑ ${row.server.metrics?.network_ready ? num(row.server.metrics.tx_mbps) : '—'}`" primary-title="上传"
-          :secondary="`↓ ${row.server.metrics?.network_ready ? num(row.server.metrics.rx_mbps) : '—'} Mbps`" secondary-title="下载" />
+        <NodeStatusCellText :primary="`↑ ${sampleBandwidth(row.server.metrics, 'tx_mbps')}`" primary-title="上传"
+          :secondary="`↓ ${sampleBandwidth(row.server.metrics, 'rx_mbps')}`" secondary-title="下载" />
       </template>
     </el-table-column>
     <el-table-column label="开机时长" min-width="128">

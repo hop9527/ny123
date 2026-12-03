@@ -9,6 +9,74 @@ import (
 	"testing"
 )
 
+func TestAdminNodeTrafficAndOnlineDevices(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+	add := func(parent any, enabled, online bool) int64 {
+		t.Helper()
+		var id int64
+		err := f.p.QueryRow(ctx, `INSERT INTO nodes(name,token_hash,parent_node_id,enabled,last_seen)
+			VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() ELSE now()-interval '1 hour' END) RETURNING id`,
+			Secret(), Secret(), parent, enabled, online).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", id) })
+		return id
+	}
+	parent := add(nil, true, true)
+	live := add(parent, true, true)
+	offline := add(parent, true, false)
+	disabled := add(parent, false, true)
+	empty := add(nil, true, false)
+	unmeasured := add(nil, false, false)
+	add(unmeasured, true, true)
+	_, err := f.p.Exec(ctx, `INSERT INTO node_probe_counters(node_id,boot_id,sampled_at,received_at,counters)
+		SELECT id,'boot',1,now(),'{}' FROM nodes WHERE id=ANY($1)`, []int64{parent, live, offline, disabled, empty})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One row per server today, plus another day on the same server. Offline
+	// and disabled machines still contribute the bytes observed today.
+	_, err = f.p.Exec(ctx, `INSERT INTO node_probe_traffic_daily(node_id,day,rx_bytes,tx_bytes)
+		SELECT node_id,(now() AT TIME ZONE 'Asia/Shanghai')::date-age,rx,tx FROM (VALUES
+		($1::bigint,0,10,20),($2::bigint,0,30,40),($3::bigint,0,50,60),
+		($4::bigint,0,70,80),($1::bigint,1,300,500)) v(node_id,age,rx,tx)`, parent, live, offline, disabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.request(f.admin, "admin/nodes", "GET", nil)
+	securityStatus(t, w, 200)
+	type counts struct {
+		ID      int64
+		Traffic json.RawMessage `json:"today_traffic_bytes"`
+		Online  int             `json:"online_server_count"`
+		Servers int             `json:"server_count"`
+	}
+	var rows []counts
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[int64]counts)
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	for _, expected := range []struct {
+		id      int64
+		traffic string
+		online  int
+		servers int
+	}{{parent, "360", 2, 4}, {empty, "0", 0, 1}, {unmeasured, "null", 0, 2}} {
+		row := byID[expected.id]
+		if row.Online != expected.online || row.Servers != expected.servers || string(row.Traffic) != expected.traffic {
+			t.Errorf("node %d: got online=%d servers=%d traffic=%s, want %+v", expected.id, row.Online, row.Servers, row.Traffic, expected)
+		}
+	}
+	if _, ok := byID[live]; ok {
+		t.Fatal("physical member appeared as an independent logical node")
+	}
+}
+
 func TestNodeServerMembershipLifecycle(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := t.Context()

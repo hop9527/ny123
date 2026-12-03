@@ -200,6 +200,27 @@ export function num(v?: number) {
   return number.format(v ?? 0)
 }
 
+const rateUnits = [
+  { unit: 'Tbps', mbps: 1e6 },
+  { unit: 'Gbps', mbps: 1000 },
+  { unit: 'Mbps', mbps: 1 },
+  { unit: 'kbps', mbps: 1e-3 },
+  { unit: 'bps', mbps: 1e-6 },
+]
+
+export function bandwidthParts(mbps: number | null) {
+  if (mbps === null || !Number.isFinite(mbps) || mbps < 0) return { value: '—', unit: '' }
+  if (mbps === 0) return { value: '0', unit: 'Mbps' }
+  const scale = rateUnits.find(scale => mbps >= scale.mbps) ?? rateUnits[rateUnits.length - 1]
+  return { value: num(mbps / scale.mbps), unit: scale.unit }
+}
+
+export function sampleBandwidth(metrics: StatusServer['metrics'], direction: 'tx_mbps' | 'rx_mbps') {
+  // A valid network sample omits a direction when its rate is zero.
+  const { value, unit } = bandwidthParts(metrics?.network_ready ? metrics[direction] ?? 0 : null)
+  return unit ? `${value} ${unit}` : value
+}
+
 export function percentOf(used?: number, total?: number) {
   return total ? Math.max(0, Math.min(100, (used ?? 0) / total * 100)) : 0
 }
