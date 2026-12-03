@@ -1,17 +1,14 @@
 <script setup lang="ts">
 import { bytes, type StatusNode, type StatusServer } from './api'
 import NodeStatusActions from './NodeStatusActions.vue'
-import { exitIP, level, num, percentOf, shortStamp, stamp, stateClass, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
-import { capacity } from './node-status-units'
+import NodeUsageMeter from './NodeUsageMeter.vue'
+import { exitIP, num, shortStamp, stamp, stateClass, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
 import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; drag: Reorder }>()
 const emit = defineEmits<{ weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
 const traffic = (v: number | null) => v == null ? '—' : bytes(v)
-const percent = (s: StatusServer, kind: 'memory' | 'disk') => {
-  const m = s.metrics
-  return kind === 'memory' ? percentOf(m?.memory_used, m?.memory_total) : percentOf(m?.disk_used, m?.disk_total)
-}
+const resources = ['cpu', 'memory', 'disk'] as const
 </script>
 
 <template>
@@ -19,8 +16,9 @@ const percent = (s: StatusServer, kind: 'memory' | 'disk') => {
     <table class="status-table">
       <thead>
         <tr>
-          <th scope="col" class="status-name">服务器</th><th scope="col">状态</th><th scope="col">v4 / v6</th><th scope="col">出口 IP</th>
-          <th scope="col">速率</th><th scope="col">开机时长</th><th scope="col">今日流量</th><th scope="col">存储</th><th scope="col">信息</th>
+          <th scope="col" class="status-name">服务器</th><th scope="col">状态</th>
+          <th scope="col">CPU</th><th scope="col">内存</th><th scope="col">磁盘</th>
+          <th scope="col">v4 / v6</th><th scope="col">出口 IP</th><th scope="col">速率</th><th scope="col">开机时长</th><th scope="col">今日流量</th><th scope="col">信息</th>
           <th scope="col">调整顺序</th><th scope="col" class="status-action-cell">操作</th>
         </tr>
       </thead>
@@ -33,10 +31,10 @@ const percent = (s: StatusServer, kind: 'memory' | 'disk') => {
           </th>
           <td>
             <span class="status-state" :class="stateClass(row.server)">{{ stateText(row.server) }}</span>
-            <small v-if="row.server.metrics?.cpu_ready || row.server.metrics?.memory_ready">
-              CPU {{ row.server.metrics?.cpu_ready ? num(row.server.metrics.cpu_percent) + '%' : '—' }} · 内存 {{ row.server.metrics?.memory_ready ? num(percent(row.server, 'memory')) + '%' : '—' }}
-            </small>
-            <small v-else-if="row.server.enabled && row.server.online">{{ row.server.probe_received_at ? '采样已过期' : '等待采样' }}</small>
+            <small v-if="!row.server.metrics && row.server.enabled && row.server.online">{{ row.server.probe_received_at ? '采样已过期' : '等待采样' }}</small>
+          </td>
+          <td v-for="kind in resources" :key="kind" class="status-resource">
+            <NodeUsageMeter :server="row.server" :kind="kind" />
           </td>
           <td>
             <span class="status-family" :class="{ on: !!row.server.reported_ipv4 }" :title="row.server.reported_ipv4 || '未上报 IPv4'">v4</span>
@@ -61,13 +59,6 @@ const percent = (s: StatusServer, kind: 'memory' | 'disk') => {
           <td>
             <span title="今日上传（UTC+8）">↑ {{ traffic(row.server.today_tx_bytes) }}</span>
             <small title="今日下载（UTC+8）">↓ {{ traffic(row.server.today_rx_bytes) }}</small>
-          </td>
-          <td>
-            <template v-if="row.server.metrics?.disk_ready">
-              <span :class="level(percent(row.server, 'disk'))">{{ num(percent(row.server, 'disk')) }}%</span>
-              <small>{{ capacity(row.server.metrics.disk_used, row.server.metrics.disk_total) }}</small>
-            </template>
-            <template v-else>—</template>
           </td>
           <td class="status-info">
             <button type="button" class="status-info-open" title="信息 / 本地备注" :aria-label="`${row.title} 的信息与本地备注`" @click="emit('info', row.server)">信息</button>
@@ -117,8 +108,7 @@ const percent = (s: StatusServer, kind: 'memory' | 'disk') => {
 .status-info-open { margin-right: 8px; padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--el-color-primary); cursor: pointer; }
 .status-info-open:hover { text-decoration: underline; }
 .status-table :deep(.status-actions) { flex-wrap: nowrap; }
-.warning { color: var(--el-color-warning); }
-.danger { color: var(--el-color-danger); }
+.status-resource { min-width: 115px; }
 @media (max-width: 800px) {
   .status-name { position: static; }
   .status-table :deep(.status-actions) { display: grid; grid-template-columns: repeat(2, max-content); justify-items: start; gap: 2px 8px; }

@@ -2,24 +2,15 @@
 import { computed } from 'vue'
 import { bytes, type StatusNode, type StatusServer } from './api'
 import NodeStatusActions from './NodeStatusActions.vue'
-import { exitIP, level, num, percentOf, shortStamp, stamp, stateClass, stateText, uptimeText } from './node-status'
-import { capacity } from './node-status-units'
+import NodeUsageMeter from './NodeUsageMeter.vue'
+import { exitIP, num, shortStamp, stamp, stateClass, stateText, uptimeText } from './node-status'
 import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; server: StatusServer; title: string; subtitle: string; note: string
   manual: boolean; first: boolean; last: boolean; busy: boolean; now: number }>()
 const emit = defineEmits<{ weight: []; info: []; upgrade: []; remove: []; move: [delta: number] }>()
 const m = computed(() => props.server.metrics)
-const meters = computed(() => {
-  const p = m.value
-  return [
-    { label: 'CPU', ready: !!p?.cpu_ready, percent: p?.cpu_percent ?? 0, detail: p?.cpu_ready && props.server.cpu_cores ? `${props.server.cpu_cores} 核` : '' },
-    { label: '内存', ready: !!p?.memory_ready, percent: percentOf(p?.memory_used, p?.memory_total), detail: p?.memory_ready ? capacity(p.memory_used, p.memory_total) : '' },
-    { label: '磁盘', ready: !!p?.disk_ready, percent: percentOf(p?.disk_used, p?.disk_total), detail: p?.disk_ready ? capacity(p.disk_used, p.disk_total) : '' },
-    { label: 'Swap', ready: !!p?.system_ready && !!p.swap_total, percent: percentOf(p?.swap_used, p?.swap_total),
-      detail: p?.system_ready ? (p.swap_total ? capacity(p.swap_used, p.swap_total) : '未启用') : '' },
-  ]
-})
+const resources = ['cpu', 'memory', 'disk', 'swap'] as const
 const traffic = (v: number | null) => v == null ? '—' : bytes(v)
 </script>
 
@@ -39,11 +30,7 @@ const traffic = (v: number | null) => v == null ? '—' : bytes(v)
     </header>
     <p v-if="note && note !== title" class="status-note" title="本地备注">{{ note }}</p>
     <div class="status-meters">
-      <div v-for="meter in meters" :key="meter.label" class="status-meter">
-        <div><span>{{ meter.label }}</span><strong>{{ meter.ready ? num(meter.percent) + '%' : '—' }}</strong></div>
-        <span class="status-bar" :class="level(meter.percent)"><i :style="{ width: (meter.ready ? meter.percent : 0) + '%' }"></i></span>
-        <small>{{ meter.detail || ' ' }}</small>
-      </div>
+      <NodeUsageMeter v-for="kind in resources" :key="kind" :server="server" :kind="kind" show-label />
     </div>
     <dl class="status-facts">
       <div class="wide"><dt>网速</dt><dd>{{ m?.network_ready ? `↑ ${num(m.tx_mbps)} · ↓ ${num(m.rx_mbps)} Mbps` : '—' }}</dd></div>
@@ -81,14 +68,6 @@ const traffic = (v: number | null) => v == null ? '—' : bytes(v)
 .status-move button { width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
 .status-move button:disabled { opacity: .4; cursor: default; }
 .status-meters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
-.status-meter > div { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; }
-.status-meter > div span, .status-meter small { color: var(--muted); }
-.status-meter strong { font-weight: 550; font-variant-numeric: tabular-nums; }
-.status-meter small { display: block; margin-top: 4px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.status-bar { display: block; height: 5px; border-radius: 3px; background: var(--el-fill-color-light); overflow: hidden; }
-.status-bar i { display: block; height: 100%; border-radius: 3px; background: var(--el-color-primary); transition: width .4s; }
-.status-bar.warning i { background: var(--el-color-warning); }
-.status-bar.danger i { background: var(--el-color-danger); }
 .status-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; margin: 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; }
 .status-facts > div { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
 .status-facts > .wide { grid-column: 1 / -1; }

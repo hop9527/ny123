@@ -23,15 +23,18 @@ const offline = {online: false, metrics: null, boot_time: null};
 function inventory() {
   return [
     {id: 10, name: '香港出口', enabled: true, ingress_enabled: false, tunnel_exit_enabled: true, servers: [
-      server(10, 'hk-edge-1', {primary: true, weight: 2, terminal: true, reported_ipv4: '203.0.113.10', boot_time: iso(now - 9 * 86400e3)}),
-      server(22, 'hk-edge-2', {weight: 4, terminal_supported: false, reported_ipv4: '203.0.113.2', reported_ipv6: '2001:db8::2', boot_time: iso(now - 86400e3)}),
+      server(10, 'hk-edge-1', {primary: true, weight: 2, terminal: true, reported_ipv4: '203.0.113.10', boot_time: iso(now - 9 * 86400e3),
+        metrics: {...metrics(), cpu_percent: 80, memory_total: 100e9, memory_used: 90e9, disk_used: 91e9}}),
+      server(22, 'hk-edge-2', {weight: 4, terminal_supported: false, reported_ipv4: '203.0.113.2', reported_ipv6: '2001:db8::2', boot_time: iso(now - 86400e3),
+        metrics: {...metrics(), disk_ready: false}}),
       server(23, 'hk-edge-3', {...offline, weight: 0, deletable: true, reported_ipv6: '2001:db8::1', last_seen: iso(now - 600e3)}),
       server(24, 'hk-edge-4', {...offline, enabled: false, deletable: true}),
     ]},
     {id: 12, name: '东京入口', enabled: true, ingress_enabled: true, tunnel_exit_enabled: false, servers: [
       server(12, '东京 1', {...offline, primary: true, bound: false, hostname: '', last_seen: null, probe_received_at: null, agent_version: '',
         protocol_version: 0, update_supported: false, terminal_supported: false, arch: '', platform: '', kernel: '', cpu_cores: 0}),
-      server(30, 'tokyo-2', {agent_version: 'v1.8.0', protocol_version: 41, update_supported: false, terminal_supported: false, peer_ip: '198.51.100.30'}),
+      server(30, 'tokyo-2', {agent_version: 'v1.8.0', protocol_version: 41, update_supported: false, terminal_supported: false, peer_ip: '198.51.100.30',
+        metrics: {...metrics(), cpu_percent: 80.1, memory_used: 0, disk_total: 0, disk_used: 0}}),
     ]},
   ];
 }
@@ -126,6 +129,25 @@ const section = (page, name) => page.locator('section.status-node').filter({has:
 const idsOf = locator => locator.evaluateAll(els => els.map(e => Number(e.dataset.serverId)));
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
+async function usageMeter(container, label, value, level) {
+  const meter = container.getByRole('meter', {name: label, exact: true});
+  await meter.waitFor();
+  assert.equal(await meter.getAttribute('aria-valuenow'), String(value));
+  assert.equal(await meter.getAttribute('data-level'), level);
+  await meter.getByText(value + '%', {exact: true}).waitFor();
+  const fill = meter.locator('.usage-fill');
+  await until(() => fill.evaluate((bar, percent) => {
+    const width = bar.parentElement.getBoundingClientRect().width;
+    return width > 0 && Math.abs(bar.getBoundingClientRect().width - width * percent / 100) < 1;
+  }, value), label + ' fill width at ' + value + '%');
+  return fill.evaluate(fill => {
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.fillStyle = getComputedStyle(fill).backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    return [...ctx.getImageData(0, 0, 1, 1).data];
+  });
+}
+
 async function choose(page, combobox, option) {
   await page.locator('.el-select').filter({has: page.getByRole('combobox', {name: combobox})}).click();
   await page.getByRole('option', {name: option, exact: true}).click();
@@ -152,6 +174,17 @@ async function main() {
     const {page, state, errors} = await openPage(browser);
     const hk = section(page, '香港出口'), tokyo = section(page, '东京入口');
     await hk.locator('article.status-card').first().waitFor();
+    const primaryCard = hk.locator('article[data-server-id="10"]');
+    const cardColors = [
+      await usageMeter(primaryCard, 'CPU', 80, 'normal'),
+      await usageMeter(primaryCard, '内存', 90, 'warning'),
+      await usageMeter(primaryCard, '磁盘', 91, 'danger'),
+    ];
+    assert.equal(new Set(cardColors.map(c => c.join(','))).size, 3, 'each usage tier needs a distinct fill');
+    const [, warning, danger] = cardColors;
+    assert.ok(warning[0] > warning[2] && warning[1] > warning[2] && warning[3] > 0, 'warning fill should be orange');
+    assert.ok(danger[0] > danger[1] && danger[0] > danger[2] && danger[3] > 0, 'critical fill should be red');
+    assert.ok(warning[1] / warning[0] > danger[1] / danger[0]);
     // Live data comes over the WebSocket; nothing polls.
     await page.getByRole('status').filter({hasText: '实时连接'}).waitFor();
     assert.ok(state.pulls >= 1 && state.gets === 0, `pulls ${state.pulls}, GETs ${state.gets}`);
@@ -260,9 +293,31 @@ async function main() {
     await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
     const table = hk.getByRole('table');
     await table.waitFor();
-    for (const name of ['调整顺序', '服务器', '状态', 'v4 / v6', '出口 IP', '速率', '开机时长', '今日流量', '存储', '操作', '信息']) {
+    for (const name of ['调整顺序', '服务器', '状态', 'CPU', '内存', '磁盘', 'v4 / v6', '出口 IP', '速率', '开机时长', '今日流量', '操作', '信息']) {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
+    const headers = await table.getByRole('columnheader').allTextContents();
+    const cell = (nodeTable, id, label) => nodeTable.locator(`tr[data-server-id="${id}"] > *`).nth(headers.indexOf(label));
+    const tableColors = [
+      await usageMeter(cell(table, 10, 'CPU'), 'CPU', 80, 'normal'),
+      await usageMeter(cell(table, 10, '内存'), '内存', 90, 'warning'),
+      await usageMeter(cell(table, 10, '磁盘'), '磁盘', 91, 'danger'),
+    ];
+    assert.deepEqual(tableColors, cardColors);
+    const tokyoTable = tokyo.getByRole('table');
+    await usageMeter(cell(tokyoTable, 30, 'CPU'), 'CPU', 80.1, 'warning');
+    await usageMeter(cell(tokyoTable, 30, '内存'), '内存', 0, 'normal');
+    for (const missing of [cell(tokyoTable, 30, '磁盘'), cell(table, 22, '磁盘'),
+      ...['CPU','内存','磁盘'].map(label => cell(table, 23, label))]) {
+      assert.equal(await missing.getByRole('meter').count(), 0);
+      assert.equal((await missing.innerText()).trim(), '—');
+    }
+    state.nodes[0].servers[0].metrics.cpu_percent = 90.1;
+    const cpuCell = cell(table, 10, 'CPU');
+    await until(async () => await cpuCell.getByRole('meter').getAttribute('aria-valuenow') === '90.1',
+      'live CPU reading over 90 percent');
+    const liveColor = await usageMeter(cpuCell, 'CPU', 90.1, 'danger');
+    assert.ok(liveColor[0] > liveColor[1] && liveColor[0] > liveColor[2], 'live CPU fill should turn red');
     const rows = () => idsOf(hk.locator('tbody tr'));
     const sorted = (want, message) => until(async () => JSON.stringify(await rows()) === JSON.stringify(want), message);
     assert.deepEqual(await rows(), [10, 22, 23, 24]);

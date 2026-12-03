@@ -1,0 +1,64 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { StatusServer } from './api'
+import { level, num, percentOf } from './node-status'
+import { capacity } from './node-status-units'
+
+const props = defineProps<{
+  server: StatusServer
+  kind: 'cpu' | 'memory' | 'disk' | 'swap'
+  showLabel?: boolean
+}>()
+const labels = { cpu: 'CPU', memory: '内存', disk: '磁盘', swap: 'Swap' }
+const sample = computed(() => {
+  const { server, kind } = props
+  const p = server.metrics
+  if (!server.enabled || !server.online || !p) return
+  if (kind === 'cpu') {
+    const percent = p.cpu_percent ?? 0
+    if (p.cpu_ready && Number.isFinite(percent) && percent >= 0) {
+      return { percent: Math.min(percent, 100), detail: server.cpu_cores ? `${server.cpu_cores} 核` : '' }
+    }
+    return
+  }
+  if (!(kind === 'swap' ? p.system_ready : p[`${kind}_ready`])) return
+  const total = p[`${kind}_total`]
+  const used = p[`${kind}_used`] ?? 0
+  if (kind === 'swap' && (total ?? 0) === 0) return { detail: '未启用' }
+  if (total && total > 0 && Number.isFinite(total) && used >= 0 && Number.isFinite(used)) {
+    return { percent: percentOf(used, total), detail: capacity(used, total) }
+  }
+})
+</script>
+
+<template>
+  <div class="usage-meter">
+    <span v-if="showLabel" class="usage-label">{{ labels[kind] }}</span>
+    <div v-if="sample?.percent != null" class="usage-track" role="meter" :aria-label="labels[kind]"
+      aria-valuemin="0" aria-valuemax="100" :aria-valuenow="sample.percent" :aria-valuetext="num(sample.percent) + '%'"
+      :data-level="level(sample.percent)">
+      <span class="usage-fill" aria-hidden="true" :style="{ width: sample.percent + '%' }"></span>
+      <span class="usage-value">{{ num(sample.percent) }}%</span>
+    </div>
+    <span v-else class="usage-empty">—</span>
+    <small v-if="sample?.detail" class="usage-detail">{{ sample.detail }}</small>
+  </div>
+</template>
+
+<style scoped>
+.usage-meter { min-width: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.usage-label, .usage-detail { display: block; color: var(--muted); }
+.usage-label { margin-bottom: 5px; }
+.usage-detail { margin-top: 4px; font-size: 11px; white-space: nowrap; }
+.usage-track {
+  --accent: #16856b;
+  --strength: 34%;
+  position: relative; overflow: hidden; isolation: isolate; height: 22px; border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.usage-track[data-level="warning"] { --accent: #ec8619; --strength: 54%; }
+.usage-track[data-level="danger"] { --accent: #e94b51; --strength: 66%; }
+.usage-fill { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) var(--strength), var(--surface)); transition: width .25s; }
+.usage-value { position: relative; display: block; padding-inline: 7px; color: var(--el-text-color-primary); font-weight: 600; line-height: 22px; text-align: right; }
+.usage-empty { color: var(--muted); line-height: 22px; }
+</style>

@@ -266,7 +266,7 @@ export function uptimeText(s: StatusServer, now = Date.now()) {
 }
 
 export function level(percent: number) {
-  return percent >= 90 ? 'danger' : percent >= 70 ? 'warning' : ''
+  return percent > 90 ? 'danger' : percent > 80 ? 'warning' : 'normal'
 }
 
 export type StatusRow = { server: StatusServer; title: string; subtitle: string; note: string }
