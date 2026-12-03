@@ -11,7 +11,6 @@ import (
 
 	"github.com/nekopass/nekopass/internal/ddns"
 	pb "github.com/nekopass/nekopass/internal/protocol"
-	"github.com/phuslu/iploc"
 	"google.golang.org/grpc/peer"
 )
 
@@ -124,18 +123,16 @@ func observedStatusIP(value string) string {
 	return ip.String()
 }
 
-// Use observed addresses of this server, in the same order as the status
-// page's exit IP. Configured forwarding endpoints may point to other hosts.
-func statusCountryCode(member *statusServer) string {
+// Prefer the server's own reported exit address. Multiple servers can share
+// a control connection IP, and configured forwarding endpoints can be remote.
+func statusCountryIP(member *statusServer) netip.Addr {
 	for _, raw := range [...]string{member.ReportedIPv4, member.ReportedIPv6, member.PeerIP} {
 		ip, err := netip.ParseAddr(raw)
-		if err == nil && ddns.DefaultConfig().AllowsAddress(ip, ip.Is6()) {
-			if country := iploc.IPCountry(ip); country != "" && country != "ZZ" {
-				return country
-			}
+		if err == nil && publicCountryIP(ip) {
+			return ip.Unmap()
 		}
 	}
-	return ""
+	return netip.Addr{}
 }
 
 func configuredStatusAddress(value string) string {
@@ -198,7 +195,9 @@ func (s *Server) loadNodeStatus(ctx context.Context) ([]statusNode, error) {
 		if ip, ok := s.statusPeers.Load(member.ID); ok {
 			member.PeerIP = *ip.(*string)
 		}
-		member.CountryCode = statusCountryCode(&member)
+		if ip := statusCountryIP(&member); ip.IsValid() {
+			member.CountryCode = s.statusCountries.country(ip)
+		}
 		if len(nodes) == 0 || nodes[len(nodes)-1].ID != node.ID {
 			nodes = append(nodes, node)
 		}

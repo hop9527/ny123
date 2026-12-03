@@ -153,7 +153,7 @@ python scripts/check-public.py
 
 ## 鸣谢
 
-节点状态页在本地用 IP2Location LITE DB1 判断公网 IP 所在的国家或地区，旗帜图标来自 flag-icons。[数据来源与许可](web/public/assets/node-country-notices.html)
+节点状态页由面板向 IPinfo 查询服务器公网 IP 的国家或地区。成功结果缓存 7 天；查询失败时优先沿用上次成功的结果，没有记录时使用本地 IP2Location LITE DB1。旗帜图标来自 flag-icons。[IPinfo](https://ipinfo.io/) · [数据来源与许可](web/public/assets/node-country-notices.html)
 
 此软件的设计参考了多个开源项目：
 

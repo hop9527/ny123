@@ -118,7 +118,7 @@ func run() error {
 	if err = store.CheckSchema(ctx, p); err != nil {
 		return err
 	}
-	server := control.New(p)
+	server := control.NewWithContext(ctx, p)
 	updateDir := os.Getenv("NEKOPASS_PANEL_UPDATE_DIR")
 	if updateDir == "" {
 		updateDir = "/var/lib/nekopass"

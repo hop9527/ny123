@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -24,20 +25,25 @@ const statusTestProbe = `{"sampled_at":1764680000,"uptime_seconds":3600,"uptime_
 	"arch":"arm64","platform":"Debian GNU/Linux 12 (bookworm)","kernel":"6.1.0-nekopass-test","cpu_model":"Neoverse N1","cpu_cores":4,
 	"process_count":123,"swap_total":2048,"swap_used":1024,"system_ready":true}`
 
-func TestStatusCountryCode(t *testing.T) {
+func TestStatusCountryIP(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		member statusServer
 		want   string
 	}{
-		{"reported IPv4", statusServer{ReportedIPv4: "8.8.8.8", PeerIP: "168.95.1.1"}, "US"},
-		{"reported IPv6", statusServer{ReportedIPv4: "10.0.0.1", ReportedIPv6: "2001:4860:4860::8888"}, "US"},
-		{"unlocated address falls back to peer", statusServer{ReportedIPv4: "192.0.2.1", PeerIP: "168.95.1.1"}, "TW"},
+		{"reported IPv4 before shared peer", statusServer{ReportedIPv4: "8.8.8.8", PeerIP: "1.1.1.1"}, "8.8.8.8"},
+		{"reported IPv6 before shared peer", statusServer{ReportedIPv4: "10.0.0.1", ReportedIPv6: "2001:4860:4860::8888", PeerIP: "1.1.1.1"}, "2001:4860:4860::8888"},
+		{"documentation address falls back to peer", statusServer{ReportedIPv4: "192.0.2.1", PeerIP: "1.1.1.1"}, "1.1.1.1"},
+		{"mapped IPv4", statusServer{PeerIP: "::ffff:1.1.1.1"}, "1.1.1.1"},
 		{"unknown location", statusServer{ReportedIPv4: "10.0.0.1", ReportedIPv6: "2001:db8::1", PeerIP: "100.64.0.1", TunnelHost: "8.8.8.8"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := statusCountryCode(&tc.member); got != tc.want {
-				t.Errorf("country code = %q, want %q", got, tc.want)
+			var want netip.Addr
+			if tc.want != "" {
+				want = netip.MustParseAddr(tc.want)
+			}
+			if got := statusCountryIP(&tc.member); got != want {
+				t.Errorf("country lookup address = %v, want %v", got, want)
 			}
 		})
 	}
@@ -63,6 +69,7 @@ type statusTestServer struct {
 	Kernel            string
 	CPUModel          string     `json:"cpu_model"`
 	CPUCores          int32      `json:"cpu_cores"`
+	CountryCode       string     `json:"country_code"`
 	BootTime          *time.Time `json:"boot_time"`
 	Metrics           map[string]any
 }
@@ -198,6 +205,22 @@ func TestAdminNodeStatusSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", node) })
+	const reportedIP = "8.8.8.8"
+	if _, err := f.p.Exec(ctx, "INSERT INTO node_ip_state(node_id,ipv4) VALUES($1,$2)", node, reportedIP); err != nil {
+		t.Fatal(err)
+	}
+	allowLookup := make(chan struct{})
+	f.s.statusCountries = newStatusCountryCache(ctx, func(ctx context.Context, ip netip.Addr) (string, time.Duration, error) {
+		select {
+		case <-allowLookup:
+			if ip.String() == reportedIP {
+				return "HK", 0, nil // Deliberately differs from the bundled database.
+			}
+			return "", 0, nil
+		case <-ctx.Done():
+			return "", 0, ctx.Err()
+		}
+	})
 	srv := httptest.NewServer(f.s.Handler(http.NotFoundHandler()))
 	t.Cleanup(srv.Close)
 	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/admin/node-status/ws"
@@ -248,6 +271,29 @@ func TestAdminNodeStatusSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := find([]byte(answer))
+	if len(got.Servers) != 1 || got.Servers[0].CountryCode != "" {
+		t.Fatal("first snapshot should be available while IPinfo is pending")
+	}
+	close(allowLookup)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		w := f.request(f.admin, "admin/node-status", "GET", nil)
+		securityStatus(t, w, 200)
+		if find(w.Body.Bytes()).Servers[0].CountryCode == "HK" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("REST status did not pick up the provider's country")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err = wsconn.SendText(ws, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err = receiveStatus(ws, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	got = find([]byte(answer))
 	w := f.request(f.admin, "admin/node-status", "GET", nil)
 	securityStatus(t, w, 200)
 	if want := find(w.Body.Bytes()); !reflect.DeepEqual(got, want) || len(got.Servers) != 1 || got.Servers[0].Hostname != "socket-host" {
