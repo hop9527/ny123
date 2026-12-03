@@ -32,22 +32,22 @@ type NodeProtocolsInput struct {
 
 type NodeBasicInput struct {
 	NodeBandwidth
-	UDPIdleTimeoutSeconds int      `json:"udp_idle_timeout_seconds,omitempty"`
-	Token                 *string  `json:"token,omitempty"`
-	Name                  string   `json:"name"`
-	PublicAddress         string   `json:"public_address"`
-	Notes                 string   `json:"notes"`
-	Enabled               bool     `json:"enabled"`
-	GroupIDs              []int64  `json:"group_ids"`
-	ListenHost            string   `json:"listen_host"`
-	PortMin               int      `json:"port_min"`
-	PortMax               int      `json:"port_max"`
-	MaxConnections        int64    `json:"max_connections"`
-	DialTimeoutSeconds    int      `json:"dial_timeout_seconds"`
-	IdleTimeoutSeconds    int      `json:"idle_timeout_seconds"`
-	ProbeIntervalSeconds  int      `json:"probe_interval_seconds"`
-	DiskPath              string   `json:"disk_path"`
-	NetworkInterfaces     []string `json:"network_interfaces"`
+	UDPIdleTimeoutSeconds int       `json:"udp_idle_timeout_seconds,omitempty"`
+	Token                 *string   `json:"token,omitempty"`
+	Name                  string    `json:"name"`
+	PublicAddress         string    `json:"public_address"`
+	Notes                 string    `json:"notes"`
+	Enabled               bool      `json:"enabled"`
+	GroupIDs              []int64   `json:"group_ids"`
+	ListenHost            string    `json:"listen_host"`
+	PortMin               int       `json:"port_min"`
+	PortMax               int       `json:"port_max"`
+	MaxConnections        int64     `json:"max_connections"`
+	DialTimeoutSeconds    int       `json:"dial_timeout_seconds"`
+	IdleTimeoutSeconds    int       `json:"idle_timeout_seconds"`
+	ProbeIntervalSeconds  int       `json:"probe_interval_seconds"`
+	DiskPath              string    `json:"disk_path"`
+	NetworkInterfaces     *[]string `json:"network_interfaces,omitempty"`
 }
 
 func (s *Server) saveNodeBasic(w http.ResponseWriter, r *http.Request) { s.saveNodePart(w, r, "basic") }

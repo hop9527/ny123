@@ -136,3 +136,33 @@ func TestDisabledExitKeepsDraftConfigurationWithoutActivatingTunnel(t *testing.T
 		t.Fatal("switching off erased saved exit settings", err)
 	}
 }
+
+// A basic partial save that omits network_interfaces must keep the stored
+// fallback list, because agents below protocol 44 still sample that list;
+// an explicit empty array still clears it.
+func TestBasicSaveOmittedInterfacesPreserveStoredList(t *testing.T) {
+	stored := NodeInput{NetworkInterfaces: []string{"eth0", "eth1"}}
+	partial := NodeBasicInput{Name: "renamed"}
+	data, err := json.Marshal(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stored.NetworkInterfaces, []string{"eth0", "eth1"}) {
+		t.Fatalf("omitted network_interfaces cleared the stored list: %v", stored.NetworkInterfaces)
+	}
+	empty := []string{}
+	partial.NetworkInterfaces = &empty
+	data, err = json.Marshal(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(data, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.NetworkInterfaces) != 0 {
+		t.Fatalf("explicit empty network_interfaces did not clear the list: %v", stored.NetworkInterfaces)
+	}
+}

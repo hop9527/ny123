@@ -1618,9 +1618,7 @@ components:
         idle_timeout_seconds: {type: integer}
         probe_interval_seconds: {type: integer}
         disk_path: {type: string}
-        network_interfaces: {type: array, items: {type: string}}
-        probe_rx_interfaces: {type: array, items: {type: string}}
-        probe_tx_interfaces: {type: array, items: {type: string}}
+        network_interfaces: {type: array, items: {type: string}, description: 'Legacy shared interface list. Omission preserves it; an explicit empty array clears it. Nodes edited in the panel keep it unchanged.'}
 
     BillingCycle:
       type: string
