@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "setup": "integrated",
+  "languages": [
+    "Go"
+  ],
+  "stacks": [
+    "Go modules"
+  ],
+  "markers": [
+    "go.mod"
+  ],
+  "suggestedRun": "go run ./...",
+  "suggestedTest": "go test ./...",
+  "createdAt": "2026-12-03T17:18:51.324Z",
+  "tool": "xgrok"
+}
