@@ -3571,6 +3571,7 @@ type Probe struct {
 	SwapTotal               int64                  `protobuf:"varint,34,opt,name=swap_total,json=swapTotal,proto3" json:"swap_total,omitempty"`
 	SwapUsed                int64                  `protobuf:"varint,35,opt,name=swap_used,json=swapUsed,proto3" json:"swap_used,omitempty"`
 	SystemReady             bool                   `protobuf:"varint,36,opt,name=system_ready,json=systemReady,proto3" json:"system_ready,omitempty"`
+	CpuModel                string                 `protobuf:"bytes,37,opt,name=cpu_model,json=cpuModel,proto3" json:"cpu_model,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -3855,6 +3856,13 @@ func (x *Probe) GetSystemReady() bool {
 		return x.SystemReady
 	}
 	return false
+}
+
+func (x *Probe) GetCpuModel() string {
+	if x != nil {
+		return x.CpuModel
+	}
+	return ""
 }
 
 type InterfaceTraffic struct {
@@ -4334,7 +4342,7 @@ const file_api_control_proto_rawDesc = "" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12+\n" +
 	"\x11key_authorization\x18\x03 \x01(\tR\x10keyAuthorization\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\x03R\brevision\x12!\n" +
-	"\fexpires_unix\x18\x05 \x01(\x03R\vexpiresUnix\"\xe2\t\n" +
+	"\fexpires_unix\x18\x05 \x01(\x03R\vexpiresUnix\"\xff\t\n" +
 	"\x05Probe\x12\x1d\n" +
 	"\n" +
 	"sampled_at\x18\x01 \x01(\x03R\tsampledAt\x12\x1f\n" +
@@ -4381,7 +4389,8 @@ const file_api_control_proto_rawDesc = "" +
 	"\n" +
 	"swap_total\x18\" \x01(\x03R\tswapTotal\x12\x1b\n" +
 	"\tswap_used\x18# \x01(\x03R\bswapUsed\x12!\n" +
-	"\fsystem_ready\x18$ \x01(\bR\vsystemReady\"\\\n" +
+	"\fsystem_ready\x18$ \x01(\bR\vsystemReady\x12\x1b\n" +
+	"\tcpu_model\x18% \x01(\tR\bcpuModel\"\\\n" +
 	"\x10InterfaceTraffic\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\brx_bytes\x18\x02 \x01(\x03R\arxBytes\x12\x19\n" +

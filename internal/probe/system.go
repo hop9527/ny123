@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bufio"
 	"io"
 	"math"
 	"os"
@@ -10,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-// MaxSystemText bounds the platform and kernel descriptions a probe carries.
+// MaxSystemText bounds the machine descriptions a probe carries.
 const MaxSystemText = 128
 
 // SystemText makes a reported description safe to store and show: valid
@@ -36,6 +37,44 @@ func SystemText(v string, limit int) string {
 		v = strings.TrimSpace(v[:end])
 	}
 	return v
+}
+
+// cpuModel reads the reported model from Linux cpuinfo. Some ARM64 kernels
+// only expose the implementer and part IDs identifying the processor.
+func cpuModel(r io.Reader) string {
+	var description, implementer, part string
+	scanner := bufio.NewScanner(io.LimitReader(r, 64<<10))
+	for scanner.Scan() {
+		key, value, ok := strings.Cut(scanner.Text(), ":")
+		if !ok {
+			if implementer != "" && part != "" {
+				break
+			}
+			continue
+		}
+		value = SystemText(value, MaxSystemText)
+		switch strings.TrimSpace(key) {
+		case "model name":
+			if value != "" {
+				return value
+			}
+		case "Processor":
+			if !numericName(value) {
+				description = value
+			}
+		case "CPU implementer":
+			implementer = value
+		case "CPU part":
+			part = value
+		}
+	}
+	if description != "" {
+		return description
+	}
+	if implementer != "" && part != "" {
+		return SystemText("ARM implementer "+implementer+" / part "+part, MaxSystemText)
+	}
+	return ""
 }
 
 // osReleaseName names the distribution from an os-release(5) file:

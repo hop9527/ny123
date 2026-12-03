@@ -21,7 +21,7 @@ import (
 
 // statusTestProbe is a stored probe with the machine description.
 const statusTestProbe = `{"sampled_at":1764680000,"uptime_seconds":3600,"uptime_ready":true,"cpu_ready":true,"cpu_percent":42,
-	"arch":"arm64","platform":"Debian GNU/Linux 12 (bookworm)","kernel":"6.1.0-nekopass-test","cpu_cores":4,
+	"arch":"arm64","platform":"Debian GNU/Linux 12 (bookworm)","kernel":"6.1.0-nekopass-test","cpu_model":"Neoverse N1","cpu_cores":4,
 	"process_count":123,"swap_total":2048,"swap_used":1024,"system_ready":true}`
 
 type statusTestServer struct {
@@ -42,6 +42,7 @@ type statusTestServer struct {
 	Arch              string
 	Platform          string
 	Kernel            string
+	CPUModel          string     `json:"cpu_model"`
 	CPUCores          int32      `json:"cpu_cores"`
 	BootTime          *time.Time `json:"boot_time"`
 	Metrics           map[string]any
@@ -129,7 +130,7 @@ func TestAdminNodeStatusInventory(t *testing.T) {
 			// The machine description comes with the live metrics and stays
 			// at the top level while the probe is stale.
 			if a.Metrics["kernel"] != "6.1.0-nekopass-test" || a.Metrics["process_count"] != float64(123) || a.Metrics["swap_used"] != float64(1024) ||
-				b.Arch != "arm64" || b.Platform != "Debian GNU/Linux 12 (bookworm)" || b.Kernel != "6.1.0-nekopass-test" || b.CPUCores != 4 {
+				b.Arch != "arm64" || b.Platform != "Debian GNU/Linux 12 (bookworm)" || b.Kernel != "6.1.0-nekopass-test" || b.CPUModel != "Neoverse N1" || b.CPUCores != 4 {
 				t.Fatalf("machine description %+v / %+v", a, b)
 			}
 			if b.ID != stale || b.Primary || !b.Online || b.Weight != 0 || b.Metrics != nil || b.BootTime != nil || !b.TerminalSupported || b.Terminal || b.Deletable || b.UpdateStatus != nil {
@@ -162,7 +163,7 @@ func TestAdminNodeStatusInventory(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"cpu_percent"`) {
 		t.Fatalf("user probe missing: %s", w.Body.String())
 	}
-	for _, private := range []string{"6.1.0-nekopass-test", "bookworm", "arm64", "process_count", "swap_total", "cpu_cores", "system_ready"} {
+	for _, private := range []string{"6.1.0-nekopass-test", "bookworm", "arm64", "cpu_model", "Neoverse N1", "process_count", "swap_total", "cpu_cores", "system_ready"} {
 		if strings.Contains(w.Body.String(), private) {
 			t.Fatalf("user probe shows %s", private)
 		}

@@ -6,10 +6,9 @@ import NodeStatusBadge from './NodeStatusBadge.vue'
 import NodeStatusCellText from './NodeStatusCellText.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
 import { exitIP, sampleBandwidth, shortStamp, stamp, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
-import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; drag: Reorder; compact: boolean }>()
-const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
+const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
 const traffic = (value: number | null) => value == null ? '—' : bytes(value)
 const directions = [
   { field: 'tx_mbps', label: '上传', icon: 'arrow-up' },
@@ -20,11 +19,6 @@ const resources = [
   { kind: 'memory', label: '内存', width: 132 },
   { kind: 'disk', label: '磁盘', width: 132 },
 ] as const
-
-function versionText(server: StatusServer, full = false) {
-  const version = server.agent_version
-  return [server.arch, version && (full ? version : shortVersion(version))].filter(Boolean).join(' · ')
-}
 
 function dropRow(event: DragEvent) {
   if (!(event.target instanceof Element)) return
@@ -88,16 +82,6 @@ function dropRow(event: DragEvent) {
           :secondary="`↓ ${traffic(row.server.today_rx_bytes)}`" secondary-title="今日下载（UTC+8）" />
       </template>
     </el-table-column>
-    <el-table-column label="信息" class-name="status-info" min-width="158">
-      <template #default="{ row }">
-        <NodeStatusCellText :primary="versionText(row.server)" :primary-title="row.server.agent_version" :full-primary="versionText(row.server, true)"
-          :secondary="row.note || row.server.platform">
-          <template #prefix>
-            <el-button link type="primary" title="信息 / 本地备注" :aria-label="`${row.title} 的信息与本地备注`" @click="emit('info', row.server)">信息</el-button>
-          </template>
-        </NodeStatusCellText>
-      </template>
-    </el-table-column>
     <el-table-column label="调整顺序" width="108" align="center">
       <template #default="{ row, $index }">
         <div class="status-order">
@@ -123,10 +107,9 @@ function dropRow(event: DragEvent) {
 .status-order button { width: 24px; height: 24px; padding: 0; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
 .status-order button:disabled { opacity: .4; cursor: default; }
 .status-grip { cursor: grab; color: var(--muted); padding: 0 4px; user-select: none; }
-.status-rate { display: flex; align-items: center; justify-content: space-between; gap: 6px; line-height: 20px; }
+.status-rate { display: flex; align-items: center; gap: 6px; line-height: 20px; text-align: left; }
 .rate-direction { display: inline-flex; flex: none; color: var(--el-text-color-regular); }
 .rate-direction .ui-icon { width: 15px; height: 15px; stroke-width: 2; }
 .rate-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
-.status-table :deep(.status-info .el-button) { flex: none; margin-right: 4px; }
 .status-table :deep(.status-action-cell .cell) { padding-inline: 4px; }
 </style>

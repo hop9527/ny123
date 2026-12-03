@@ -5,7 +5,7 @@ import { level, num, percentOf } from './node-status'
 import { capacity } from './node-status-units'
 
 const props = defineProps<{
-  server: Pick<StatusServer, 'enabled' | 'online' | 'metrics'> & { cpu_cores?: number }
+  server: Pick<StatusServer, 'enabled' | 'online' | 'metrics'> & { cpu_cores?: number; cpu_model?: string }
   kind: 'cpu' | 'memory' | 'disk' | 'swap'
   showLabel?: boolean
   tableCell?: boolean
@@ -31,6 +31,20 @@ const sample = computed(() => {
     return { percent: percentOf(used, total), detail: capacity(used, total) }
   }
 })
+const cpuDetails = computed(() => {
+  if (!props.tableCell || props.kind !== 'cpu') return
+  const s = props.server
+  const m = s.enabled && s.online ? s.metrics : null
+  const model = s.cpu_model || m?.cpu_model
+  const cores = s.cpu_cores || m?.cpu_cores
+  if (!model && !cores && !m) return
+  return [
+    ['CPU 型号', model || '—'],
+    ['核数', cores ? `${cores} 核` : '—'],
+    ['进程数', m?.system_ready ? num(m.process_count) : '—'],
+    ['负载（1 / 5 / 15 分钟）', m?.load_ready ? [m.load1, m.load5, m.load15].map(v => num(v)).join(' / ') : '—'],
+  ]
+})
 const hoverDetail = computed(() => props.tableCell && sample.value?.percent != null ? sample.value.detail : '')
 
 // Interpolate one fill color for the whole bar. Its width still represents the measurement.
@@ -51,15 +65,22 @@ const tablePaint = computed(() => {
 <template>
   <div class="usage-meter">
     <span v-if="showLabel" class="usage-label">{{ labels[kind] }}</span>
-    <div v-if="sample?.percent != null" ref="track" class="usage-track" role="meter" :aria-label="labels[kind]" :tabindex="hoverDetail ? 0 : undefined"
+    <div v-if="sample?.percent != null" ref="track" class="usage-track" role="meter" :aria-label="labels[kind]" :tabindex="cpuDetails || hoverDetail ? 0 : undefined"
       aria-valuemin="0" aria-valuemax="100" :aria-valuenow="sample.percent" :aria-valuetext="num(sample.percent) + '%'"
       :data-level="tablePaint?.level ?? level(sample.percent)" :class="{ 'resource-track': kind !== 'swap', 'table-track': tableCell }"
       :style="tablePaint && { '--table-fill': tablePaint.fill }">
       <span class="usage-fill" aria-hidden="true" :style="{ width: sample.percent + '%' }"></span>
       <span class="usage-value">{{ num(sample.percent) }}%</span>
     </div>
-    <span v-else class="usage-empty">—</span>
-    <el-tooltip v-if="hoverDetail" virtual-triggering :virtual-ref="track" :content="hoverDetail" :trigger="['hover', 'focus']" placement="top" />
+    <span v-else ref="track" class="usage-empty" :tabindex="cpuDetails ? 0 : undefined">—</span>
+    <el-tooltip v-if="cpuDetails || hoverDetail" virtual-triggering :virtual-ref="track" :trigger="['hover', 'focus']" placement="top">
+      <template #content>
+        <dl v-if="cpuDetails" class="cpu-details">
+          <template v-for="[label, value] in cpuDetails" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></template>
+        </dl>
+        <template v-else>{{ hoverDetail }}</template>
+      </template>
+    </el-tooltip>
     <small v-else-if="sample?.detail" class="usage-detail">{{ sample.detail }}</small>
   </div>
 </template>
@@ -81,6 +102,8 @@ const tablePaint = computed(() => {
 .usage-fill { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) var(--strength), var(--surface)); transition: width .25s; }
 .usage-value { position: relative; display: block; padding-inline: 7px; color: var(--el-text-color-primary); font-weight: 600; line-height: var(--meter-height); text-align: right; }
 .usage-empty { color: var(--muted); line-height: 22px; }
+.cpu-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 0; max-width: min(360px, calc(100vw - 52px)); }
+.cpu-details dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 
 .status-page .resource-track {
   --meter-height: 28px;

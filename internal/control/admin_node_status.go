@@ -46,6 +46,7 @@ type statusServer struct {
 	Arch          string          `json:"arch"`
 	Platform      string          `json:"platform"`
 	Kernel        string          `json:"kernel"`
+	CPUModel      string          `json:"cpu_model"`
 	CPUCores      int32           `json:"cpu_cores"`
 	PublicAddress string          `json:"public_address"`
 	TunnelHost    string          `json:"tunnel_public_host"`
@@ -91,6 +92,7 @@ const nodeStatusQuery = `WITH servers AS (
 			OR n.last_seen < now()-make_interval(secs => $2))) AS deletable,
 		COALESCE(n.probe->>'arch','') AS arch, COALESCE(n.probe->>'platform','') AS platform,
 		COALESCE(n.probe->>'kernel','') AS kernel, COALESCE((n.probe->>'cpu_cores')::int,0) AS cpu_cores,
+		COALESCE(n.probe->>'cpu_model','') AS cpu_model,
 		CASE WHEN u.node_id IS NOT NULL THEN jsonb_build_object('generation',u.generation,'version',u.version,
 			'state',CASE WHEN u.state='running' AND u.updated_at<now()-interval '15 minutes' THEN 'unconfirmed' ELSE u.state END,
 			'error',CASE WHEN u.state='running' AND u.updated_at<now()-interval '15 minutes'

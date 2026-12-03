@@ -16,7 +16,7 @@ const metrics = () => ({sampled_at: Math.floor(now / 1000), cpu_ready: true, cpu
   swap_total: 2e9, swap_used: 1e9, arch: 'amd64', platform: 'Debian GNU/Linux 12 (bookworm)', kernel: '6.1.0-27-amd64', cpu_cores: 4});
 const server = (id, name, extra = {}) => ({id, name, primary: false, enabled: true, online: true, bound: true, weight: 1, hostname: name,
   agent_version: oldVersion, protocol_version: 42, update_supported: true, update_status: null, terminal_supported: true, terminal: false,
-  deletable: false, arch: 'amd64', platform: 'Debian GNU/Linux 12 (bookworm)', kernel: '6.1.0-27-amd64', cpu_cores: 4,
+  deletable: false, arch: 'amd64', platform: 'Debian GNU/Linux 12 (bookworm)', kernel: '6.1.0-27-amd64', cpu_cores: 4, cpu_model: 'AMD EPYC 7R13',
   public_address: '', tunnel_public_host: '', last_seen: iso(now), probe_received_at: iso(now), boot_time: iso(now - 3 * 86400e3),
   today_tx_bytes: 5 << 20, today_rx_bytes: 9 << 20, metrics: metrics(), ...extra});
 const offline = {online: false, metrics: null, boot_time: null};
@@ -244,9 +244,9 @@ async function main() {
     assert.equal(await controls.getByRole('button', {name: /^(升序|降序)/}).count(), 0);
     assert.equal(await controls.getByRole('button', {name: '刷新', exact: true}).count(), 0);
     assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24]);
-    await bandwidth(hk, '5 Mbps', '3 Mbps');
-    await bandwidth(tokyo, '1.25 Gbps', '250 kbps');
-    await tokyo.locator('article[data-server-id="30"]').getByText('↑ 1.25 Gbps · ↓ 250 kbps', {exact: true}).waitFor();
+    await bandwidth(hk, '5.00 Mbps', '3.00 Mbps');
+    await bandwidth(tokyo, '1.25 Gbps', '250.00 kbps');
+    await tokyo.locator('article[data-server-id="30"]').getByText('↑ 1.25 Gbps · ↓ 250.00 kbps', {exact: true}).waitFor();
     const settings = page.getByRole('dialog', {name: '状态页设置'});
     const setIntervals = async ms => {
       await page.getByRole('button', {name: '设置'}).click();
@@ -296,23 +296,23 @@ async function main() {
     const [firstHK, secondHK, offlineHK, disabledHK] = state.nodes[0].servers;
     firstHK.metrics.tx_mbps = 700;
     secondHK.metrics.tx_mbps = 300;
-    await bandwidth(hk, '1 Gbps', '3 Mbps');
+    await bandwidth(hk, '1.00 Gbps', '3.00 Mbps');
     firstHK.metrics.tx_mbps = 8.25;
     delete firstHK.metrics.rx_mbps;
     secondHK.metrics.network_ready = false;
     offlineHK.metrics = metrics();
     disabledHK.metrics = metrics();
     disabledHK.online = true;
-    await bandwidth(hk, '8.25 Mbps', '0 Mbps');
-    await bandwidth(tokyo, '1.25 Gbps', '250 kbps');
+    await bandwidth(hk, '8.25 Mbps', '0.00 Mbps');
+    await bandwidth(tokyo, '1.25 Gbps', '250.00 kbps');
     delete firstHK.metrics.tx_mbps;
-    await bandwidth(hk, '0 Mbps', '0 Mbps');
+    await bandwidth(hk, '0.00 Mbps', '0.00 Mbps');
     firstHK.metrics.network_ready = false;
     await bandwidth(hk, '—', '—');
     state.nodes = inventory();
     await hkToggle.click();
     await until(async () => await hkBody.getAttribute('data-height-transition') === 'expand', 'expanding height transition');
-    await bandwidth(hk, '5 Mbps', '3 Mbps');
+    await bandwidth(hk, '5.00 Mbps', '3.00 Mbps');
 
     await page.emulateMedia({reducedMotion: 'reduce'});
     const durations = await hkToggle.evaluate(async button => {
@@ -334,8 +334,28 @@ async function main() {
     assert.deepEqual(await nodeNames(), ['东京入口']);
     // Weights only matter on exit nodes.
     assert.equal(await tokyo.getByRole('button', {name: /的权重/}).count(), 0);
+    const search = page.getByRole('textbox', {name: '搜索 IP 或节点名称'});
+    await search.fill('203.0.113.2');
+    await page.getByText('没有匹配的节点或服务器', {exact: true}).waitFor();
     await choose(page, '按节点筛选', '所有分组');
-    await hk.waitFor();
+    const hkCards = hk.locator('article.status-card');
+    assert.deepEqual(await idsOf(hkCards), [22], 'IPv4 matches only its server');
+    await bandwidth(hk, '5.00 Mbps', '3.00 Mbps');
+    await search.fill('  2001:DB8::1  ');
+    assert.deepEqual(await idsOf(hkCards), [23], 'IPv6 search includes offline hosts and ignores case');
+    await search.fill('香港出');
+    assert.deepEqual(await idsOf(hkCards), [10, 22, 23, 24], 'node name matches all its servers');
+    await search.fill('HK-EDGE-2');
+    assert.deepEqual(await idsOf(hkCards), [22], 'server names are case insensitive');
+    await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
+    assert.deepEqual(await idsOf(hk.locator('td.status-name [data-server-id]')), [22], 'table keeps the same search');
+    await search.fill('198.51.100.30');
+    assert.deepEqual(await idsOf(tokyo.locator('td.status-name [data-server-id]')), [30], 'control-connection IP is searchable');
+    await search.fill('no-such-fixture-node');
+    await page.getByText('没有匹配的节点或服务器', {exact: true}).waitFor();
+    assert.deepEqual(await nodeNames(), []);
+    await search.fill('');
+    await page.locator('.el-radio-button').filter({hasText: '卡片'}).click();
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口']);
     await hk.locator('.node-grip').dragTo(tokyo.locator('.status-node-head'));
     assert.deepEqual(await nodeNames(), ['香港出口', '东京入口']);
@@ -459,11 +479,12 @@ async function main() {
     await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
     const table = hk.locator('.el-table.status-table');
     await table.waitFor();
-    await bandwidth(hk, '5 Mbps', '3 Mbps');
-    for (const name of ['调整顺序', '服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日流量', '操作', '信息']) {
+    await bandwidth(hk, '5.00 Mbps', '3.00 Mbps');
+    for (const name of ['调整顺序', '服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日流量', '操作']) {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
     const headers = (await table.getByRole('columnheader').allTextContents()).map(text => text.trim());
+    assert.ok(!headers.includes('信息'), 'server details are available from the node menu');
     assert.deepEqual(headers.slice(0, 6), ['服务器', '状态', '速率', 'CPU', '内存', '磁盘']);
     const serverRow = (nodeTable, id) => nodeTable.locator('.el-table__body tr.el-table__row')
       .filter({has: page.locator(`.status-name [data-server-id="${id}"]`)});
@@ -473,12 +494,14 @@ async function main() {
     for (const [label, detail] of Object.entries(resourceDetails)) {
       const resource = cell(table, 10, label);
       assert.ok(!(await resource.innerText()).includes(detail), 'table shows inline ' + label + ' detail');
-      await hoverDetails(resource.getByRole('meter', {name: label}), detail);
+      const meter = resource.getByRole('meter', {name: label});
+      if (label === 'CPU') await hoverDetails(meter, 'CPU 型号', 'AMD EPYC 7R13', '核数', detail, '进程数', '99', '负载', '0.5 / 0.4 / 0.3');
+      else await hoverDetails(meter, detail);
     }
     const tokyoTable = tokyo.locator('.el-table.status-table');
     const tokyoRates = cell(tokyoTable, 30, '速率');
     const rateIcons = [];
-    for (const [direction, value] of [['上传','1.25 Gbps'],['下载','250 kbps']]) {
+    for (const [direction, value] of [['上传','1.25 Gbps'],['下载','250.00 kbps']]) {
       const line = tokyoRates.locator('.status-rate').filter({has: page.getByRole('img', {name: direction, exact: true})});
       await line.getByText(value, {exact: true}).waitFor();
       const icon = line.getByRole('img', {name: direction, exact: true});
@@ -489,6 +512,8 @@ async function main() {
       assert.equal((await line.innerText()).trim(), value, 'only the numerical rate should be printed');
     }
     assert.notEqual(rateIcons[0], rateIcons[1], 'direction glyphs should be visually distinct');
+    const leftEdges = await tokyoRates.locator('.rate-value').evaluateAll(els => els.map(el => el.getBoundingClientRect().left));
+    assert.equal(leftEdges[0], leftEdges[1], 'upload and download values start at the same x position');
     await atMostTwoLines(tokyoRates);
     assert.equal(await cell(table, 23, '速率').getByText('—', {exact: true}).count(), 2);
     state.nodes.push(sampleNode);
@@ -655,15 +680,17 @@ async function main() {
     await upgradeAll.waitFor({state: 'hidden'});
 
     // Details and a note kept only in this browser; the note can title the server.
-    await hk.getByRole('button', {name: 'hk-edge-2 的信息与本地备注'}).click();
+    await more.click();
+    await page.getByRole('menuitem', {name: '信息', exact: true}).click();
+    const picker = page.getByRole('dialog', {name: '选择服务器 · 香港出口', exact: true});
+    await picker.getByRole('button', {name: 'hk-edge-2，服务器 ID 22', exact: true}).click();
     const info = page.getByRole('dialog', {name: '服务器信息 · hk-edge-2'});
-    for (const text of ['Debian GNU/Linux 12 (bookworm)', '6.1.0-27-amd64', '2001:db8::2', '等待升级', '4 核 · 使用 12.5%', '99', '↑ 2.5 Mbps · ↓ 1.5 Mbps']) {
+    for (const text of ['Debian GNU/Linux 12 (bookworm)', '6.1.0-27-amd64', '2001:db8::2', '等待升级', '4 核 · 使用 12.5%', '99', '↑ 2.50 Mbps · ↓ 1.50 Mbps']) {
       await info.getByText(text, {exact: true}).first().waitFor();
     }
     await info.getByRole('textbox', {name: '本地备注'}).fill('备用线路');
     await info.getByRole('button', {name: '保存备注'}).click();
     await info.waitFor({state: 'hidden'});
-    await serverRow(table, 22).locator('.status-info').getByText('备用线路').waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.notes')), '{"22":"备用线路"}');
     await page.getByRole('button', {name: '设置'}).click();
     await settings.getByText('本地备注', {exact: true}).click();
@@ -672,6 +699,18 @@ async function main() {
     const named = serverRow(table, 22).locator('.status-name');
     assert.equal((await named.innerText()).trim(), '备用线路');
     assert.equal(await serverRow(table, 10).locator('.status-name strong').innerText(), 'hk-edge-1');
+
+    const single = {id: 99, name: '单机节点', enabled: true, ingress_enabled: true, tunnel_exit_enabled: false,
+      servers: [server(99, 'single-member', {primary: true})]};
+    state.nodes.push(single);
+    const singleNode = section(page, single.name);
+    await singleNode.getByRole('button', {name: /更多操作/}).click();
+    await page.getByRole('menuitem', {name: '信息', exact: true}).click();
+    const singleInfo = page.getByRole('dialog', {name: '服务器信息 · single-member', exact: true});
+    await singleInfo.getByRole('button', {name: '关闭', exact: true}).last().click();
+    await singleInfo.waitFor({state: 'hidden'});
+    state.nodes = state.nodes.filter(n => n.id !== single.id);
+    await singleNode.waitFor({state: 'detached'});
 
     // A hidden tab pulls nothing; it pulls again once visible.
     await setHidden(page, true);

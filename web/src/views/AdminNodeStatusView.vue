@@ -12,7 +12,7 @@ import NodeStatusInfoDialog from '../NodeStatusInfoDialog.vue'
 import NodeStatusSettingsDialog from '../NodeStatusSettingsDialog.vue'
 import { useStatusFeed } from '../node-status-feed'
 import { useServerActions } from '../node-status-actions'
-import { bandwidthParts, clearPrefs, inSavedOrder, loadPrefs, moveItem, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, useReorder, type StatusRow, type TitleMode } from '../node-status'
+import { bandwidthParts, clearPrefs, inSavedOrder, loadPrefs, matchingServers, moveItem, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, useReorder, type StatusRow, type TitleMode } from '../node-status'
 
 // Servers of every node, like nyanpass' probe page: cards or a table, a node
 // filter, sorting, local notes and per-server actions. Preferences stay in
@@ -64,13 +64,22 @@ function summarizeServers(servers: StatusServer[]) {
 // A saved filter for a node that no longer exists shows all nodes.
 watch(nodes, list => { if (prefs.node && !list.some(n => n.id === prefs.node)) prefs.node = 0 })
 const orderedNodes = computed(() => inSavedOrder(nodes.value, prefs.nodeOrder))
-const groups = computed(() => orderedNodes.value.filter(node => !prefs.node || node.id === prefs.node).map(node => ({
-  node, summary: summarizeServers(node.servers), rows: inSavedOrder(node.servers, prefs.order[node.id] ?? []).map(row),
-})))
+const search = ref('')
+const keyword = computed(() => search.value.trim().toLowerCase())
+const groups = computed(() => orderedNodes.value.flatMap(node => {
+  if (prefs.node && node.id !== prefs.node) return []
+  const servers = matchingServers(node, keyword.value)
+  if (!servers) return []
+  const rows = inSavedOrder(servers, prefs.order[node.id] ?? []).map(row)
+  return [{ node, rows, summary: summarizeServers(node.servers) }]
+}))
 const liveText = computed(() => paused.value ? '页面在后台，已暂停刷新' : mode.value === 'socket' ? '实时连接' : mode.value === 'polling' ? '轮询刷新' : '正在连接')
 const updatedText = computed(() => updated.value ? new Date(updated.value).toLocaleTimeString('zh-CN', { hour12: false }) : '')
 
-const collapsed = ref(new Set<number>())
+const collapsedGroups = reactive(new Set<number>())
+const collapsedMatches = reactive(new Set<number>())
+const collapsed = computed(() => keyword.value ? collapsedMatches : collapsedGroups)
+watch(keyword, () => collapsedMatches.clear())
 const narrowViewport = window.matchMedia('(max-width: 800px)')
 const compactTable = ref(narrowViewport.matches)
 function resizeTable(event: MediaQueryListEvent) {
@@ -80,23 +89,22 @@ onMounted(() => narrowViewport.addEventListener('change', resizeTable))
 onBeforeUnmount(() => narrowViewport.removeEventListener('change', resizeTable))
 
 function toggle(id: number) {
-  const next = new Set(collapsed.value)
-  if (!next.delete(id)) next.add(id)
-  collapsed.value = next
+  if (!collapsed.value.delete(id)) collapsed.value.add(id)
 }
 
 function move(nodeID: number, from: number, to: number) {
   const group = groups.value.find(g => g.node.id === nodeID)
   if (!group || to < 0 || to >= group.rows.length) return
-  prefs.order = { ...prefs.order, [nodeID]: moveItem(group.rows.map(r => r.server), from, to) }
+  const all = inSavedOrder(group.node.servers, prefs.order[nodeID] ?? [])
+  prefs.order = { ...prefs.order, [nodeID]: moveItem(group.rows.map(r => r.server), from, to, all) }
 }
 const drag = useReorder(move)
 
 function moveNode(fromID: number, toID: number) {
   if (prefs.node) return
-  const current = orderedNodes.value
-  const from = current.findIndex(n => n.id === fromID), to = current.findIndex(n => n.id === toID)
-  if (from >= 0 && to >= 0 && from !== to) prefs.nodeOrder = moveItem(current, from, to)
+  const visible = groups.value.map(g => g.node)
+  const from = visible.findIndex(n => n.id === fromID), to = visible.findIndex(n => n.id === toID)
+  if (from >= 0 && to >= 0 && from !== to) prefs.nodeOrder = moveItem(visible, from, to, orderedNodes.value)
 }
 // Group drags use their own scope and stable node IDs, even across a live refresh.
 const nodeDrag = useReorder((_, fromID, toID) => moveNode(fromID, toID))
@@ -106,7 +114,8 @@ const busy = actions.busy
 const deletable = (node: StatusNode) => node.servers.filter(s => s.deletable).length
 
 type Target = { node: StatusNode; server: StatusServer }
-const weightFor = ref<Target>(), infoFor = ref<Target>()
+const weightFor = ref<Target>()
+const infoFor = ref<{ node: StatusNode; server?: StatusServer }>()
 const terminalFor = ref<Target>()
 const terminalOpen = ref(false)
 const weightOpen = ref(false), infoOpen = ref(false), settingsOpen = ref(false)
@@ -123,8 +132,9 @@ function weightSaved(weight: number) {
   ElMessage.success(weight === 0 ? '权重已设为 0：此服务器不再用于隧道转发' : '服务器权重已保存')
   feed.refresh()
 }
-function showInfo(node: StatusNode, server: StatusServer) {
-  infoFor.value = { node, server }
+function showInfo(node: StatusNode, server?: StatusServer) {
+  if (!node.servers.length) return
+  infoFor.value = { node, server: server ?? (node.servers.length === 1 ? node.servers[0] : undefined) }
   infoOpen.value = true
 }
 // The dialog follows live data while the server is listed.
@@ -132,10 +142,16 @@ const info = computed(() => {
   const target = infoFor.value
   if (!target) return undefined
   const node = nodes.value.find(n => n.id === target.node.id) ?? target.node
-  return { node, server: node.servers.find(s => s.id === target.server.id) ?? target.server }
+  const server = target.server && (node.servers.find(s => s.id === target.server?.id) ?? target.server)
+  return { node, server }
+})
+const infoChoices = computed(() => {
+  const target = info.value
+  if (!infoOpen.value || !target || target.server) return []
+  return inSavedOrder(target.node.servers, prefs.order[target.node.id] ?? []).map(row)
 })
 function saveNote(value: string) {
-  const id = infoFor.value?.server.id
+  const id = infoFor.value?.server?.id
   if (!id) return
   const notes = { ...prefs.notes }
   if (value) notes[id] = value
@@ -152,7 +168,9 @@ function clearAll() {
   const fresh = loadPrefs()
   storedPrefs = snapshotPrefs(fresh)
   Object.assign(prefs, fresh)
-  collapsed.value = new Set()
+  search.value = ''
+  collapsedGroups.clear()
+  collapsedMatches.clear()
   ElMessage.success('本地偏好已清除')
 }
 </script>
@@ -166,6 +184,9 @@ function clearAll() {
           <span class="status-live" :class="paused ? 'paused' : mode" role="status">{{ liveText }}<template v-if="updatedText"> · {{ updatedText }}</template></span>
         </div>
         <div class="status-controls">
+          <el-input v-model="search" class="status-search" placeholder="搜索 IP 或节点名称" aria-label="搜索 IP 或节点名称" clearable>
+            <template #prefix><Icon name="search" /></template>
+          </el-input>
           <el-select v-model="prefs.node" class="status-filter" aria-label="按节点筛选">
             <el-option :value="0" label="所有分组" />
             <el-option v-for="n in orderedNodes" :key="n.id" :value="n.id" :label="n.name" />
@@ -178,6 +199,7 @@ function clearAll() {
         </div>
       </header>
       <el-empty v-if="loaded && !nodes.length" description="尚未添加节点" />
+      <el-empty v-else-if="loaded && keyword && !groups.length" description="没有匹配的节点或服务器" />
       <section v-for="(group, index) in groups" :key="group.node.id" class="surface status-node" :aria-label="group.node.name"
         @dragover="nodeDrag.over(0, $event)" @drop="nodeDrag.drop(0, group.node.id, $event)">
         <div class="status-node-head">
@@ -213,6 +235,7 @@ function clearAll() {
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
+                  <el-dropdown-item :disabled="!group.node.servers.length" @click="showInfo(group.node)">信息</el-dropdown-item>
                   <el-dropdown-item :disabled="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-dropdown-item>
                   <el-dropdown-item v-if="deletable(group.node)" :disabled="busy === group.node.id" divided @click="actions.removeOffline(group.node)">
                     <span class="danger">删除已停用/离线服务器（{{ deletable(group.node) }}）</span>
@@ -227,7 +250,7 @@ function clearAll() {
             <div class="status-node-body-inner">
               <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :drag="drag" :compact="compactTable"
                 @terminal="openTerminal(group.node, $event)"
-                @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)" @info="s => showInfo(group.node, s)"
+                @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)"
                 @upgrade="s => actions.upgradeServer(s)" @remove="s => actions.removeServer(group.node, s)" />
               <div v-else class="status-cards">
                 <NodeStatusCard v-for="(r, i) in group.rows" :key="r.server.id" :node="group.node" :server="r.server" :title="r.title" :subtitle="r.subtitle" :note="r.note"
@@ -245,7 +268,9 @@ function clearAll() {
       <NodeTerminalDialog v-if="terminalFor" :key="terminalFor.server.id" v-model="terminalOpen"
         :node-id="terminalFor.node.id" :server-id="terminalFor.server.id" :title="title(terminalFor.server)" />
       <NodeStatusWeightDialog v-model="weightOpen" :node="weightFor?.node" :server="weightFor?.server" :title="weightFor ? title(weightFor.server) : ''" @saved="weightSaved" />
-      <NodeStatusInfoDialog v-model="infoOpen" :node="info?.node" :server="info?.server" :title="info ? title(info.server) : ''" :note="info ? note(info.server) : ''" :now="now" @note="saveNote" />
+      <NodeStatusInfoDialog v-model="infoOpen" :node="info?.node" :server="info?.server" :choices="infoChoices"
+        :title="info?.server ? title(info.server) : ''" :note="info?.server ? note(info.server) : ''" :now="now"
+        @select="s => info && showInfo(info.node, s)" @note="saveNote" />
       <NodeStatusSettingsDialog v-model="settingsOpen" :settings="settings" @save="saveSettings" @clear="clearAll" />
     </div>
   </PageContent>
@@ -260,7 +285,8 @@ function clearAll() {
 .status-live::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .status-live.socket::before { background: var(--el-color-success); }
 .status-live.polling::before { background: var(--el-color-warning); }
-.status-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.status-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
+.status-search { width: 200px; }
 .status-filter { width: 180px; }
 .status-more { font-size: 20px; }
 .status-node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
@@ -301,6 +327,7 @@ function clearAll() {
   .status-page { gap: 12px; }
   .status-heading h1 { font-size: 21px; }
   .status-controls { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
+  .status-search { grid-column: 1 / -1; width: 100%; }
   .status-filter { width: 100%; }
   .status-cards { padding: 10px; gap: 10px; }
   .status-node-head { padding: 10px 12px; }

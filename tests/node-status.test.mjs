@@ -10,7 +10,7 @@ class MemoryStorage {
 const storage = new MemoryStorage()
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
 
-const { bandwidthParts, clearPrefs, inSavedOrder, loadPrefs, moveItem, sampleBandwidth, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
+const { bandwidthParts, clearPrefs, inSavedOrder, loadPrefs, matchingServers, moveItem, sampleBandwidth, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
 
 const server = (id, extra = {}) => ({ id, name: `server-${id}`, hostname: '', enabled: true, online: true, bound: true, terminal: false,
   reported_ipv4: '', reported_ipv6: '', peer_ip: '', boot_time: null, ...extra })
@@ -18,15 +18,15 @@ const ids = list => list.map(s => s.id)
 
 test('bandwidth uses decimal bit-rate units independently for each direction', () => {
   const cases = [
-    [0, '0', 'Mbps'], [0.0005, '500', 'bps'], [0.001, '1', 'kbps'], [0.25, '250', 'kbps'],
-    [1, '1', 'Mbps'], [999.99, '999.99', 'Mbps'], [1000, '1', 'Gbps'],
-    [1250, '1.25', 'Gbps'], [1e6, '1', 'Tbps'],
+    [0, '0.00', 'Mbps'], [0.0005, '500.00', 'bps'], [0.001, '1.00', 'kbps'], [0.25, '250.00', 'kbps'],
+    [1, '1.00', 'Mbps'], [8.126, '8.13', 'Mbps'], [999.99, '999.99', 'Mbps'], [1000, '1.00', 'Gbps'],
+    [1250, '1.25', 'Gbps'], [1e6, '1.00', 'Tbps'],
   ]
   for (const [rate, value, unit] of cases) assert.deepEqual(bandwidthParts(rate), { value, unit })
   for (const rate of [null, -1, NaN, Infinity]) assert.deepEqual(bandwidthParts(rate), { value: '—', unit: '' })
   const sample = { network_ready: true, tx_mbps: 1250 }
   assert.equal(sampleBandwidth(sample, 'tx_mbps'), '1.25 Gbps')
-  assert.equal(sampleBandwidth(sample, 'rx_mbps'), '0 Mbps')
+  assert.equal(sampleBandwidth(sample, 'rx_mbps'), '0.00 Mbps')
   assert.equal(sampleBandwidth({ ...sample, network_ready: false }, 'tx_mbps'), '—')
   assert.equal(sampleBandwidth(null, 'rx_mbps'), '—')
 })
@@ -39,6 +39,23 @@ test('manual order follows the saved IDs and puts new servers last', () => {
   assert.deepEqual(moveItem(list, 3, 0), [4, 1, 2, 3])
   assert.deepEqual(moveItem(list, 0, 2), [2, 3, 1, 4])
   assert.deepEqual(moveItem(list, 0, 9), [1, 2, 3, 4])
+  assert.deepEqual(moveItem([list[0], list[2]], 1, 0, list), [3, 2, 1, 4], 'filtered-out items keep their positions')
+})
+
+test('node names match whole groups and addresses or hostnames match individual members', () => {
+  const servers = [
+    server(1, { hostname: 'Edge-HK', reported_ipv4: '192.0.2.7', reported_ipv6: '2001:DB8::7' }),
+    server(2, { peer_ip: '198.51.100.4' }),
+    server(3, { public_address: 'relay.example.test', tunnel_public_host: '203.0.113.1' }),
+  ]
+  const node = { name: 'HK 出口', servers }
+  for (const match of ['', 'hk 出', '出口']) assert.equal(matchingServers(node, match), servers)
+  for (const [term, id] of [['edge-hk', 1], ['.0.2.', 1], ['db8::7', 1], ['198.51.', 2],
+    ['server-2', 2], ['203.0.', 3], ['relay.example', 3]]) {
+    assert.deepEqual(ids(matchingServers(node, term)), [id])
+  }
+  assert.equal(matchingServers(node, 'unmatched'), undefined)
+  assert.deepEqual(matchingServers({ name: 'Empty', servers: [] }, 'emp'), [])
 })
 
 test('a saved node order survives inventory changes and is independent of member order', () => {

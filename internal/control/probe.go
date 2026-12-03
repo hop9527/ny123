@@ -11,7 +11,7 @@ import (
 // userProbeHidden removes the machine description from probes shown to
 // users (jsonb minus text[]): it is for administrators, and users keep the
 // fields they had before Agents reported it.
-const userProbeHidden = `-'{arch,platform,kernel,cpu_cores,process_count,swap_total,swap_used,system_ready}'::text[]`
+const userProbeHidden = `-'{arch,platform,kernel,cpu_model,cpu_cores,process_count,swap_total,swap_used,system_ready}'::text[]`
 
 // cleanProbeSystem bounds the machine description an Agent reports before it
 // is stored and shown: an Agent is not trusted to send display-safe text, and
@@ -20,6 +20,7 @@ func cleanProbeSystem(p *pb.Probe) {
 	p.Arch = probe.SystemText(p.Arch, 32)
 	p.Platform = probe.SystemText(p.Platform, probe.MaxSystemText)
 	p.Kernel = probe.SystemText(p.Kernel, probe.MaxSystemText)
+	p.CpuModel = probe.SystemText(p.CpuModel, probe.MaxSystemText)
 	if p.CpuCores < 0 || p.CpuCores > 1<<16 {
 		p.CpuCores = 0
 	}

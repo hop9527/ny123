@@ -41,6 +41,19 @@ func TestOSReleaseName(t *testing.T) {
 	}
 }
 
+func TestCPUModel(t *testing.T) {
+	for data, want := range map[string]string{
+		"processor : 0\nmodel name : AMD EPYC 7R13\n":                                "AMD EPYC 7R13",
+		"processor : 0\nProcessor : ARMv7 Processor rev 5\n":                         "ARMv7 Processor rev 5",
+		"processor : 0\nCPU implementer : 0x41\nCPU part : 0xd0c\n\nprocessor : 1\n": "ARM implementer 0x41 / part 0xd0c",
+		"processor : 0\nHardware : motherboard\n":                                    "",
+	} {
+		if got := cpuModel(strings.NewReader(data)); got != want {
+			t.Errorf("cpuModel(%q) = %q, want %q", data, got, want)
+		}
+	}
+}
+
 func TestCountProcesses(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"1", "42", "31337", "self", "net", "1a", "sys"} {

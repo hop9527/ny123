@@ -1,7 +1,7 @@
 // Shared helpers of the administrator's node status page: preferences kept in
 // this browser, sorting, titles and display formatting. Type imports only, so
 // tests can load it with node --experimental-strip-types.
-import type { StatusServer, StatusUpdate } from './api'
+import type { StatusNode, StatusServer, StatusUpdate } from './api'
 
 export const prefPrefix = 'nekopass.status.'
 export type ViewMode = 'cards' | 'table'
@@ -126,6 +126,15 @@ export function exitIP(s: StatusServer) {
   return s.reported_ipv4 || s.reported_ipv6 || s.peer_ip || ''
 }
 
+// A matching node keeps all its members, including an empty node.
+export function matchingServers(node: StatusNode, keyword: string): StatusServer[] | undefined {
+  if (!keyword || node.name.toLowerCase().includes(keyword)) return node.servers
+  const matches = node.servers.filter(s =>
+    [s.name, s.hostname, s.reported_ipv4, s.reported_ipv6, s.peer_ip, s.public_address, s.tunnel_public_host]
+      .some(value => value?.toLowerCase().includes(keyword)))
+  return matches.length ? matches : undefined
+}
+
 export function serverTitle(s: StatusServer, mode: TitleMode, note = '') {
   const value = mode === 'hostname' ? s.hostname : mode === 'note' ? note : mode === 'ip' ? exitIP(s) : s.name
   return value || s.name
@@ -150,13 +159,16 @@ export function inSavedOrder<T extends { id: number }>(items: T[], order: number
   return items.slice().sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length))
 }
 
-// Move one node or server in the list as shown and return the new ID order.
-export function moveItem(shown: { id: number }[], from: number, to: number): number[] {
+// Reorder the visible items in their existing slots, leaving filtered-out items in place.
+export function moveItem(shown: { id: number }[], from: number, to: number, all = shown): number[] {
   const ids = shown.map(s => s.id)
-  if (from < 0 || from >= ids.length || to < 0 || to >= ids.length) return ids
+  if (from < 0 || from >= ids.length || to < 0 || to >= ids.length) return all.map(s => s.id)
   const [id] = ids.splice(from, 1)
   ids.splice(to, 0, id)
-  return ids
+  if (all.length === shown.length) return ids
+  const visible = new Set(ids)
+  let index = 0
+  return all.map(s => visible.has(s.id) ? ids[index++] : s.id)
 }
 
 export function stateText(s: StatusServer) {
@@ -194,6 +206,7 @@ export function updating(s: StatusServer) {
 }
 
 const number = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
+const rateNumber = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
 
 export function num(v?: number) {
@@ -210,9 +223,9 @@ const rateUnits = [
 
 export function bandwidthParts(mbps: number | null) {
   if (mbps === null || !Number.isFinite(mbps) || mbps < 0) return { value: '—', unit: '' }
-  if (mbps === 0) return { value: '0', unit: 'Mbps' }
+  if (mbps === 0) return { value: rateNumber.format(0), unit: 'Mbps' }
   const scale = rateUnits.find(scale => mbps >= scale.mbps) ?? rateUnits[rateUnits.length - 1]
-  return { value: num(mbps / scale.mbps), unit: scale.unit }
+  return { value: rateNumber.format(mbps / scale.mbps), unit: scale.unit }
 }
 
 export function sampleBandwidth(metrics: StatusServer['metrics'], direction: 'tx_mbps' | 'rx_mbps') {

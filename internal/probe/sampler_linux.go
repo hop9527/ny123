@@ -34,12 +34,16 @@ type Sampler struct {
 // systemInfo describes the machine. It does not change while the process
 // runs, so it is read once.
 type systemInfo struct {
-	arch, platform, kernel string
-	cores                  int32
+	arch, platform, kernel, cpuModel string
+	cores                            int32
 }
 
 func readSystemInfo() *systemInfo {
 	info := &systemInfo{arch: runtime.GOARCH, cores: int32(min(runtime.NumCPU(), math.MaxInt32))}
+	if f, err := os.Open("/proc/cpuinfo"); err == nil {
+		info.cpuModel = cpuModel(f)
+		f.Close()
+	}
 	for _, path := range []string{"/etc/os-release", "/usr/lib/os-release"} {
 		if data, err := os.ReadFile(path); err == nil {
 			info.platform = osReleaseName(string(data))
@@ -323,6 +327,7 @@ func (s *Sampler) sampleSystem(p *pb.Probe, swapOK bool) {
 		s.system = readSystemInfo()
 	}
 	p.Arch, p.Platform, p.Kernel, p.CpuCores = s.system.arch, s.system.platform, s.system.kernel, s.system.cores
+	p.CpuModel = s.system.cpuModel
 	processes, ok := countProcesses("/proc")
 	if ok {
 		p.ProcessCount = processes

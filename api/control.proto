@@ -386,6 +386,7 @@ message Probe {
  int64 swap_total = 34;
  int64 swap_used = 35;
  bool system_ready = 36;
+ string cpu_model = 37;
 }
 message InterfaceTraffic {
  string name = 1;
