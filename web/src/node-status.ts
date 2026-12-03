@@ -300,4 +300,3 @@ export function useReorder(move: (node: number, from: number, to: number) => voi
     end() { from = undefined },
   }
 }
-export type Reorder = ReturnType<typeof useReorder>

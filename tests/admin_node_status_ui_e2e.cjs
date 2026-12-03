@@ -168,6 +168,36 @@ async function atMostTwoLines(cell) {
   assert.ok(fits, 'cell text exceeds two visible lines');
 }
 
+async function checkRowHover(table) {
+  const page = table.page();
+  const rowColors = row => row.evaluate(async el => {
+    const transitions = el.getAnimations({subtree: true}).filter(a => a.transitionProperty === 'background-color');
+    await Promise.all(transitions.map(a => a.finished));
+    return ['td.el-table-fixed-column--left', 'td:not([class*="el-table-fixed-column--"])', 'td.el-table-fixed-column--right'].map(selector => {
+      let cell = el.querySelector(selector);
+      if (!cell) throw new Error('Missing table cell: ' + selector);
+      // A transparent ordinary cell shows the background of its row.
+      while (cell && getComputedStyle(cell).backgroundColor === 'rgba(0, 0, 0, 0)') cell = cell.parentElement;
+      return cell && getComputedStyle(cell).backgroundColor;
+    });
+  });
+  const baseColors = [];
+  for (const selector of ['.el-table__row:not(.el-table__row--striped)', '.el-table__row--striped']) {
+    const row = table.locator(selector).first();
+    await row.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await until(() => row.evaluate(el => !el.matches(':hover, .hover-row')), 'row leaves hover');
+    const before = await rowColors(row);
+    assert.ok(before.every(color => color && color === before[1]), 'fixed cells match their row background');
+    baseColors.push(before[1]);
+    await row.locator('td.el-table-fixed-column--left').hover();
+    await until(() => row.evaluate(el => el.matches(':hover.hover-row')), 'pointer hovers the row');
+    assert.deepEqual(await rowColors(row), before, 'hover preserves the left, ordinary and right cell backgrounds');
+  }
+  assert.notEqual(baseColors[0], baseColors[1], 'the stripe keeps its distinct background');
+  await page.mouse.move(0, 0);
+}
+
 async function bandwidth(node, upload, download) {
   const summary = node.getByRole('group', {name: '实时带宽汇总'});
   await summary.getByTitle('上传合计').getByText('↑ ' + upload, {exact: true}).waitFor();
@@ -481,10 +511,13 @@ async function main() {
     const table = hk.locator('.el-table.status-table');
     await table.waitFor();
     await bandwidth(hk, '5.00 Mbps', '3.00 Mbps');
-    for (const name of ['调整顺序', '服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日流量', '操作']) {
+    for (const name of ['服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日流量', '操作']) {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
     const headers = (await table.getByRole('columnheader').allTextContents()).map(text => text.trim());
+    assert.ok(!headers.includes('调整顺序'), 'server ordering is only available from cards');
+    assert.equal(await table.locator('.status-grip, [draggable="true"]').count(), 0);
+    assert.equal(await table.getByRole('button', {name: /^(上移|下移) /}).count(), 0);
     assert.ok(!headers.includes('信息'), 'server details are available from the node menu');
     assert.deepEqual(headers.slice(0, 6), ['服务器', '状态', '速率', 'CPU', '内存', '磁盘']);
     const serverRow = (nodeTable, id) => nodeTable.locator('.el-table__body tr.el-table__row')
@@ -523,6 +556,7 @@ async function main() {
     const sampleTable = added.locator('.el-table.status-table');
     await sampleTable.waitFor();
     for (const nextTheme of ['浅色', '深色']) {
+      await checkRowHover(table);
       for (const [id, label, stateClass] of [[10,'在线','online'],[23,'离线','offline'],[24,'已停用','muted']]) {
         const badge = cell(table, id, '状态').locator('.status-badge.' + stateClass);
         assert.equal(await badge.innerText(), label);
@@ -569,7 +603,6 @@ async function main() {
     const liveColor = await usageMeter(cpuCell, 'CPU', 90.1);
     assert.ok(liveColor[0] > liveColor[1] && liveColor[0] > liveColor[2], 'live CPU fill should turn red');
     const rows = () => idsOf(table.locator('.el-table__body .status-name [data-server-id]'));
-    const sorted = (want, message) => until(async () => JSON.stringify(await rows()) === JSON.stringify(want), message);
     assert.deepEqual(await rows(), [10, 22, 23, 24]);
     const exitAddresses = cell(table, 22, '出口 IP');
     await exitAddresses.getByText('203.0.113.2', {exact: true}).waitFor();
@@ -665,11 +698,15 @@ async function main() {
     assert.match(await popup.getByRole('status').innerText(), /已连接/);
     await popup.close();
     Object.assign(secondServer, {terminal:false, terminal_supported:false});
+    await page.locator('.el-radio-button').filter({hasText: '卡片'}).click();
     await hk.getByRole('button', {name: '上移 hk-edge-3'}).click();
-    await sorted([10, 23, 22, 24], 'moved up');
+    assert.deepEqual(await idsOf(hkCards), [10, 23, 22, 24], 'move a server card up');
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[10,23,22,24]}');
-    await serverRow(table, 24).locator('.status-grip').dragTo(serverRow(table, 10));
-    await sorted([24, 10, 23, 22], 'dragged to the top');
+    await hk.locator('article[data-server-id="24"] .status-card-head').dragTo(hk.locator('article[data-server-id="10"]'));
+    assert.deepEqual(await idsOf(hkCards), [24, 10, 23, 22], 'drag a card to the top');
+    await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
+    await table.waitFor();
+    assert.deepEqual(await rows(), [24, 10, 23, 22], 'the table follows the card order');
     await page.reload();
     await table.waitFor();
     assert.deepEqual(await rows(), [24, 10, 23, 22]);

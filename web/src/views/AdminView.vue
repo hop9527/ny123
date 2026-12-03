@@ -20,7 +20,7 @@ const {loading,error,refresh}=usePage(async()=>{
   const at=Date.parse(result.generated_at),s=result.stats
   samples.value=[...samples.value.filter(p=>p.at!==at&&p.at<=at),{at,users:s.users,online:s.online_nodes,recharge:s.recharge_cents,connections:s.connections}].filter(p=>p.at>=at-300000).slice(-60)
  }finally{fetching.value=false}
-},{interval:10000})
+})
 const stats=computed(()=>data.value?.stats)
 const pending=computed(()=>stats.value?.waiting_tickets||0)
 const date=computed(()=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(data.value?.generated_at||Date.now())))

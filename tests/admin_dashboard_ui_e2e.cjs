@@ -114,6 +114,9 @@ async function checkHoverLines(page, traffic, dark) {
   });
   const base='http://127.0.0.1:'+server.address().port;
   await page.goto(base+'/admin');await page.getByTestId('admin-overview').waitFor();
+  assert.equal(await page.evaluate(()=>document.visibilityState),'visible');
+  await page.waitForTimeout(11_000); // Stay idle beyond the former 10-second polling interval.
+  assert.deepEqual(ranges,['24h'],'the overview loads once while idle');
   for(const text of ['后台概览','全网流量','待处理工单','服务器资源','最近订单','面板主机'])assert.equal(await page.getByText(text,{exact:true}).isVisible(),true,text);
   assert.equal(await page.locator('.dashboard-stat').count(),4);
   assert.ok((await page.getByTestId('dashboard-recharge').innerText()).includes('1,280.00'));
@@ -149,9 +152,15 @@ async function checkHoverLines(page, traffic, dark) {
   await page.waitForFunction(()=>!document.querySelector('.dashboard-chart-empty'));
   await plot.locator('svg text').filter({hasText:/GiB$/}).first().waitFor();
   await plot.focus();await plot.press('ArrowRight');await tooltip.getByText('512.00 KiB',{exact:true}).waitFor();await tooltip.getByText('2.00 GiB',{exact:true}).waitFor();
-  await page.getByRole('button',{name:'30 天',exact:true}).click();await page.waitForTimeout(200);await page.getByRole('button',{name:'24 小时',exact:true}).click();await page.waitForTimeout(200);
-  assert.ok(ranges.includes('7d')&&ranges.includes('30d'));assert.equal(maxActive,1);
+  for(const [name,range] of [['30 天','30d'],['24 小时','24h']]){
+   await Promise.all([
+    page.waitForResponse(response=>response.url()===base+'/api/v1/admin/dashboard?range='+range),
+    page.getByRole('button',{name,exact:true}).click(),
+   ]);
+  }
+  assert.deepEqual(ranges,['24h','7d','30d','24h'],'each range change loads its data once');assert.equal(maxActive,1);
   revision=1;await page.getByRole('button',{name:'刷新',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-testid="dashboard-users"]')?.textContent.includes('1,285'));
+  assert.deepEqual(ranges,['24h','7d','30d','24h','24h'],'manual refresh reloads the selected range once');
   const tickets=page.getByTestId('dashboard-tickets');
   assert.equal(await tickets.locator('.dashboard-count').innerText(),'3');
   assert.equal(await tickets.getByText('离线节点',{exact:true}).count(),0);
@@ -168,6 +177,6 @@ async function checkHoverLines(page, traffic, dark) {
   await page.goto(base+'/admin/nodes?status=offline');await page.getByText('仅显示已启用的离线节点',{exact:false}).waitFor();assert.equal(await page.locator('.el-table__body-wrapper').getByText('在线节点',{exact:true}).count(),0);await page.getByRole('button',{name:'显示全部节点'}).click();await page.locator('.el-table__body-wrapper').getByText('在线节点',{exact:true}).waitFor();
   for(const target of ['nodes','users','announcements']){await page.goto(base+'/admin/'+target+'?create=1');const dialog=page.getByRole('dialog');await dialog.waitFor();assert.equal(new URL(page.url()).searchParams.has('create'),false,'create shortcut was not consumed');await page.getByRole('button',{name:'取消',exact:true}).count().then(async n=>{if(n)await page.getByRole('button',{name:'取消',exact:true}).last().click()})}
   await page.goto(base+'/admin/tickets?status=waiting_staff&priority=high');await page.getByText('暂无工单',{exact:true}).waitFor();assert.ok(requests.some(p=>p.includes('/admin/tickets?page=1&status=waiting_staff&priority=high')));
-  assert.deepEqual(errors,[]);console.log('PASS dashboard native ECharts palette, tooltip, legend, adaptive units, live refresh, ranges, responsive layout, empty states and shortcuts');
+  assert.deepEqual(errors,[]);console.log('PASS dashboard native ECharts palette, tooltip, legend, adaptive units, idle without polling, manual refresh, ranges, responsive layout, empty states and shortcuts');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);process.exitCode=1});

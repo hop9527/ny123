@@ -241,9 +241,9 @@ function clearAll() {
         <Transition name="status-collapse">
           <div v-show="!collapsed.has(group.node.id)" :id="`status-node-${group.node.id}`" class="status-node-body" :inert="collapsed.has(group.node.id)">
             <div class="status-node-body-inner">
-              <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :drag="drag" :compact="compactTable"
+              <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :compact="compactTable"
                 @terminal="openTerminal(group.node, $event)"
-                @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)" @info="s => showInfo(group.node, s)"
+                @weight="s => editWeight(group.node, s)" @info="s => showInfo(group.node, s)"
                 @upgrade="s => actions.upgradeServer(s)" @remove="s => actions.removeServer(group.node, s)" />
               <div v-else class="status-cards">
                 <NodeStatusCard v-for="(r, i) in group.rows" :key="r.server.id" :node="group.node" :server="r.server" :title="r.title" :subtitle="r.subtitle" :note="r.note"

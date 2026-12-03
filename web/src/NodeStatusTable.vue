@@ -5,10 +5,10 @@ import NodeStatusActions from './NodeStatusActions.vue'
 import NodeStatusBadge from './NodeStatusBadge.vue'
 import NodeStatusCellText from './NodeStatusCellText.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
-import { exitIP, sampleBandwidth, shortStamp, stamp, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
+import { exitIP, sampleBandwidth, shortStamp, stamp, stateText, uptimeText, type StatusRow } from './node-status'
 
-const props = defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; drag: Reorder; compact: boolean }>()
-const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
+defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; compact: boolean }>()
+const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer] }>()
 const traffic = (value: number | null) => value == null ? '—' : bytes(value)
 const directions = [
   { field: 'tx_mbps', label: '上传', icon: 'arrow-up' },
@@ -19,20 +19,11 @@ const resources = [
   { kind: 'memory', label: '内存', width: 132 },
   { kind: 'disk', label: '磁盘', width: 132 },
 ] as const
-
-function dropRow(event: DragEvent) {
-  if (!(event.target instanceof Element)) return
-  const marker = event.target.closest('tr')?.querySelector<HTMLElement>('[data-server-id]')
-  if (!marker) return
-  const index = props.rows.findIndex(row => row.server.id === Number(marker.dataset.serverId))
-  if (index >= 0) props.drag.drop(props.node.id, index, event)
-}
 </script>
 
 <template>
   <el-table :data="rows" row-key="server.id" stripe flexible class="status-table"
-    :aria-label="`${node.name} 的服务器`" :scrollbar-tabindex="0" empty-text="此节点尚无服务器"
-    @dragover="drag.over(node.id, $event)" @drop="dropRow">
+    :aria-label="`${node.name} 的服务器`" :scrollbar-tabindex="0" empty-text="此节点尚无服务器">
     <el-table-column label="服务器" class-name="status-name" :fixed="compact ? false : 'left'" min-width="152">
       <template #default="{ row }">
         <NodeStatusCellText :data-server-id="row.server.id" :primary="row.title">
@@ -82,15 +73,6 @@ function dropRow(event: DragEvent) {
           :secondary="`↓ ${traffic(row.server.today_rx_bytes)}`" secondary-title="今日下载（UTC+8）" />
       </template>
     </el-table-column>
-    <el-table-column label="调整顺序" width="108" align="center">
-      <template #default="{ row, $index }">
-        <div class="status-order">
-          <span class="status-grip" draggable="true" title="拖动调整顺序" aria-hidden="true" @dragstart="drag.start(node.id, $index, $event)" @dragend="drag.end()">⠿</span>
-          <button type="button" :disabled="$index === 0" :aria-label="`上移 ${row.title}`" @click="emit('move', $index, $index - 1)">↑</button>
-          <button type="button" :disabled="$index === rows.length - 1" :aria-label="`下移 ${row.title}`" @click="emit('move', $index, $index + 1)">↓</button>
-        </div>
-      </template>
-    </el-table-column>
     <el-table-column label="操作" class-name="status-action-cell" fixed="right" align="right" :width="compact ? 100 : 134">
       <template #default="{ row }">
         <NodeStatusActions table :node="node" :server="row.server" :title="row.title" :busy="busy === row.server.id || busy === node.id"
@@ -103,10 +85,8 @@ function dropRow(event: DragEvent) {
 <style scoped>
 .status-table { width: 100%; font-variant-numeric: tabular-nums; }
 .status-table strong { font-weight: 600; }
-.status-order { display: flex; justify-content: center; align-items: center; gap: 4px; }
-.status-order button { width: 24px; height: 24px; padding: 0; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
-.status-order button:disabled { opacity: .4; cursor: default; }
-.status-grip { cursor: grab; color: var(--muted); padding: 0 4px; user-select: none; }
+.status-table :deep(.el-table__row) { --el-table-row-hover-bg-color: var(--el-table-tr-bg-color); }
+.status-table :deep(.el-table__row--striped) { --el-table-row-hover-bg-color: var(--el-fill-color-lighter); }
 .status-rate { display: flex; align-items: center; gap: 6px; line-height: 20px; text-align: left; }
 .rate-direction { display: inline-flex; flex: none; color: var(--el-text-color-regular); }
 .rate-direction .ui-icon { flex: none; width: 12px; height: 12px; stroke-width: 2; }
