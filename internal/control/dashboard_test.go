@@ -179,7 +179,8 @@ func TestAdminDashboardAuthorizationMoneyAndDurableTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { f.p.Exec(ctx, "DELETE FROM nodes WHERE id=ANY($1)", []int64{node, disabled}) })
-	p := &pb.Probe{SampledAt: now.Add(-5 * time.Second).Unix(), BootId: "fixture-dashboard-private-boot", NetworkCountersReady: true, NetworkCounters: []*pb.InterfaceTraffic{{Name: "fixture-private-interface", RxBytes: 1000, TxBytes: 2000}}, CpuReady: true, CpuPercent: 12, MemoryReady: true, MemoryUsed: 40, MemoryTotal: 100}
+	p := &pb.Probe{SampledAt: now.Add(-5 * time.Second).Unix(), BootId: "fixture-dashboard-private-boot", NetworkCountersReady: true, NetworkCounters: []*pb.InterfaceTraffic{{Name: "fixture-private-interface", RxBytes: 1000, TxBytes: 2000}}, CpuReady: true, CpuPercent: 12, MemoryReady: true, MemoryUsed: 40, MemoryTotal: 100,
+		ForwardedReady: true, ForwardedEpoch: 5}
 	apply := func(at time.Time) {
 		t.Helper()
 		tr, err := f.p.Begin(ctx)
@@ -196,8 +197,12 @@ func TestAdminDashboardAuthorizationMoneyAndDurableTraffic(t *testing.T) {
 	}
 	apply(now.Add(-5 * time.Second))
 	p.SampledAt = now.Unix()
-	p.NetworkCounters[0].RxBytes += 1000000
-	p.NetworkCounters[0].TxBytes += 2000000
+	// Interface counters are ignored; the forwarded payload is counted.
+	p.NetworkCounters[0].RxBytes += 7000000
+	p.NetworkCounters[0].TxBytes += 9000000
+	p.ForwardedSeconds = 5
+	p.ForwardedDownloadBytes += 1000000
+	p.ForwardedUploadBytes += 2000000
 	apply(now)
 	f.s.panelProbe.Store(p)
 	get := func(period string) dashboardResponse {

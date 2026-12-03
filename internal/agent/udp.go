@@ -355,6 +355,7 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 			}
 			delivered, err := batch.send(s, a, datagrams, write)
 			count.Add(delivered)
+			e.forwarded.download.Add(delivered)
 			if err != nil {
 				return
 			}
@@ -411,6 +412,7 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 			}
 			delivered, err := batch.send(s, a, payloads, write)
 			count.Add(delivered)
+			e.forwarded.upload.Add(delivered)
 			clear(payloads)
 			// Queued datagrams count against the node budget until written.
 			charge := int64(0)

@@ -363,9 +363,9 @@ func (s *Server) telegramNodes(ctx context.Context, page int) (string, *telegram
 		}
 		card := "━━━━━━━━━━━━━━\n<b>" + tgText(name) + "</b>  " + state + "\n" + telegramMetrics(p)
 		if trafficReady {
-			card += fmt.Sprintf("\n今日流量  ↑ %s · ↓ %s\n近 30 天  ↑ %s · ↓ %s", tgBytes(todayTX), tgBytes(todayRX), tgBytes(monthTX), tgBytes(monthRX))
+			card += fmt.Sprintf("\n今日转发  ↑ %s · ↓ %s\n近 30 天  ↑ %s · ↓ %s", tgBytes(todayTX), tgBytes(todayRX), tgBytes(monthTX), tgBytes(monthRX))
 		} else {
-			card += "\n累计流量  等待节点采样"
+			card += "\n转发流量  等待节点上报"
 		}
 		if uptimeReady {
 			if online && received != nil && time.Now().After(*received) {

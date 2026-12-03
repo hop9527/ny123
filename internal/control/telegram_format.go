@@ -43,8 +43,12 @@ func telegramMetrics(p *pb.Probe) string {
 			lines = append(lines, item.label+"  暂无数据")
 		}
 	}
+	// Nodes report what they forward; the panel machine forwards nothing.
+	if p.ForwardedReady && usableRate(p.ForwardedDownloadMbps) && usableRate(p.ForwardedUploadMbps) {
+		lines = append(lines, fmt.Sprintf("转发  ↓ %.2f Mbps  ↑ %.2f Mbps", p.ForwardedDownloadMbps, p.ForwardedUploadMbps))
+	}
 	if p.NetworkReady {
-		lines = append(lines, fmt.Sprintf("网络  ↓ %.2f Mbps  ↑ %.2f Mbps", p.RxMbps, p.TxMbps))
+		lines = append(lines, fmt.Sprintf("网卡  ↓ %.2f Mbps  ↑ %.2f Mbps", p.RxMbps, p.TxMbps))
 	}
 	if p.DiskIoReady {
 		lines = append(lines, fmt.Sprintf("主磁盘 I/O  读 %s · 写 %s", tgIORate(p.DiskReadBytesPerSecond), tgIORate(p.DiskWriteBytesPerSecond)))

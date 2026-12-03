@@ -3572,8 +3572,22 @@ type Probe struct {
 	SwapUsed                int64                  `protobuf:"varint,35,opt,name=swap_used,json=swapUsed,proto3" json:"swap_used,omitempty"`
 	SystemReady             bool                   `protobuf:"varint,36,opt,name=system_ready,json=systemReady,proto3" json:"system_ready,omitempty"`
 	CpuModel                string                 `protobuf:"bytes,37,opt,name=cpu_model,json=cpuModel,proto3" json:"cpu_model,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Payload this Agent has relayed since it started counting: upload is what
+	// clients sent toward their targets, download what came back to them. An
+	// exit server counts the traffic its ingress servers relay through it.
+	ForwardedUploadBytes   int64 `protobuf:"varint,38,opt,name=forwarded_upload_bytes,json=forwardedUploadBytes,proto3" json:"forwarded_upload_bytes,omitempty"`
+	ForwardedDownloadBytes int64 `protobuf:"varint,39,opt,name=forwarded_download_bytes,json=forwardedDownloadBytes,proto3" json:"forwarded_download_bytes,omitempty"`
+	// A random number naming this counting session; a new one restarts both
+	// counters at zero.
+	ForwardedEpoch int64 `protobuf:"varint,40,opt,name=forwarded_epoch,json=forwardedEpoch,proto3" json:"forwarded_epoch,omitempty"`
+	// How long this session has been counting, in seconds.
+	ForwardedSeconds int64 `protobuf:"varint,41,opt,name=forwarded_seconds,json=forwardedSeconds,proto3" json:"forwarded_seconds,omitempty"`
+	// Relay rates over the previous sampling interval, in megabits per second.
+	ForwardedUploadMbps   float64 `protobuf:"fixed64,42,opt,name=forwarded_upload_mbps,json=forwardedUploadMbps,proto3" json:"forwarded_upload_mbps,omitempty"`
+	ForwardedDownloadMbps float64 `protobuf:"fixed64,43,opt,name=forwarded_download_mbps,json=forwardedDownloadMbps,proto3" json:"forwarded_download_mbps,omitempty"`
+	ForwardedReady        bool    `protobuf:"varint,44,opt,name=forwarded_ready,json=forwardedReady,proto3" json:"forwarded_ready,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *Probe) Reset() {
@@ -3863,6 +3877,55 @@ func (x *Probe) GetCpuModel() string {
 		return x.CpuModel
 	}
 	return ""
+}
+
+func (x *Probe) GetForwardedUploadBytes() int64 {
+	if x != nil {
+		return x.ForwardedUploadBytes
+	}
+	return 0
+}
+
+func (x *Probe) GetForwardedDownloadBytes() int64 {
+	if x != nil {
+		return x.ForwardedDownloadBytes
+	}
+	return 0
+}
+
+func (x *Probe) GetForwardedEpoch() int64 {
+	if x != nil {
+		return x.ForwardedEpoch
+	}
+	return 0
+}
+
+func (x *Probe) GetForwardedSeconds() int64 {
+	if x != nil {
+		return x.ForwardedSeconds
+	}
+	return 0
+}
+
+func (x *Probe) GetForwardedUploadMbps() float64 {
+	if x != nil {
+		return x.ForwardedUploadMbps
+	}
+	return 0
+}
+
+func (x *Probe) GetForwardedDownloadMbps() float64 {
+	if x != nil {
+		return x.ForwardedDownloadMbps
+	}
+	return 0
+}
+
+func (x *Probe) GetForwardedReady() bool {
+	if x != nil {
+		return x.ForwardedReady
+	}
+	return false
 }
 
 type InterfaceTraffic struct {
@@ -4342,7 +4405,7 @@ const file_api_control_proto_rawDesc = "" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12+\n" +
 	"\x11key_authorization\x18\x03 \x01(\tR\x10keyAuthorization\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\x03R\brevision\x12!\n" +
-	"\fexpires_unix\x18\x05 \x01(\x03R\vexpiresUnix\"\xff\t\n" +
+	"\fexpires_unix\x18\x05 \x01(\x03R\vexpiresUnix\"\xda\f\n" +
 	"\x05Probe\x12\x1d\n" +
 	"\n" +
 	"sampled_at\x18\x01 \x01(\x03R\tsampledAt\x12\x1f\n" +
@@ -4390,7 +4453,14 @@ const file_api_control_proto_rawDesc = "" +
 	"swap_total\x18\" \x01(\x03R\tswapTotal\x12\x1b\n" +
 	"\tswap_used\x18# \x01(\x03R\bswapUsed\x12!\n" +
 	"\fsystem_ready\x18$ \x01(\bR\vsystemReady\x12\x1b\n" +
-	"\tcpu_model\x18% \x01(\tR\bcpuModel\"\\\n" +
+	"\tcpu_model\x18% \x01(\tR\bcpuModel\x124\n" +
+	"\x16forwarded_upload_bytes\x18& \x01(\x03R\x14forwardedUploadBytes\x128\n" +
+	"\x18forwarded_download_bytes\x18' \x01(\x03R\x16forwardedDownloadBytes\x12'\n" +
+	"\x0fforwarded_epoch\x18( \x01(\x03R\x0eforwardedEpoch\x12+\n" +
+	"\x11forwarded_seconds\x18) \x01(\x03R\x10forwardedSeconds\x122\n" +
+	"\x15forwarded_upload_mbps\x18* \x01(\x01R\x13forwardedUploadMbps\x126\n" +
+	"\x17forwarded_download_mbps\x18+ \x01(\x01R\x15forwardedDownloadMbps\x12'\n" +
+	"\x0fforwarded_ready\x18, \x01(\bR\x0eforwardedReady\"\\\n" +
 	"\x10InterfaceTraffic\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\brx_bytes\x18\x02 \x01(\x03R\arxBytes\x12\x19\n" +

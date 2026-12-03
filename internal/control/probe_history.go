@@ -19,11 +19,11 @@ var probeLocation = time.FixedZone("UTC+8", 8*3600)
 const probeNodeColumns = `n.first_connected_at,n.last_seen AS last_report_at,
  COALESCE((n.probe->>'uptime_seconds')::bigint,0) AS uptime_seconds,
  COALESCE((n.probe->>'uptime_ready')::boolean,false) AS uptime_ready,
- (pc.node_id IS NOT NULL) AS traffic_ready,
+ COALESCE(pc.ready,false) AS traffic_ready,
  COALESCE(pt.today_rx,0)::bigint AS traffic_today_rx_bytes,COALESCE(pt.today_tx,0)::bigint AS traffic_today_tx_bytes,
  COALESCE(pt.month_rx,0)::bigint AS traffic_30d_rx_bytes,COALESCE(pt.month_tx,0)::bigint AS traffic_30d_tx_bytes`
 
-const probeNodeJoins = ` LEFT JOIN node_probe_counters pc ON pc.node_id=n.id
+const probeNodeJoins = ` LEFT JOIN LATERAL (SELECT true AS ready FROM node_traffic_counters WHERE node_id=n.id LIMIT 1) pc ON true
  LEFT JOIN LATERAL (SELECT
  sum(rx_bytes) FILTER(WHERE day=(now() AT TIME ZONE 'Asia/Shanghai')::date) AS today_rx,
  sum(tx_bytes) FILTER(WHERE day=(now() AT TIME ZONE 'Asia/Shanghai')::date) AS today_tx,
@@ -100,103 +100,21 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 	if err := tx.QueryRow(ctx, "SELECT probe,COALESCE(parent_node_id,id) FROM nodes WHERE id=$1 FOR UPDATE", node).Scan(&previous, &owner); err != nil {
 		return err
 	}
+	p = proto.Clone(p).(*pb.Probe)
+	cleanProbeForwarding(p)
 	var old pb.Probe
 	_ = json.Unmarshal(previous, &old)
-	if old.SampledAt >= p.SampledAt && !p.NetworkCountersReady {
+	// Every report repeats the latest sample until the next one is taken. A
+	// sample is new when it was taken later, or later in the same counting
+	// session (forwarded_seconds is measured on a monotonic clock, so this
+	// holds when the Agent's wall clock steps back), or by another session
+	// even with its clock behind, as after an Agent restarts.
+	sameSession := p.ForwardedReady && old.ForwardedReady && p.ForwardedEpoch == old.ForwardedEpoch
+	if p.SampledAt <= old.SampledAt && (!p.ForwardedReady || sameSession && p.ForwardedSeconds <= old.ForwardedSeconds) {
 		return nil
 	}
-	if p.NetworkCountersReady {
-		var oldBoot string
-		var sampled int64
-		var received time.Time
-		var data []byte
-		err := tx.QueryRow(ctx, "SELECT boot_id,sampled_at,received_at,counters FROM node_probe_counters WHERE node_id=$1", node).Scan(&oldBoot, &sampled, &received, &data)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		hasPrevious := err == nil
-		if old.SampledAt >= p.SampledAt && hasPrevious && oldBoot == p.BootId && !(old.UptimeReady && p.UptimeReady && p.UptimeSeconds > old.UptimeSeconds) {
-			return nil
-		}
-		oldCounters := map[string]probeCounter{}
-		if hasPrevious {
-			if err = json.Unmarshal(data, &oldCounters); err != nil {
-				return err
-			}
-		}
-		current := map[string]probeCounter{}
-		var rx, txBytes int64
-		observed := false
-		for _, counter := range p.NetworkCounters {
-			v := probeCounter{counter.RxBytes, counter.TxBytes}
-			current[counter.Name] = v
-			if !hasPrevious {
-				continue
-			}
-			prior, ok := oldCounters[counter.Name]
-			if oldBoot != p.BootId {
-				observed = true
-				rx += v.RX
-				txBytes += v.TX
-				continue
-			}
-			if !ok {
-				continue
-			} // A newly selected interface starts a fresh baseline.
-			observed = true
-			if v.RX >= prior.RX {
-				rx += v.RX - prior.RX
-			} else {
-				rx += v.RX
-			}
-			if v.TX >= prior.TX {
-				txBytes += v.TX - prior.TX
-			} else {
-				txBytes += v.TX
-			}
-		}
-		// Record zero for a first baseline. Add the full subsequent deltas
-		// before splitting them into the shorter daily and hourly windows.
-		if !hasPrevious || rx != 0 || txBytes != 0 {
-			_, err = tx.Exec(ctx, `INSERT INTO node_probe_traffic_totals(owner_id,server_id,total_bytes)
- VALUES($1,$2,$3::bigint::numeric + $4::bigint)
- ON CONFLICT(owner_id,server_id) DO UPDATE
- SET total_bytes=node_probe_traffic_totals.total_bytes+excluded.total_bytes`, owner, node, rx, txBytes)
-			if err != nil {
-				return err
-			}
-		}
-		if hasPrevious && observed {
-			start := received
-			if oldBoot != p.BootId && p.UptimeReady {
-				// Limit conversion to the retained interval before making a Duration.
-				boot := now.Add(-time.Duration(min(p.UptimeSeconds, int64(31*86400))) * time.Second)
-				start = maxTime(start, boot)
-			}
-			for _, day := range splitProbeTraffic(start, now, rx, txBytes) {
-				_, err = tx.Exec(ctx, `INSERT INTO node_probe_traffic_daily(node_id,day,rx_bytes,tx_bytes) VALUES($1,$2::date,$3,$4)
- ON CONFLICT(node_id,day) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_daily.rx_bytes::numeric+excluded.rx_bytes)::bigint,tx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_daily.tx_bytes::numeric+excluded.tx_bytes)::bigint`, node, day.Day.Format("2006-01-02"), day.RX, day.TX)
-				if err != nil {
-					return err
-				}
-			}
-			if now.After(start) {
-				for _, hour := range splitDashboardHours(start, now, rx, txBytes) {
-					_, err = tx.Exec(ctx, `INSERT INTO node_probe_traffic_hourly(node_id,bucket_at,rx_bytes,tx_bytes,observed_ns) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(node_id,bucket_at) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_hourly.rx_bytes::numeric+excluded.rx_bytes)::bigint,tx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_hourly.tx_bytes::numeric+excluded.tx_bytes)::bigint,observed_ns=LEAST(3600000000000,node_probe_traffic_hourly.observed_ns+excluded.observed_ns)`, node, hour.At, hour.RX, hour.TX, hour.ObservedNS)
-					if err != nil {
-						return err
-					}
-				}
-			}
-		}
-		data, err = json.Marshal(current)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO node_probe_counters(node_id,boot_id,sampled_at,received_at,counters) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(node_id) DO UPDATE SET boot_id=excluded.boot_id,sampled_at=excluded.sampled_at,received_at=excluded.received_at,counters=excluded.counters`, node, p.BootId, p.SampledAt, now, data)
-		if err != nil {
+	if p.ForwardedReady {
+		if err := countForwarded(ctx, tx, node, owner, p, now); err != nil {
 			return err
 		}
 	}
@@ -204,6 +122,8 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 	public.BootId = ""
 	public.NetworkCounters = nil
 	public.NetworkCountersReady = false
+	// The session and its age stay to recognise the session's next sample.
+	public.ForwardedUploadBytes, public.ForwardedDownloadBytes = 0, 0
 	cleanProbeSystem(public)
 	data, err := json.Marshal(public)
 	if err != nil {
@@ -240,6 +160,90 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 	}
 	_, err = tx.Exec(ctx, "DELETE FROM node_probe_traffic_hourly WHERE node_id=$1 AND bucket_at<$2", node, now.Truncate(time.Hour).Add(-47*time.Hour))
 	return err
+}
+
+// forwardedSessions is how many counting sessions of a server keep their
+// last counters. A report from a session no longer kept would count all its
+// traffic again, so this covers Agents that restart often, or two Agents
+// wrongly sharing one server's credential, with room to spare.
+const forwardedSessions = 8
+
+// countForwarded adds the traffic a server forwarded since its counting
+// session last reported to the server's daily, hourly and lifetime totals.
+// Upload is stored as tx_bytes and download as rx_bytes: the columns keep the
+// direction the pages show as ↑ and ↓.
+func countForwarded(ctx context.Context, tx pgx.Tx, node, owner int64, p *pb.Probe, now time.Time) error {
+	var upload, download int64
+	var start time.Time
+	err := tx.QueryRow(ctx, "SELECT upload_bytes,download_bytes,received_at FROM node_traffic_counters WHERE node_id=$1 AND epoch=$2", node, p.ForwardedEpoch).Scan(&upload, &download, &start)
+	fresh := errors.Is(err, pgx.ErrNoRows)
+	switch {
+	case fresh:
+		// A new session counted from zero, starting when it says it did.
+		upload, download = 0, 0
+		start = now.Add(-time.Duration(min(p.ForwardedSeconds, int64(31*86400))) * time.Second)
+	case err != nil:
+		return err
+	case p.ForwardedUploadBytes < upload || p.ForwardedDownloadBytes < download:
+		// A session's counters never decrease: this report is older than
+		// one already counted.
+		return nil
+	}
+	up, down := p.ForwardedUploadBytes-upload, p.ForwardedDownloadBytes-download
+	// The server's latest counted report, from any session. The time before
+	// it is already observed, so a second Agent wrongly sharing the server's
+	// credential adds its bytes to those hours but not their duration again.
+	var seen *time.Time
+	if err = tx.QueryRow(ctx, "SELECT max(received_at) FROM node_traffic_counters WHERE node_id=$1", node).Scan(&seen); err != nil {
+		return err
+	}
+	observedFrom := start
+	if seen != nil && seen.After(observedFrom) {
+		observedFrom = *seen
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO node_traffic_counters(node_id,epoch,upload_bytes,download_bytes,received_at) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(node_id,epoch) DO UPDATE SET upload_bytes=excluded.upload_bytes,download_bytes=excluded.download_bytes,received_at=excluded.received_at`, node, p.ForwardedEpoch, p.ForwardedUploadBytes, p.ForwardedDownloadBytes, now)
+	if err != nil {
+		return err
+	}
+	if fresh {
+		// Keep this session, even if the panel's clock stepped back, and the
+		// latest others.
+		_, err = tx.Exec(ctx, `DELETE FROM node_traffic_counters WHERE node_id=$1 AND epoch<>$2 AND epoch NOT IN
+ (SELECT epoch FROM node_traffic_counters WHERE node_id=$1 AND epoch<>$2 ORDER BY received_at DESC,epoch LIMIT $3)`, node, p.ForwardedEpoch, forwardedSessions-1)
+		if err != nil {
+			return err
+		}
+	}
+	// A server's first session also creates its zero total.
+	if fresh || up != 0 || down != 0 {
+		_, err = tx.Exec(ctx, `INSERT INTO node_probe_traffic_totals(owner_id,server_id,total_bytes)
+ VALUES($1,$2,$3::bigint::numeric + $4::bigint)
+ ON CONFLICT(owner_id,server_id) DO UPDATE
+ SET total_bytes=node_probe_traffic_totals.total_bytes+excluded.total_bytes`, owner, node, up, down)
+		if err != nil {
+			return err
+		}
+	}
+	for _, day := range splitProbeTraffic(start, now, down, up) {
+		_, err = tx.Exec(ctx, `INSERT INTO node_probe_traffic_daily(node_id,day,rx_bytes,tx_bytes) VALUES($1,$2::date,$3,$4)
+ ON CONFLICT(node_id,day) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_daily.rx_bytes::numeric+excluded.rx_bytes)::bigint,tx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_daily.tx_bytes::numeric+excluded.tx_bytes)::bigint`, node, day.Day.Format("2006-01-02"), day.RX, day.TX)
+		if err != nil {
+			return err
+		}
+	}
+	for _, hour := range splitDashboardHours(start, now, down, up) {
+		// An hour nobody has measured yet takes this report's whole share of
+		// it; a measured one gains only the time after the latest report.
+		left, right := maxTime(start, hour.At), minTime(now, hour.At.Add(time.Hour))
+		unseen := max(0, right.Sub(maxTime(left, observedFrom)))
+		_, err = tx.Exec(ctx, `INSERT INTO node_probe_traffic_hourly(node_id,bucket_at,rx_bytes,tx_bytes,observed_ns) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(node_id,bucket_at) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_hourly.rx_bytes::numeric+excluded.rx_bytes)::bigint,tx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_hourly.tx_bytes::numeric+excluded.tx_bytes)::bigint,observed_ns=LEAST(3600000000000,node_probe_traffic_hourly.observed_ns+$6)`, node, hour.At, hour.RX, hour.TX, hour.ObservedNS, int64(unseen))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type probeHistoryPoint struct {

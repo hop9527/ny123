@@ -1188,7 +1188,7 @@ paths:
       summary: Physical servers attached to each managed node
       responses:
         '200':
-          description: "Each node includes id, name, enabled, ingress_enabled, tunnel_exit_enabled (server weights only matter on exit nodes) and servers. The original server comes first (primary=true) and retains its node ID. Each server has its own id, name, weight (0 = not used for forwarding), bound status, hostname, agent_version, protocol_version, update_supported, update_status ({generation, version, state queued|running|completed|failed|unconfirmed, error} or null), terminal_supported (root terminal helper installed), terminal (a terminal can be opened now: enabled, online, helper installed, protocol 42 or newer), deletable (a member server that is disabled or silent for 60 s), the last reported arch, platform, kernel, cpu_model and cpu_cores, configured and observed addresses, heartbeat, boot_time (probe sample time minus uptime), live metrics (the probe, including process_count, swap_total, swap_used and system_ready) and today's interface traffic in UTC+8. Never-connected servers are marked bound=false. Metrics and boot_time are null when disabled, offline or stale."
+          description: "Each node includes id, name, enabled, ingress_enabled, tunnel_exit_enabled (server weights only matter on exit nodes) and servers. The original server comes first (primary=true) and retains its node ID. Each server has its own id, name, weight (0 = not used for forwarding), bound status, hostname, agent_version, protocol_version, update_supported, update_status ({generation, version, state queued|running|completed|failed|unconfirmed, error} or null), terminal_supported (root terminal helper installed), terminal (a terminal can be opened now: enabled, online, helper installed, protocol 42 or newer), deletable (a member server that is disabled or silent for 60 s), the last reported arch, platform, kernel, cpu_model and cpu_cores, configured and observed addresses, heartbeat, boot_time (probe sample time minus uptime), live metrics (the probe, including process_count, swap_total, swap_used and system_ready) and today's forwarded traffic in UTC+8 (the payload the Agent relays, not interface counters). Never-connected servers are marked bound=false. Metrics and boot_time are null when disabled, offline or stale."
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
   /admin/node-status/ws:
@@ -1230,7 +1230,7 @@ paths:
                     traffic_today_rx_bytes: {type: integer, format: int64}
                     traffic_today_tx_bytes: {type: integer, format: int64}
                     traffic_30d_rx_bytes: {type: integer, format: int64}
-                    traffic_30d_tx_bytes: {type: integer, format: int64, description: UTC+8 calendar days including today; machine-interface traffic independent of user billing}
+                    traffic_30d_tx_bytes: {type: integer, format: int64, description: UTC+8 calendar days including today; forwarded payload independent of user billing}
                     metrics: {$ref: '#/components/schemas/Probe'}
   /node-status/{id}/history:
     parameters:
@@ -1300,10 +1300,11 @@ paths:
     get:
       summary: Admin lists nodes, including the saved per-node token; legacy hash-only nodes show empty until they connect or are edited
       description: >
-        total_traffic_bytes is the cumulative number of received and transmitted bytes measured
-        across a logical node's servers, including contributions from members subsequently removed.
-        It is initialized from retained daily probe records and is null until the first counter sample.
-        today_traffic_bytes reports the current members' traffic for the Asia/Shanghai calendar day.
+        total_traffic_bytes is the cumulative payload (download plus upload) the logical node's
+        servers have forwarded, including contributions from members subsequently removed.
+        Interface-counter history before schema 47 was discarded; the value is null until a server
+        reports forwarded traffic with protocol 43 or newer. today_traffic_bytes reports the current
+        members' forwarded traffic for the Asia/Shanghai calendar day.
       responses:
         '200': {description: Resource array}
     post:
@@ -1899,7 +1900,7 @@ components:
     Probe:
       type: object
       nullable: true
-      description: Server-level Linux metrics; not user billing traffic. Missing ready flags are false; omitted numeric counters are zero.
+      description: Server-level Linux metrics. rx_mbps and tx_mbps measure the selected network interface; forwarded_* measure the payload the node relays. Neither is user billing traffic. Missing ready flags are false; omitted numeric counters are zero.
       properties:
         sampled_at: {type: integer, format: int64}
         cpu_percent: {type: number}
@@ -1918,6 +1919,9 @@ components:
         memory_ready: {type: boolean}
         disk_ready: {type: boolean}
         network_ready: {type: boolean}
+        forwarded_ready: {type: boolean, description: True when the Agent reports the payload it forwarded; forwarded rates and traffic come from those counters.}
+        forwarded_upload_mbps: {type: number, description: Payload clients sent toward targets, megabits per second over the previous sampling interval.}
+        forwarded_download_mbps: {type: number, description: Payload targets returned to clients, megabits per second over the previous sampling interval.}
         connections_ready: {type: boolean}
         load_ready: {type: boolean}
         uptime_seconds: {type: integer, format: int64}

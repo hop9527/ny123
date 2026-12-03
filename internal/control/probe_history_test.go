@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pb "github.com/nekopass/nekopass/internal/protocol"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestProbeTrafficDayBoundaries(t *testing.T) {
@@ -32,6 +33,39 @@ func TestProbeTrafficDayBoundaries(t *testing.T) {
 	days = splitProbeTraffic(end.Add(-time.Second), end, math.MaxInt64, math.MaxInt64)
 	if len(days) != 1 || days[0].RX != math.MaxInt64 {
 		t.Fatal("large byte count overflow", days)
+	}
+}
+
+func TestProbeForwardingIsSanitized(t *testing.T) {
+	base := func() *pb.Probe {
+		return &pb.Probe{SampledAt: 1, CpuReady: true, CpuPercent: 5, ForwardedReady: true, ForwardedEpoch: 9, ForwardedSeconds: 60,
+			ForwardedUploadBytes: 100, ForwardedDownloadBytes: 200, ForwardedUploadMbps: 1.5, ForwardedDownloadMbps: 2.5}
+	}
+	p := base()
+	cleanProbeForwarding(p)
+	if !proto.Equal(p, base()) {
+		t.Fatal("valid forwarding counters changed", p)
+	}
+	for _, change := range []func(*pb.Probe){
+		func(p *pb.Probe) { p.ForwardedEpoch = 0 }, func(p *pb.Probe) { p.ForwardedEpoch = -1 },
+		func(p *pb.Probe) { p.ForwardedUploadBytes = -1 }, func(p *pb.Probe) { p.ForwardedDownloadBytes = -1 },
+		func(p *pb.Probe) { p.ForwardedSeconds = -1 }, func(p *pb.Probe) { p.ForwardedUploadMbps = math.NaN() },
+		func(p *pb.Probe) { p.ForwardedDownloadMbps = math.Inf(1) }, func(p *pb.Probe) { p.ForwardedDownloadMbps = -2 },
+	} {
+		p := base()
+		change(p)
+		cleanProbeForwarding(p)
+		// The rest of the sample stays usable.
+		if p.ForwardedReady || p.ForwardedEpoch != 0 || p.ForwardedUploadBytes != 0 || p.ForwardedDownloadBytes != 0 || p.ForwardedUploadMbps != 0 || p.ForwardedDownloadMbps != 0 || !p.CpuReady {
+			t.Fatal("invalid forwarding counters kept", p)
+		}
+	}
+	// Without the ready flag nothing was measured.
+	p = base()
+	p.ForwardedReady = false
+	cleanProbeForwarding(p)
+	if p.ForwardedEpoch != 0 || p.ForwardedUploadMbps != 0 {
+		t.Fatal("unmeasured forwarding kept", p)
 	}
 }
 
@@ -68,9 +102,15 @@ func TestProbePersistentTrafficHistoryAndPrivacy(t *testing.T) {
 	t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node) })
 	group := testAuthorize(t, f.p, f.user, node)
 	base := time.Now().Add(-2 * time.Minute)
-	apply := func(at time.Time, boot, name string, rx, txBytes int64) {
+	// apply reports the counters of one counting session (epoch) of the
+	// server's Agent, which has been counting for seconds.
+	apply := func(at time.Time, epoch, seconds, upload, download int64) {
 		t.Helper()
-		p := &pb.Probe{SampledAt: at.Unix(), CpuReady: true, CpuPercent: 25, MemoryReady: true, MemoryTotal: 100, MemoryUsed: 40, DiskReady: true, DiskTotal: 100, DiskUsed: 60, UptimeReady: true, UptimeSeconds: 100, BootId: boot, NetworkCountersReady: true, NetworkCounters: []*pb.InterfaceTraffic{{Name: name, RxBytes: rx, TxBytes: txBytes}}, DiskIoReady: true, DiskReadBytesPerSecond: 2e6, DiskWriteBytesPerSecond: 3e6}
+		p := &pb.Probe{SampledAt: at.Unix(), CpuReady: true, CpuPercent: 25, MemoryReady: true, MemoryTotal: 100, MemoryUsed: 40, DiskReady: true, DiskTotal: 100, DiskUsed: 60, UptimeReady: true, UptimeSeconds: 100,
+			// Interface counters, which older Agents send, are ignored.
+			BootId: "boot-b", NetworkCountersReady: true, NetworkCounters: []*pb.InterfaceTraffic{{Name: "eth1", RxBytes: at.Unix() * 1000, TxBytes: at.Unix() * 3000}},
+			DiskIoReady: true, DiskReadBytesPerSecond: 2e6, DiskWriteBytesPerSecond: 3e6,
+			ForwardedReady: true, ForwardedEpoch: epoch, ForwardedSeconds: seconds, ForwardedUploadBytes: upload, ForwardedDownloadBytes: download, ForwardedUploadMbps: 1.5, ForwardedDownloadMbps: 2.5}
 		tr, err := f.p.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -83,38 +123,51 @@ func TestProbePersistentTrafficHistoryAndPrivacy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	totals := func(wantRX, wantTX int64) {
+	// Upload is stored as tx_bytes and download as rx_bytes.
+	totals := func(wantUpload, wantDownload int64) {
 		t.Helper()
 		var rx, txBytes int64
-		if err := f.p.QueryRow(ctx, "SELECT COALESCE(sum(rx_bytes),0)::bigint,COALESCE(sum(tx_bytes),0)::bigint FROM node_probe_traffic_daily WHERE node_id=$1", node).Scan(&rx, &txBytes); err != nil || rx != wantRX || txBytes != wantTX {
-			t.Fatalf("got %d/%d, want %d/%d; %v", rx, txBytes, wantRX, wantTX, err)
+		if err := f.p.QueryRow(ctx, "SELECT COALESCE(sum(rx_bytes),0)::bigint,COALESCE(sum(tx_bytes),0)::bigint FROM node_probe_traffic_daily WHERE node_id=$1", node).Scan(&rx, &txBytes); err != nil || txBytes != wantUpload || rx != wantDownload {
+			t.Fatalf("got upload %d download %d, want %d and %d; %v", txBytes, rx, wantUpload, wantDownload, err)
 		}
 		var total int64
-		if err := f.p.QueryRow(ctx, "SELECT total_bytes FROM node_probe_traffic_totals WHERE owner_id=$1 AND server_id=$1", node).Scan(&total); err != nil || total != wantRX+wantTX {
-			t.Fatalf("lifetime total %d, want %d; %v", total, wantRX+wantTX, err)
+		if err := f.p.QueryRow(ctx, "SELECT total_bytes FROM node_probe_traffic_totals WHERE owner_id=$1 AND server_id=$1", node).Scan(&total); err != nil || total != wantUpload+wantDownload {
+			t.Fatalf("lifetime total %d, want %d; %v", total, wantUpload+wantDownload, err)
 		}
 	}
-	apply(base, "boot-a", "eth0", 1000, 2000)
+	apply(base, 11, 0, 0, 0)
 	totals(0, 0)
-	apply(base.Add(time.Second), "boot-a", "eth0", 1100, 2200)
+	apply(base.Add(time.Second), 11, 1, 100, 200)
 	totals(100, 200)
-	apply(base.Add(time.Second), "boot-a", "eth0", 1100, 2200)
+	apply(base.Add(time.Second), 11, 1, 100, 200)
 	totals(100, 200) // Cached heartbeat is not counted twice.
-	apply(base, "boot-a", "eth0", 9999, 9999)
+	apply(base, 11, 0, 9999, 9999)
 	totals(100, 200) // Stale sample is ignored.
-	apply(base.Add(2*time.Second), "boot-a", "eth0", 10, 20)
-	totals(110, 220) // Counter reset.
-	apply(base.Add(3*time.Second), "boot-b", "eth0", 30, 40)
-	totals(140, 260) // Reboot.
-	apply(base.Add(4*time.Second), "boot-b", "eth1", 50000, 60000)
-	totals(140, 260) // New interface is baselined.
-	apply(base.Add(5*time.Second), "boot-b", "eth1", 50010, 60020)
-	totals(150, 280)
-	// A new controller object reads durable baselines, rather than starting over.
-	f.s = New(f.p)
-	for i := 6; i < 140; i++ {
-		apply(base.Add(time.Duration(i)*time.Second), "boot-b", "eth1", 50010, 60020)
+	apply(base.Add(2*time.Second), 11, 2, 90, 200)
+	totals(100, 200) // A session's counters never decrease: an older report.
+	apply(base.Add(3*time.Second), 11, 3, 110, 230)
+	totals(110, 230)
+	apply(base.Add(4*time.Second), 22, 1, 30, 40)
+	totals(140, 270) // The Agent restarted: the new session counts from zero.
+	apply(base.Add(3*time.Second), 11, 3, 115, 240)
+	totals(145, 280) // A late report of the previous session adds only its growth.
+	apply(base.Add(5*time.Second), 22, 2, 40, 60)
+	totals(155, 300)
+	// A server keeps the counters of a bounded number of sessions.
+	for i := range int64(10) {
+		apply(base.Add(time.Duration(6+i)*time.Second), 100+i, 0, 0, 0)
 	}
+	totals(155, 300)
+	var sessions int
+	if err := f.p.QueryRow(ctx, "SELECT count(*) FROM node_traffic_counters WHERE node_id=$1", node).Scan(&sessions); err != nil || sessions != forwardedSessions {
+		t.Fatal("session counters were not bounded", sessions, err)
+	}
+	// A new controller object reads durable counters, rather than starting over.
+	f.s = New(f.p)
+	for i := 16; i < 150; i++ {
+		apply(base.Add(time.Duration(i)*time.Second), 777, int64(i-16), 0, 0)
+	}
+	totals(155, 300)
 	var count int
 	if err := f.p.QueryRow(ctx, "SELECT count(*) FROM node_probe_history WHERE node_id=$1", node).Scan(&count); err != nil || count != 120 {
 		t.Fatal("history was not bounded", count, err)
@@ -139,12 +192,15 @@ func TestProbePersistentTrafficHistoryAndPrivacy(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &points) != nil || points[0].DiskRead != nil || points[0].DiskWrite != nil || points[len(points)-1].DiskRead == nil {
 		t.Fatal("missing legacy I/O samples were turned into zeroes")
 	}
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET last_seen=now() WHERE id=$1", node); err != nil {
+		t.Fatal(err)
+	}
 	w = f.request(f.user, "node-status", "GET", nil)
 	securityStatus(t, w, 200)
-	if !strings.Contains(w.Body.String(), "traffic_30d_tx_bytes") || !strings.Contains(w.Body.String(), "uptime_seconds") {
+	if !strings.Contains(w.Body.String(), "traffic_30d_tx_bytes") || !strings.Contains(w.Body.String(), "uptime_seconds") || !strings.Contains(w.Body.String(), "forwarded_download_mbps") {
 		t.Fatal("new probe fields missing")
 	}
-	for _, value := range []string{"203.0.113.91", "boot-b", "network_counters", "eth1", "public_address", "token_hash"} {
+	for _, value := range []string{"203.0.113.91", "boot-b", "network_counters", "eth1", "public_address", "token_hash", "forwarded_epoch", "forwarded_seconds", "forwarded_upload_bytes"} {
 		if strings.Contains(w.Body.String(), value) {
 			t.Fatal("private probe data leaked", value)
 		}
@@ -154,7 +210,7 @@ func TestProbePersistentTrafficHistoryAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, _, err := f.s.telegramNodes(ctx, preceding/2)
-	if err != nil || !strings.Contains(text, "今日流量") || !strings.Contains(text, "首次上线") || !strings.Contains(text, "主磁盘 I/O") {
+	if err != nil || !strings.Contains(text, "今日转发") || !strings.Contains(text, "首次上线") || !strings.Contains(text, "主磁盘 I/O") {
 		t.Fatal("Telegram node details missing", err)
 	}
 	if _, err := f.p.Exec(ctx, "DELETE FROM user_node_groups WHERE user_id=$1 AND group_id=$2", f.user, group); err != nil {
@@ -164,14 +220,133 @@ func TestProbePersistentTrafficHistoryAndPrivacy(t *testing.T) {
 	// A disconnected server can return with a delta spanning more than the
 	// daily retention period. Keep every byte even as old daily rows expire.
 	afterGap := base.Add(45 * 24 * time.Hour)
-	apply(afterGap, "boot-b", "eth1", 95010, 60020)
-	apply(afterGap, "boot-b", "eth1", 95010, 60020)
+	apply(afterGap, 777, 45*86400, 40000, 50000)
+	apply(afterGap, 777, 45*86400, 40000, 50000)
 	var total, recent int64
 	if err := f.p.QueryRow(ctx, `SELECT t.total_bytes,
  (SELECT sum(d.rx_bytes+d.tx_bytes) FROM node_probe_traffic_daily d WHERE d.node_id=t.server_id)
- FROM node_probe_traffic_totals t WHERE t.owner_id=$1 AND t.server_id=$1`, node).Scan(&total, &recent); err != nil || total != 45430 || recent <= 0 || recent >= total {
+ FROM node_probe_traffic_totals t WHERE t.owner_id=$1 AND t.server_id=$1`, node).Scan(&total, &recent); err != nil || total != 155+300+40000+50000 || recent <= 0 || recent >= total {
 		t.Fatalf("after a 45-day gap got lifetime=%d recent=%d; %v", total, recent, err)
 	}
+}
+
+// Clock steps on either side neither stop a session's samples nor make its
+// traffic count twice.
+func TestForwardedTrafficSurvivesClockSteps(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	var node int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node) })
+	// apply delivers a sample taken at sampled by the Agent's clock and
+	// received at now by the panel's.
+	apply := func(sampled, now time.Time, epoch, seconds, upload, download int64) {
+		t.Helper()
+		p := &pb.Probe{SampledAt: sampled.Unix(), CpuReady: true, CpuPercent: 10,
+			ForwardedReady: true, ForwardedEpoch: epoch, ForwardedSeconds: seconds, ForwardedUploadBytes: upload, ForwardedDownloadBytes: download}
+		tr, err := f.p.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tr.Rollback(ctx)
+		if err = acceptProbe(ctx, tr, node, p, now); err != nil {
+			t.Fatal(err)
+		}
+		if err = tr.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(what string, upload, download int64, received time.Time) {
+		t.Helper()
+		var up, down int64
+		var at time.Time
+		if err := f.p.QueryRow(ctx, `SELECT COALESCE(sum(d.tx_bytes),0)::bigint,COALESCE(sum(d.rx_bytes),0)::bigint,n.probe_received_at
+ FROM nodes n LEFT JOIN node_probe_traffic_daily d ON d.node_id=n.id WHERE n.id=$1 GROUP BY n.probe_received_at`, node).Scan(&up, &down, &at); err != nil {
+			t.Fatal(err)
+		}
+		if up != upload || down != download || !at.Equal(received.Truncate(time.Microsecond)) {
+			t.Fatalf("%s: upload %d download %d received %v; want %d, %d and %v", what, up, down, at, upload, download, received)
+		}
+	}
+	base := time.Now().Add(-time.Hour)
+	apply(base, base, 1, 10, 100, 200)
+	expect("first session", 100, 200, base)
+	// The Agent's clock steps back an hour: the session's later samples count.
+	apply(base.Add(-time.Hour+5*time.Second), base.Add(5*time.Second), 1, 15, 150, 260)
+	expect("after the Agent's clock stepped back", 150, 260, base.Add(5*time.Second))
+	apply(base.Add(-time.Hour+5*time.Second), base.Add(6*time.Second), 1, 15, 150, 260)
+	expect("repeated sample", 150, 260, base.Add(5*time.Second))
+	apply(base.Add(-2*time.Hour), base.Add(7*time.Second), 1, 12, 140, 250)
+	expect("older sample of the session", 150, 260, base.Add(5*time.Second))
+	// Newer sessions fill the retained set, then the panel's clock steps back
+	// as another session starts: its counters must survive pruning.
+	for i := range int64(forwardedSessions) {
+		at := base.Add(time.Minute + time.Duration(i)*time.Second)
+		apply(at, at, 100+i, 0, 0, 0)
+	}
+	behind := base.Add(30 * time.Second)
+	apply(base.Add(2*time.Minute), behind, 500, 1, 10, 20)
+	expect("session started while the panel's clock was behind", 160, 280, behind)
+	apply(base.Add(2*time.Minute+5*time.Second), behind.Add(5*time.Second), 500, 6, 10, 20)
+	expect("that session's next sample", 160, 280, behind.Add(5*time.Second))
+	var kept bool
+	if err := f.p.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM node_traffic_counters WHERE node_id=$1 AND epoch=500)", node).Scan(&kept); err != nil || !kept {
+		t.Fatal("the reporting session was pruned", err)
+	}
+}
+
+// Two Agents wrongly sharing one server's credential take turns reporting.
+// Both their bytes count, but the hourly chart measures each moment once.
+func TestSharedCredentialSessionsObserveTimeOnce(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	var node int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node) })
+	hour := time.Now().Truncate(time.Hour).Add(-3 * time.Hour)
+	apply := func(minutes int, epoch, upload, download int64) {
+		t.Helper()
+		now := hour.Add(time.Duration(minutes) * time.Minute)
+		// Both Agents started on the hour.
+		p := &pb.Probe{SampledAt: now.Unix(), ForwardedReady: true, ForwardedEpoch: epoch, ForwardedSeconds: int64(minutes * 60),
+			ForwardedUploadBytes: upload, ForwardedDownloadBytes: download}
+		tr, err := f.p.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tr.Rollback(ctx)
+		if err = acceptProbe(ctx, tr, node, p, now); err != nil {
+			t.Fatal(err)
+		}
+		if err = tr.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(what string, minutes int, upload, download int64) {
+		t.Helper()
+		var up, down, observed int64
+		if err := f.p.QueryRow(ctx, "SELECT tx_bytes,rx_bytes,observed_ns FROM node_probe_traffic_hourly WHERE node_id=$1 AND bucket_at=$2", node, hour).Scan(&up, &down, &observed); err != nil {
+			t.Fatal(what, err)
+		}
+		if up != upload || down != download || observed != int64(time.Duration(minutes)*time.Minute) {
+			t.Fatalf("%s: upload %d download %d observed %v; want %d, %d and %d min", what, up, down, time.Duration(observed), upload, download, minutes)
+		}
+	}
+	apply(5, 1, 100, 1000)
+	expect("first Agent", 5, 100, 1000)
+	apply(10, 1, 200, 2000)
+	expect("first Agent again", 10, 200, 2000)
+	// The second Agent's first report covers the whole hour so far.
+	apply(12, 2, 50, 500)
+	expect("second Agent takes over", 12, 250, 2500)
+	apply(15, 1, 260, 2600)
+	expect("first Agent returns", 15, 310, 3100)
+	apply(20, 2, 70, 700)
+	expect("second Agent returns", 20, 330, 3300)
 }
 
 func TestProbeFirstConnectionIsStable(t *testing.T) {

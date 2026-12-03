@@ -387,6 +387,20 @@ message Probe {
  int64 swap_used = 35;
  bool system_ready = 36;
  string cpu_model = 37;
+ // Payload this Agent has relayed since it started counting: upload is what
+ // clients sent toward their targets, download what came back to them. An
+ // exit server counts the traffic its ingress servers relay through it.
+ int64 forwarded_upload_bytes = 38;
+ int64 forwarded_download_bytes = 39;
+ // A random number naming this counting session; a new one restarts both
+ // counters at zero.
+ int64 forwarded_epoch = 40;
+ // How long this session has been counting, in seconds.
+ int64 forwarded_seconds = 41;
+ // Relay rates over the previous sampling interval, in megabits per second.
+ double forwarded_upload_mbps = 42;
+ double forwarded_download_mbps = 43;
+ bool forwarded_ready = 44;
 }
 message InterfaceTraffic {
  string name = 1;

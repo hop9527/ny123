@@ -66,13 +66,13 @@ func TestTunnelTransportSecurityCombinations(t *testing.T) {
 			if tunnel.TLS(mode) && !tunnel.H3(mode) {
 				fingerprints = []string{"off", "chrome", "firefox"}
 			}
+			payload := strings.Repeat("bidirectional-payload", 10000)
 			for _, fingerprint := range fingerprints {
 				rule.Tls.Fingerprint = fingerprint
 				conn, err := dial(rule)
 				if err != nil {
 					t.Fatal(fingerprint, err)
 				}
-				payload := strings.Repeat("bidirectional-payload", 10000)
 				written := make(chan error, 1)
 				go func() { _, err := io.WriteString(conn, payload); written <- err }()
 				received := make([]byte, len(payload))
@@ -94,6 +94,10 @@ func TestTunnelTransportSecurityCombinations(t *testing.T) {
 				}
 				conn.Close()
 			}
+			// The exit counts the payload it relays, without tunnel framing,
+			// and nothing for health checks.
+			relayed := int64(len(fingerprints) * len(payload))
+			waitForwarded(t, engine, relayed, relayed)
 			bad := proto.Clone(rule).(*pb.Rule)
 			bad.TunnelToken = strings.Repeat("b", 64)
 			// Plain-H2 pools are keyed by peer settings, so authenticate a fresh peer as well.

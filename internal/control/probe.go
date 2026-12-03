@@ -10,8 +10,9 @@ import (
 
 // userProbeHidden removes the machine description from probes shown to
 // users (jsonb minus text[]): it is for administrators, and users keep the
-// fields they had before Agents reported it.
-const userProbeHidden = `-'{arch,platform,kernel,cpu_model,cpu_cores,process_count,swap_total,swap_used,system_ready}'::text[]`
+// fields they had before Agents reported it. The forwarding session and its
+// age are only for the panel.
+const userProbeHidden = `-'{arch,platform,kernel,cpu_model,cpu_cores,process_count,swap_total,swap_used,system_ready,forwarded_epoch,forwarded_seconds}'::text[]`
 
 // cleanProbeSystem bounds the machine description an Agent reports before it
 // is stored and shown: an Agent is not trusted to send display-safe text, and
@@ -28,6 +29,19 @@ func cleanProbeSystem(p *pb.Probe) {
 		p.ProcessCount, p.SwapTotal, p.SwapUsed, p.SystemReady = 0, 0, 0, false
 	}
 }
+
+// cleanProbeForwarding drops forwarding counters and rates that no Agent
+// could have reported, keeping the rest of the sample.
+func cleanProbeForwarding(p *pb.Probe) {
+	if p.ForwardedReady && p.ForwardedEpoch > 0 && p.ForwardedUploadBytes >= 0 && p.ForwardedDownloadBytes >= 0 && p.ForwardedSeconds >= 0 && usableRate(p.ForwardedUploadMbps) && usableRate(p.ForwardedDownloadMbps) {
+		return
+	}
+	p.ForwardedReady, p.ForwardedEpoch, p.ForwardedSeconds = false, 0, 0
+	p.ForwardedUploadBytes, p.ForwardedDownloadBytes = 0, 0
+	p.ForwardedUploadMbps, p.ForwardedDownloadMbps = 0, 0
+}
+
+func usableRate(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
 
 func validProbe(p *pb.Probe) bool {
 	for _, v := range []float64{p.CpuPercent, p.RxMbps, p.TxMbps, p.Load1, p.Load5, p.Load15, p.DiskReadBytesPerSecond, p.DiskWriteBytesPerSecond} {

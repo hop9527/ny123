@@ -19,10 +19,11 @@ func (e *Engine) nodeConfiguration() *pb.NodeConfig {
 }
 func (e *Engine) collectProbe(ctx context.Context) {
 	sampler := probe.NewSampler()
+	var forwarded forwardedSample
 	for {
 		c := e.nodeConfiguration()
 		if p := sampler.Sample(c); p != nil {
-			e.probe.Store(p)
+			e.publishProbe(p, &forwarded, time.Now())
 		}
 		interval := max(int32(2), c.ProbeIntervalSeconds)
 		select {
@@ -31,4 +32,13 @@ func (e *Engine) collectProbe(ctx context.Context) {
 		case <-time.After(time.Duration(interval) * time.Second):
 		}
 	}
+}
+
+// publishProbe stores a sample for the next report, with the traffic the
+// Agent forwarded. The panel counts traffic from that, so the interface
+// counters, which include every other program on the server, are not sent.
+func (e *Engine) publishProbe(p *pb.Probe, previous *forwardedSample, now time.Time) {
+	p.BootId, p.NetworkCounters, p.NetworkCountersReady = "", nil, false
+	e.forwarded.record(p, previous, now)
+	e.probe.Store(p)
 }

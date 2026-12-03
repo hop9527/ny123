@@ -668,14 +668,14 @@ func (e *Engine) handleMuxStream(parent context.Context, conn net.Conn, ingress 
 	}()
 	finished := make(chan error, 2)
 	go func() {
-		_, err := io.Copy(target, conn)
+		_, err := io.Copy(countingWriter{target, &e.forwarded.upload}, conn)
 		if half, ok := target.(interface{ CloseWrite() error }); ok {
 			half.CloseWrite()
 		}
 		finished <- err
 	}()
 	go func() {
-		_, err := io.Copy(conn, target)
+		_, err := io.Copy(countingWriter{conn, &e.forwarded.download}, target)
 		if half, ok := conn.(interface{ CloseWrite() error }); ok {
 			half.CloseWrite()
 		}

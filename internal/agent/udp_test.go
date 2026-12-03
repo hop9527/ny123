@@ -72,6 +72,7 @@ func TestUDPDirectPreservesDatagramsAndMetersPayloadOnly(t *testing.T) {
 		}
 		used += int64(2 * len(p))
 	}
+	waitForwarded(t, engine, used/2, used/2)
 	deadline := time.Now().Add(time.Second)
 	for engine.counters[1].Load() != used && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -337,6 +338,7 @@ func TestUDPStreamTunnelTransportCombinations(t *testing.T) {
 			if mode == "plain_udp" && c.(*nativePeer).queued != &engine.udpQueued {
 				t.Fatal("native ingress created a per-session receive budget")
 			}
+			var relayed int64
 			for _, p := range [][]byte{{}, []byte("udp packet"), bytes.Repeat([]byte("x"), 45000)} {
 				c.SetDeadline(time.Now().Add(3 * time.Second))
 				if _, err = c.Write(p); err != nil {
@@ -347,7 +349,9 @@ func TestUDPStreamTunnelTransportCombinations(t *testing.T) {
 				if err != nil || !bytes.Equal(b[:n], p) {
 					t.Fatal("UDP data corrupted", err, n, len(p))
 				}
+				relayed += int64(len(p))
 			}
+			waitForwarded(t, engine, relayed, relayed)
 		})
 	}
 }

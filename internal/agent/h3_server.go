@@ -292,10 +292,13 @@ func (e *Engine) relayH3TCP(ctx context.Context, peer, target net.Conn, allowed 
 	stop := context.AfterFunc(ctx, func() { peer.Close(); target.Close() })
 	defer stop()
 	done := make(chan error, 2)
-	for _, pair := range [][2]net.Conn{{target, peer}, {peer, target}} {
+	for _, pair := range []struct {
+		dst, src  net.Conn
+		forwarded *atomic.Int64
+	}{{target, peer, &e.forwarded.upload}, {peer, target, &e.forwarded.download}} {
 		go func() {
-			_, err := io.Copy(pair[0], pair[1])
-			if half, ok := pair[0].(interface{ CloseWrite() error }); ok {
+			_, err := io.Copy(countingWriter{pair.dst, pair.forwarded}, pair.src)
+			if half, ok := pair.dst.(interface{ CloseWrite() error }); ok {
 				half.CloseWrite()
 			}
 			done <- err

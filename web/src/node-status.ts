@@ -1,7 +1,7 @@
 // Shared helpers of the administrator's node status page: preferences kept in
 // this browser, sorting, titles and display formatting. Type imports only, so
 // tests can load it with node --experimental-strip-types.
-import type { StatusNode, StatusServer, StatusUpdate } from './api'
+import type { Probe, StatusNode, StatusServer, StatusUpdate } from './api'
 
 export const prefPrefix = 'nekopass.status.'
 export type ViewMode = 'cards' | 'table'
@@ -233,9 +233,26 @@ export function bandwidthText(mbps: number | null) {
   return unit ? `${value} ${unit}` : value
 }
 
+// sampleBandwidth is the rate of the server's network interfaces, which
+// includes every other program on the server.
 export function sampleBandwidth(metrics: StatusServer['metrics'], direction: 'tx_mbps' | 'rx_mbps') {
   // A valid network sample omits a direction when its rate is zero.
   return bandwidthText(metrics?.network_ready ? metrics[direction] ?? 0 : null)
+}
+
+export type ForwardDirection = 'upload' | 'download'
+
+// forwardedRate is how fast a server relays its rules' and tunnels' payload,
+// in Mbps, or null before the server reports it. Upload is what clients send
+// toward their targets, download what comes back to them.
+export function forwardedRate(metrics: Probe | null | undefined, direction: ForwardDirection) {
+  if (!metrics?.forwarded_ready) return null
+  // A valid sample omits a direction when its rate is zero.
+  return (direction === 'upload' ? metrics.forwarded_upload_mbps : metrics.forwarded_download_mbps) ?? 0
+}
+
+export function forwardedBandwidth(metrics: Probe | null | undefined, direction: ForwardDirection) {
+  return bandwidthText(forwardedRate(metrics, direction))
 }
 
 export function percentOf(used?: number, total?: number) {

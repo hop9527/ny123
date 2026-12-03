@@ -62,6 +62,7 @@ type Engine struct {
 	node             atomic.Pointer[pb.NodeConfig]
 	targetPolicy     atomic.Pointer[networkpolicy.Policy]
 	probe            atomic.Pointer[pb.Probe]
+	forwarded        forwardedTraffic
 	connections      atomic.Int64
 	tunnel           *tunnelListener
 	tunnelPolicy     atomic.Pointer[tunnelPolicy]
@@ -124,6 +125,7 @@ func NewEngine(s *State, maxConnections int64) (*Engine, error) {
 	e.ddnsWake = make(chan struct{}, 1)
 	e.publicIPWake = make(chan struct{}, 1)
 	e.maxConnections.Store(maxConnections)
+	e.forwarded.start(time.Now())
 	users, err := s.LoadUsers()
 	if err != nil {
 		return nil, err
@@ -511,8 +513,8 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 		}
 	}()
 	result := make(chan error, 2)
-	go func() { result <- copyData(ctx, target, client, a, count, l.runtime.limiter) }()
-	go func() { result <- copyData(ctx, client, target, a, count, l.runtime.limiter) }()
+	go func() { result <- copyData(ctx, target, client, a, count, &e.forwarded.upload, l.runtime.limiter) }()
+	go func() { result <- copyData(ctx, client, target, a, count, &e.forwarded.download, l.runtime.limiter) }()
 	first := <-result
 	if first != nil {
 		cancel()
@@ -528,7 +530,10 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 
 type activityKey struct{}
 
-func copyData(ctx context.Context, dst, src net.Conn, a *Account, count *atomic.Int64, limits ...*rate.Limiter) error {
+// copyData relays src to dst for a rule, charging a and adding what it
+// writes to the rule's count and to forwarded, the Agent's counter for this
+// direction.
+func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forwarded *atomic.Int64, limits ...*rate.Limiter) error {
 	activity, _ := ctx.Value(activityKey{}).(*atomic.Int64)
 	rate, ok := ctx.Value(meteringKey{}).(int64)
 	if !ok {
@@ -564,6 +569,7 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count *atomic.
 			}
 			reservation.finish(written)
 			count.Add(int64(written))
+			forwarded.Add(int64(written))
 			remaining -= written
 			if err != nil {
 				return err

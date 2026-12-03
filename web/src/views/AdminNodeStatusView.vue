@@ -12,7 +12,7 @@ import NodeStatusInfoDialog from '../NodeStatusInfoDialog.vue'
 import NodeStatusSettingsDialog from '../NodeStatusSettingsDialog.vue'
 import { useStatusFeed } from '../node-status-feed'
 import { useServerActions } from '../node-status-actions'
-import { bandwidthParts, clearPrefs, inSavedOrder, loadPrefs, matchingServers, moveItem, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, useReorder, type StatusRow, type TitleMode } from '../node-status'
+import { bandwidthParts, clearPrefs, forwardedRate, inSavedOrder, loadPrefs, matchingServers, moveItem, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, useReorder, type StatusRow, type TitleMode } from '../node-status'
 
 // Servers of every node, like nyanpass' probe page: cards or a table, a node
 // filter, sorting, local notes and per-server actions. Preferences stay in
@@ -49,10 +49,9 @@ function summarizeServers(servers: StatusServer[]) {
   for (const server of servers) {
     if (!server.enabled || !server.online) continue
     online++
-    if (!server.metrics?.network_ready) continue
-    // The agent omits a zero rate from an otherwise valid sample.
-    const upload = server.metrics.tx_mbps ?? 0
-    const download = server.metrics.rx_mbps ?? 0
+    const upload = forwardedRate(server.metrics, 'upload')
+    const download = forwardedRate(server.metrics, 'download')
+    if (upload === null || download === null) continue
     if (!Number.isFinite(upload) || !Number.isFinite(download) || upload < 0 || download < 0) continue
     measured++
     tx += upload
@@ -205,11 +204,11 @@ function clearAll() {
               <el-tag v-if="group.node.tunnel_exit_enabled" size="small" type="success">出口</el-tag>
               <!-- <span class="subtle">{{ group.summary.online }} / {{ group.node.servers.length }} 台在线</span> -->
             </div>
-            <div class="status-node-bandwidth" role="group" aria-label="实时带宽汇总">
-              <div class="bandwidth-rate" title="上传合计">
+            <div class="status-node-bandwidth" role="group" aria-label="转发速率汇总">
+              <div class="bandwidth-rate" title="转发上传合计">
                 <span class="bandwidth-value"><span class="bandwidth-up" aria-hidden="true">↑ </span><strong>{{ group.summary.tx.value }}</strong><small v-if="group.summary.tx.unit">{{ ' ' + group.summary.tx.unit }}</small></span>
               </div>
-              <div class="bandwidth-rate" title="下载合计">
+              <div class="bandwidth-rate" title="转发下载合计">
                 <span class="bandwidth-value"><span class="bandwidth-down" aria-hidden="true">↓ </span><strong>{{ group.summary.rx.value }}</strong><small v-if="group.summary.rx.unit">{{ ' ' + group.summary.rx.unit }}</small></span>
               </div>
             </div>

@@ -11,7 +11,8 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
 const oldVersion = 'c'.repeat(40), panelVersion = 'd'.repeat(40);
 const now = Date.now(), iso = ms => new Date(ms).toISOString();
 const metrics = () => ({sampled_at: Math.floor(now / 1000), cpu_ready: true, cpu_percent: 12.5, memory_ready: true, memory_total: 8e9, memory_used: 2e9,
-  disk_ready: true, disk_total: 100e9, disk_used: 40e9, network_ready: true, rx_mbps: 1.5, tx_mbps: 2.5, connections_ready: true, tcp_connections: 10,
+  disk_ready: true, disk_total: 100e9, disk_used: 40e9, network_ready: true, rx_mbps: 91.5, tx_mbps: 92.5,
+  forwarded_ready: true, forwarded_download_mbps: 1.5, forwarded_upload_mbps: 2.5, connections_ready: true, tcp_connections: 10,
   udp_sockets: 3, load_ready: true, load1: 0.5, load5: 0.4, load15: 0.3, uptime_ready: true, uptime_seconds: 3600, system_ready: true, process_count: 99,
   swap_total: 2e9, swap_used: 1e9, arch: 'amd64', platform: 'Debian GNU/Linux 12 (bookworm)', kernel: '6.1.0-27-amd64', cpu_cores: 4});
 const server = (id, name, extra = {}) => ({id, name, primary: false, enabled: true, online: true, bound: true, weight: 1, hostname: name,
@@ -34,7 +35,7 @@ function inventory() {
       server(12, '东京 1', {...offline, primary: true, bound: false, hostname: '', last_seen: null, probe_received_at: null, agent_version: '',
         protocol_version: 0, update_supported: false, terminal_supported: false, arch: '', platform: '', kernel: '', cpu_cores: 0}),
       server(30, 'tokyo-2', {agent_version: 'v1.8.0', protocol_version: 41, update_supported: false, terminal_supported: false, peer_ip: '198.51.100.30',
-        metrics: {...metrics(), tx_mbps: 1250, rx_mbps: 0.25, cpu_percent: 80.1, memory_used: 0, disk_total: 0, disk_used: 0}}),
+        metrics: {...metrics(), forwarded_upload_mbps: 1250, forwarded_download_mbps: 0.25, cpu_percent: 80.1, memory_used: 0, disk_total: 0, disk_used: 0}}),
     ]},
   ];
 }
@@ -199,9 +200,9 @@ async function checkRowHover(table) {
 }
 
 async function bandwidth(node, upload, download) {
-  const summary = node.getByRole('group', {name: '实时带宽汇总'});
-  await summary.getByTitle('上传合计').getByText('↑ ' + upload, {exact: true}).waitFor();
-  await summary.getByTitle('下载合计').getByText('↓ ' + download, {exact: true}).waitFor();
+  const summary = node.getByRole('group', {name: '转发速率汇总'});
+  await summary.getByTitle('转发上传合计').getByText('↑ ' + upload, {exact: true}).waitFor();
+  await summary.getByTitle('转发下载合计').getByText('↓ ' + download, {exact: true}).waitFor();
 }
 
 async function usageMeter(container, label, value, level) {
@@ -324,20 +325,21 @@ async function main() {
     assert.equal(await hkToggle.getAttribute('aria-expanded'), 'false', 'a group stays collapsed when moved');
     assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24], 'moving a group preserves server order');
     const [firstHK, secondHK, offlineHK, disabledHK] = state.nodes[0].servers;
-    firstHK.metrics.tx_mbps = 700;
-    secondHK.metrics.tx_mbps = 300;
+    firstHK.metrics.forwarded_upload_mbps = 700;
+    secondHK.metrics.forwarded_upload_mbps = 300;
     await bandwidth(hk, '1.00 Gbps', '3.00 Mbps');
-    firstHK.metrics.tx_mbps = 8.25;
-    delete firstHK.metrics.rx_mbps;
-    secondHK.metrics.network_ready = false;
+    firstHK.metrics.forwarded_upload_mbps = 8.25;
+    delete firstHK.metrics.forwarded_download_mbps;
+    secondHK.metrics.forwarded_ready = false;
     offlineHK.metrics = metrics();
     disabledHK.metrics = metrics();
     disabledHK.online = true;
     await bandwidth(hk, '8.25 Mbps', '0.00 Mbps');
     await bandwidth(tokyo, '1.25 Gbps', '250.00 kbps');
-    delete firstHK.metrics.tx_mbps;
+    delete firstHK.metrics.forwarded_upload_mbps;
     await bandwidth(hk, '0.00 Mbps', '0.00 Mbps');
-    firstHK.metrics.network_ready = false;
+    // Interface rates never stand in for forwarded ones.
+    firstHK.metrics.forwarded_ready = false;
     await bandwidth(hk, '—', '—');
     state.nodes = inventory();
     await hkToggle.click();
@@ -511,7 +513,7 @@ async function main() {
     const table = hk.locator('.el-table.status-table');
     await table.waitFor();
     await bandwidth(hk, '5.00 Mbps', '3.00 Mbps');
-    for (const name of ['服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日流量', '操作']) {
+    for (const name of ['服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '转发速率', '开机时长', '今日转发', '操作']) {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
     const headers = (await table.getByRole('columnheader').allTextContents()).map(text => text.trim());
@@ -519,7 +521,7 @@ async function main() {
     assert.equal(await table.locator('.status-grip, [draggable="true"]').count(), 0);
     assert.equal(await table.getByRole('button', {name: /^(上移|下移) /}).count(), 0);
     assert.ok(!headers.includes('信息'), 'server details are available from the node menu');
-    assert.deepEqual(headers.slice(0, 6), ['服务器', '状态', '速率', 'CPU', '内存', '磁盘']);
+    assert.deepEqual(headers.slice(0, 6), ['服务器', '状态', '转发速率', 'CPU', '内存', '磁盘']);
     const serverRow = (nodeTable, id) => nodeTable.locator('.el-table__body tr.el-table__row')
       .filter({has: page.locator(`.status-name [data-server-id="${id}"]`)});
     const cell = (nodeTable, id, label) => serverRow(nodeTable, id).locator(':scope > td').nth(headers.indexOf(label));
@@ -533,7 +535,7 @@ async function main() {
       else await hoverDetails(meter, detail);
     }
     const tokyoTable = tokyo.locator('.el-table.status-table');
-    const tokyoRates = cell(tokyoTable, 30, '速率');
+    const tokyoRates = cell(tokyoTable, 30, '转发速率');
     const rateIcons = [];
     for (const [direction, value] of [['上传','1.25 Gbps'],['下载','250.00 kbps']]) {
       const line = tokyoRates.locator('.status-rate').filter({has: page.getByRole('img', {name: direction, exact: true})});
@@ -551,7 +553,7 @@ async function main() {
     const leftEdges = await tokyoRates.locator('.rate-value').evaluateAll(els => els.map(el => el.getBoundingClientRect().left));
     assert.equal(leftEdges[0], leftEdges[1], 'upload and download values start at the same x position');
     await atMostTwoLines(tokyoRates);
-    assert.equal(await cell(table, 23, '速率').getByText('—', {exact: true}).count(), 2);
+    assert.equal(await cell(table, 23, '转发速率').getByText('—', {exact: true}).count(), 2);
     state.nodes.push(sampleNode);
     const sampleTable = added.locator('.el-table.status-table');
     await sampleTable.waitFor();
@@ -737,7 +739,7 @@ async function main() {
     await childMore.click();
     await infoMenuItem.click();
     const info = page.getByRole('dialog', {name: '服务器信息 · hk-edge-2'});
-    for (const text of ['Debian GNU/Linux 12 (bookworm)', '6.1.0-27-amd64', '2001:db8::2', '等待升级', '4 核 · 使用 12.5%', '99', '↑ 2.50 Mbps · ↓ 1.50 Mbps']) {
+    for (const text of ['Debian GNU/Linux 12 (bookworm)', '6.1.0-27-amd64', '2001:db8::2', '等待升级', '4 核 · 使用 12.5%', '99', '↑ 2.50 Mbps · ↓ 1.50 Mbps', '↑ 92.50 Mbps · ↓ 91.50 Mbps']) {
       await info.getByText(text, {exact: true}).first().waitFor();
     }
     await info.getByRole('textbox', {name: '本地备注'}).fill('备用线路');

@@ -265,7 +265,7 @@ func (e *Engine) handleH2(w http.ResponseWriter, r *http.Request) {
 	}()
 	upload := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(target, r.Body)
+		_, err := io.Copy(countingWriter{target, &e.forwarded.upload}, r.Body)
 		if conn, ok := target.(*net.TCPConn); ok {
 			conn.CloseWrite()
 		}
@@ -287,6 +287,7 @@ func (e *Engine) handleH2(w http.ResponseWriter, r *http.Request) {
 			if _, writeErr := w.Write((*buffer)[:n]); writeErr != nil {
 				break
 			}
+			e.forwarded.download.Add(int64(n))
 			if controller.Flush() != nil {
 				break
 			}

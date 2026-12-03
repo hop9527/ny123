@@ -88,7 +88,7 @@ async function checkHoverLines(page, traffic, dark) {
   let revision=0,active=0,maxActive=0,empty=false;const ranges=[],requests=[];
   function dashboard(range){
    const now=Date.now(),at=Math.floor(now/1000),day=Math.floor((at+28800)/86400)*86400-28800;
-   const metrics={sampled_at:at,cpu_ready:true,cpu_percent:18.4,memory_ready:true,memory_total:4*1024**3,memory_used:2*1024**3,disk_ready:true,disk_total:40*1024**3,disk_used:10*1024**3,network_ready:true,rx_mbps:.25,tx_mbps:1500,uptime_ready:true,uptime_seconds:12*86400};
+   const metrics={sampled_at:at,cpu_ready:true,cpu_percent:18.4,memory_ready:true,memory_total:4*1024**3,memory_used:2*1024**3,disk_ready:true,disk_total:40*1024**3,disk_used:10*1024**3,network_ready:true,rx_mbps:7,tx_mbps:9,forwarded_ready:true,forwarded_download_mbps:.25,forwarded_upload_mbps:1500,uptime_ready:true,uptime_seconds:12*86400};
    const hourly=range==='24h';
    const length=hourly?25:range==='7d'?7:30;
    const last=hourly?Math.floor(at/3600)*3600:day;

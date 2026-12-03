@@ -30,7 +30,7 @@ function stamp(value?: string | null) {
      <ProbeMetric :points="points" :error="error" kind="memory" label="内存" :value="percent(node.metrics?.memory_used,node.metrics?.memory_total)" :ready="ready(node,'memory_ready')" :detail="ready(node,'memory_ready')?bytes(node.metrics?.memory_used||0)+' / '+bytes(node.metrics?.memory_total||0):'等待采样'"/>
      <ProbeMetric :points="points" :error="error" kind="disk" label="硬盘" :value="percent(node.metrics?.disk_used,node.metrics?.disk_total)" :ready="ready(node,'disk_ready')" :detail="ready(node,'disk_ready')?bytes(node.metrics?.disk_used||0)+' / '+bytes(node.metrics?.disk_total||0):'等待采样'"/>
     </div>
-    <div class="probe-network"><div><span>↓ 下载</span><strong>{{ready(node,'network_ready')?decimal(node.metrics?.rx_mbps):'—'}} <small>Mbps</small></strong></div><div><span>↑ 上传</span><strong>{{ready(node,'network_ready')?decimal(node.metrics?.tx_mbps):'—'}} <small>Mbps</small></strong></div></div>
+    <div class="probe-network" title="节点转发的速率"><div><span>↓ 下载</span><strong>{{ready(node,'forwarded_ready')?decimal(node.metrics?.forwarded_download_mbps):'—'}} <small>Mbps</small></strong></div><div><span>↑ 上传</span><strong>{{ready(node,'forwarded_ready')?decimal(node.metrics?.forwarded_upload_mbps):'—'}} <small>Mbps</small></strong></div></div>
     <div class="probe-traffic" data-testid="probe-traffic">
      <span></span><span>↑ 上传</span><span>↓ 下载</span>
      <span>今日</span><strong>{{traffic(node,node.traffic_today_tx_bytes)}}</strong><strong>{{traffic(node,node.traffic_today_rx_bytes)}}</strong>

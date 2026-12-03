@@ -1,7 +1,11 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 42
+const CurrentVersion int32 = 43
+
+// ForwardedTrafficVersion agents report the traffic they forward in each
+// probe (Probe.forwarded_*) and no longer send interface counters.
+const ForwardedTrafficVersion int32 = 43
 
 // PanelTransportVersion agents accept ws:// and wss:// control endpoints (the
 // panel URL) and probe an advertised endpoint before switching to it.

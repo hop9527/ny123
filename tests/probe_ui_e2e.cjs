@@ -15,7 +15,7 @@ const server=http.createServer((req,res)=>{
   const page=await browser.newPage({viewport:{width:1440,height:1050}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
   let cpu=25,historyRequests=0,activeHistory=0,maxHistory=0;
   const sampledServers=[];
-  const makeNode=()=>({id:6,name:'探针测试节点',group_id:1,group_name:'测试节点组',enabled:true,online:true,updated_at:new Date().toISOString(),last_report_at:new Date().toISOString(),first_connected_at:'2026-10-01T00:00:00Z',uptime_seconds:90061,uptime_ready:true,traffic_ready:true,traffic_today_rx_bytes:2*1024**3,traffic_today_tx_bytes:3*1024**3,traffic_30d_rx_bytes:20*1024**3,traffic_30d_tx_bytes:30*1024**3,metrics:{sampled_at:Math.floor(Date.now()/1000),cpu_ready:true,cpu_percent:cpu,memory_ready:true,memory_total:4*1024**3,memory_used:2*1024**3,disk_ready:true,disk_total:50*1024**3,disk_used:25*1024**3,network_ready:true,rx_mbps:12.5,tx_mbps:18.75,disk_io_ready:true,disk_read_bytes_per_second:2e6,disk_write_bytes_per_second:3e9,disk_device:'vda',connections_ready:true,tcp_connections:100,udp_sockets:10,load_ready:true,load1:0.5,load5:0.25,load15:0.1}});
+  const makeNode=()=>({id:6,name:'探针测试节点',group_id:1,group_name:'测试节点组',enabled:true,online:true,updated_at:new Date().toISOString(),last_report_at:new Date().toISOString(),first_connected_at:'2026-10-01T00:00:00Z',uptime_seconds:90061,uptime_ready:true,traffic_ready:true,traffic_today_rx_bytes:2*1024**3,traffic_today_tx_bytes:3*1024**3,traffic_30d_rx_bytes:20*1024**3,traffic_30d_tx_bytes:30*1024**3,metrics:{sampled_at:Math.floor(Date.now()/1000),cpu_ready:true,cpu_percent:cpu,memory_ready:true,memory_total:4*1024**3,memory_used:2*1024**3,disk_ready:true,disk_total:50*1024**3,disk_used:25*1024**3,network_ready:true,rx_mbps:70,tx_mbps:90,forwarded_ready:true,forwarded_download_mbps:12.5,forwarded_upload_mbps:18.75,disk_io_ready:true,disk_read_bytes_per_second:2e6,disk_write_bytes_per_second:3e9,disk_device:'vda',connections_ready:true,tcp_connections:100,udp_sockets:10,load_ready:true,load1:0.5,load5:0.25,load15:0.1}});
   await page.route('**/api/v1/**',async route=>{
    const endpoint=new URL(route.request().url()).pathname;
    if(endpoint.endsWith('/me'))return route.fulfill({json:{id:2,username:'fixture',is_admin:false}});
@@ -39,6 +39,10 @@ const server=http.createServer((req,res)=>{
   const card=page.locator('[data-node-id="6"]').first();await card.waitFor();
   await card.getByText('资源采样来自服务器 2 / 2',{exact:true}).waitFor();
   for(const text of ['今日','近 30 天','3.00 GiB','2.00 GiB','30.00 GiB','20.00 GiB','2.00 MB/s','3.00 GB/s','最后上报','首次上线','已运行'])assert.equal(await card.getByText(text,{exact:true}).isVisible(),true,text);
+  // Rates are what the node forwards, not its network interfaces.
+  const cardRates=card.locator('.probe-network');
+  assert.deepEqual((await cardRates.locator('strong').allTextContents()).map(t=>t.trim()),['12.50 Mbps','18.75 Mbps']);
+  assert.ok(!/(70|90)\.00/.test(await cardRates.innerText()),'interface rates are not shown');
   for(const [kind,label] of Object.entries({cpu:'CPU使用率趋势',memory:'内存使用率趋势',disk:'硬盘使用率趋势',io:'主磁盘读写速率趋势'})){
    await card.getByTestId('probe-chart-'+kind).getByRole('img',{name:label,exact:true}).waitFor();
   }
@@ -104,6 +108,9 @@ const server=http.createServer((req,res)=>{
   const online=rows.filter({hasText:'探针测试节点'}),offline=rows.filter({hasText:'其他节点6'});
   assert.equal(await online.getByRole('meter',{name:'CPU',exact:true}).getAttribute('aria-valuenow'),'72');
   for(const value of ['18.75','12.5','3.00 GiB','2.00 GiB']) assert.ok((await online.innerText()).includes(value),value);
+  await online.getByText('↑ 18.75 Mbps',{exact:true}).waitFor();
+  await online.getByText('↓ 12.50 Mbps',{exact:true}).waitFor();
+  assert.ok(!/(70|90)\.00 Mbps/.test(await online.innerText()),'interface rates are not shown');
   const columns=await table.locator('.el-table__header-wrapper th:not(.gutter)').allTextContents();
   assert.equal((await offline.locator('td').nth(columns.indexOf('CPU')).innerText()).trim(),'—','offline CPU');
   cpu=86;

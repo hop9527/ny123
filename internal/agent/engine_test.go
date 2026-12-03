@@ -147,6 +147,7 @@ func TestTCPHalfCloseAndBidirectionalAccounting(t *testing.T) {
 	if r.Usage[0].Traffic != 16 || r.RuleUsage[0].Traffic != 16 {
 		t.Fatalf("double-count or missing data: %v", r)
 	}
+	waitForwarded(t, e, int64(len("hello")), int64(len("reply:hello")))
 }
 func TestSharedLimiter(t *testing.T) {
 	_, a := testAccount(t, 1<<20, 128<<10)

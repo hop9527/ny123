@@ -67,9 +67,9 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
    SELECT COALESCE(m.parent_node_id,m.id) AS owner_id, count(*) AS server_count,
      count(*) FILTER (WHERE m.instance_id<>'' OR m.last_seen IS NOT NULL) AS bound_server_count,
      count(*) FILTER (WHERE m.enabled AND m.last_seen>now()-interval '12 seconds') AS online_server_count,
-     SUM(CASE WHEN pc.node_id IS NOT NULL THEN COALESCE(d.rx_bytes,0)::numeric + COALESCE(d.tx_bytes,0) END) AS today_traffic_bytes
+     SUM(CASE WHEN pc.ready THEN COALESCE(d.rx_bytes,0)::numeric + COALESCE(d.tx_bytes,0) END) AS today_traffic_bytes
    FROM nodes m
-   LEFT JOIN node_probe_counters pc ON pc.node_id=m.id
+   LEFT JOIN LATERAL (SELECT true AS ready FROM node_traffic_counters WHERE node_id=m.id LIMIT 1) pc ON true
    LEFT JOIN node_probe_traffic_daily d ON d.node_id=m.id AND d.day=(now() AT TIME ZONE 'Asia/Shanghai')::date
    GROUP BY COALESCE(m.parent_node_id,m.id)
  ) members ON members.owner_id=n.id

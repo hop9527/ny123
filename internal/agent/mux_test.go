@@ -574,7 +574,7 @@ func TestRawTCPMuxHalfClose(t *testing.T) {
 			go func() { defer c.Close(); body, _ := io.ReadAll(c); c.Write(append([]byte("reply:"), body...)) }()
 		}
 	}()
-	_, h, _, r := muxFixture(t, "plain_tcp", target.Addr().String())
+	exit, h, _, r := muxFixture(t, "plain_tcp", target.Addr().String())
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	conn, err := h.rawMux.Dial(ctx, ctx, r, target.Addr().String(), false)
@@ -590,6 +590,7 @@ func TestRawTCPMuxHalfClose(t *testing.T) {
 	if err != nil || string(body) != "reply:after-eof" {
 		t.Fatal("half close truncated response", string(body), err)
 	}
+	waitForwarded(t, exit, int64(len("after-eof")), int64(len("reply:after-eof")))
 }
 
 type muxControlCarrier struct{ *nativePeer }

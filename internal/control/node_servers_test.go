@@ -31,8 +31,8 @@ func TestAdminNodeTrafficAndOnlineDevices(t *testing.T) {
 	empty := add(nil, true, false)
 	unmeasured := add(nil, false, false)
 	add(unmeasured, true, true)
-	_, err := f.p.Exec(ctx, `INSERT INTO node_probe_counters(node_id,boot_id,sampled_at,received_at,counters)
-		SELECT id,'boot',1,now(),'{}' FROM nodes WHERE id=ANY($1)`, []int64{parent, live, offline, disabled, empty})
+	_, err := f.p.Exec(ctx, `INSERT INTO node_traffic_counters(node_id,epoch,upload_bytes,download_bytes,received_at)
+		SELECT id,1,0,0,now() FROM nodes WHERE id=ANY($1)`, []int64{parent, live, offline, disabled, empty})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,22 +43,24 @@ type statusServer struct {
 	// enough to be removed.
 	Deletable bool `json:"deletable"`
 	// The machine description from the latest probe, kept while offline.
-	Arch          string          `json:"arch"`
-	Platform      string          `json:"platform"`
-	Kernel        string          `json:"kernel"`
-	CPUModel      string          `json:"cpu_model"`
-	CPUCores      int32           `json:"cpu_cores"`
-	PublicAddress string          `json:"public_address"`
-	TunnelHost    string          `json:"tunnel_public_host"`
-	ReportedIPv4  string          `json:"reported_ipv4,omitempty"`
-	ReportedIPv6  string          `json:"reported_ipv6,omitempty"`
-	PeerIP        string          `json:"peer_ip,omitempty"`
-	LastSeen      *time.Time      `json:"last_seen"`
-	ProbeReceived *time.Time      `json:"probe_received_at"`
-	BootTime      *time.Time      `json:"boot_time"`
-	TodayTX       *int64          `json:"today_tx_bytes"`
-	TodayRX       *int64          `json:"today_rx_bytes"`
-	Metrics       json.RawMessage `json:"metrics"`
+	Arch          string     `json:"arch"`
+	Platform      string     `json:"platform"`
+	Kernel        string     `json:"kernel"`
+	CPUModel      string     `json:"cpu_model"`
+	CPUCores      int32      `json:"cpu_cores"`
+	PublicAddress string     `json:"public_address"`
+	TunnelHost    string     `json:"tunnel_public_host"`
+	ReportedIPv4  string     `json:"reported_ipv4,omitempty"`
+	ReportedIPv6  string     `json:"reported_ipv6,omitempty"`
+	PeerIP        string     `json:"peer_ip,omitempty"`
+	LastSeen      *time.Time `json:"last_seen"`
+	ProbeReceived *time.Time `json:"probe_received_at"`
+	BootTime      *time.Time `json:"boot_time"`
+	// Traffic forwarded today (UTC+8): TX upload, RX download. Null until
+	// the server reports forwarded traffic.
+	TodayTX *int64          `json:"today_tx_bytes"`
+	TodayRX *int64          `json:"today_rx_bytes"`
+	Metrics json.RawMessage `json:"metrics"`
 }
 
 type statusNode struct {
@@ -97,15 +99,15 @@ const nodeStatusQuery = `WITH servers AS (
 			'state',CASE WHEN u.state='running' AND u.updated_at<now()-interval '15 minutes' THEN 'unconfirmed' ELSE u.state END,
 			'error',CASE WHEN u.state='running' AND u.updated_at<now()-interval '15 minutes'
 				THEN '超过 15 分钟未收到更新结果，请检查节点连接及更新日志' ELSE u.error END) END AS update_status,
-		CASE WHEN pc.node_id IS NOT NULL THEN COALESCE(d.tx_bytes, 0) END AS today_tx_bytes,
-		CASE WHEN pc.node_id IS NOT NULL THEN COALESCE(d.rx_bytes, 0) END AS today_rx_bytes,
+		CASE WHEN pc.ready THEN COALESCE(d.tx_bytes, 0) END AS today_tx_bytes,
+		CASE WHEN pc.ready THEN COALESCE(d.rx_bytes, 0) END AS today_rx_bytes,
 		CASE WHEN n.enabled AND n.last_seen > now()-interval '12 seconds'
 			AND n.probe_received_at > now()-make_interval(secs => GREATEST(n.probe_interval_seconds*3,15))
 			THEN n.probe END AS metrics
 	FROM nodes n
 	LEFT JOIN node_ip_state ips ON ips.node_id=n.id
 	LEFT JOIN node_updates u ON u.node_id=n.id
-	LEFT JOIN node_probe_counters pc ON pc.node_id=n.id
+	LEFT JOIN LATERAL (SELECT true AS ready FROM node_traffic_counters WHERE node_id=n.id LIMIT 1) pc ON true
 	LEFT JOIN node_probe_traffic_daily d ON d.node_id=n.id AND d.day=(now() AT TIME ZONE 'Asia/Shanghai')::date
 )
 SELECT owner.id, owner.name, owner.enabled, owner.ingress_enabled, owner.tunnel_exit_enabled, to_jsonb(s)

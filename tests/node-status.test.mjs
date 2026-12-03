@@ -10,7 +10,7 @@ class MemoryStorage {
 const storage = new MemoryStorage()
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
 
-const { bandwidthParts, clearPrefs, inSavedOrder, loadPrefs, matchingServers, moveItem, sampleBandwidth, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
+const { bandwidthParts, clearPrefs, forwardedBandwidth, forwardedRate, inSavedOrder, loadPrefs, matchingServers, moveItem, sampleBandwidth, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
 
 const server = (id, extra = {}) => ({ id, name: `server-${id}`, hostname: '', enabled: true, online: true, bound: true, terminal: false,
   reported_ipv4: '', reported_ipv6: '', peer_ip: '', boot_time: null, ...extra })
@@ -29,6 +29,18 @@ test('bandwidth uses decimal bit-rate units independently for each direction', (
   assert.equal(sampleBandwidth(sample, 'rx_mbps'), '0.00 Mbps')
   assert.equal(sampleBandwidth({ ...sample, network_ready: false }, 'tx_mbps'), '—')
   assert.equal(sampleBandwidth(null, 'rx_mbps'), '—')
+})
+
+test('forwarded rates come from what the server relays, not its network interfaces', () => {
+  const sample = { network_ready: true, tx_mbps: 900, rx_mbps: 800, forwarded_ready: true, forwarded_upload_mbps: 1250 }
+  assert.equal(forwardedBandwidth(sample, 'upload'), '1.25 Gbps')
+  // A valid sample omits a zero rate.
+  assert.equal(forwardedBandwidth(sample, 'download'), '0.00 Mbps')
+  assert.equal(forwardedRate(sample, 'download'), 0)
+  // Older Agents report only interface rates.
+  assert.equal(forwardedBandwidth({ ...sample, forwarded_ready: false }, 'upload'), '—')
+  assert.equal(forwardedRate({ network_ready: true, tx_mbps: 5 }, 'upload'), null)
+  assert.equal(forwardedBandwidth(null, 'download'), '—')
 })
 
 test('manual order follows the saved IDs and puts new servers last', () => {

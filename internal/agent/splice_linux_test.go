@@ -135,10 +135,10 @@ func TestSpliceLargeTransferWithLimitedBurst(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var count atomic.Int64
+	var count, relayed atomic.Int64
 	forwarded := make(chan error, 1)
 	go func() {
-		err := copyData(ctx, output, input, account, &count, rate.NewLimiter(2<<20, BufferSize))
+		err := copyData(ctx, output, input, account, &count, &relayed, rate.NewLimiter(2<<20, BufferSize))
 		output.Close()
 		forwarded <- err
 	}()
@@ -157,8 +157,8 @@ func TestSpliceLargeTransferWithLimitedBurst(t *testing.T) {
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("received %d of %d bytes, err=%v", len(got), len(payload), err)
 	}
-	if count.Load() != int64(len(payload)) || account.disk.Charged != int64(len(payload)) {
-		t.Fatalf("forwarded %d bytes, counted %d, charged %d", len(payload), count.Load(), account.disk.Charged)
+	if count.Load() != int64(len(payload)) || relayed.Load() != int64(len(payload)) || account.disk.Charged != int64(len(payload)) {
+		t.Fatalf("forwarded %d bytes, counted %d for the rule and %d for the Agent, charged %d", len(payload), count.Load(), relayed.Load(), account.disk.Charged)
 	}
 }
 
@@ -167,7 +167,7 @@ func TestSpliceFiniteQuotaInBothDirections(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, activityKey{}, &atomic.Int64{})
-	var count atomic.Int64
+	var count, relayed atomic.Int64
 	type direction struct {
 		input, output *net.TCPConn
 		reader        *net.TCPConn
@@ -185,7 +185,7 @@ func TestSpliceFiniteQuotaInBothDirections(t *testing.T) {
 	errs := make(chan error, len(directions))
 	for _, d := range directions {
 		go func() {
-			err := copyData(ctx, d.output, d.input, account, &count)
+			err := copyData(ctx, d.output, d.input, account, &count, &relayed)
 			d.output.Close()
 			errs <- err
 		}()
@@ -202,7 +202,7 @@ func TestSpliceFiniteQuotaInBothDirections(t *testing.T) {
 			t.Fatalf("expected exhausted allowance to stall until cancellation, got %v", err)
 		}
 	}
-	if total != 8193 || count.Load() != 8193 || account.disk.Charged != 8193 {
-		t.Fatalf("quota accounting: received=%d counter=%d charged=%d", total, count.Load(), account.disk.Charged)
+	if total != 8193 || count.Load() != 8193 || relayed.Load() != 8193 || account.disk.Charged != 8193 {
+		t.Fatalf("quota accounting: received=%d counter=%d relayed=%d charged=%d", total, count.Load(), relayed.Load(), account.disk.Charged)
 	}
 }

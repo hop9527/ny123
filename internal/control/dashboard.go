@@ -160,7 +160,7 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
  (SELECT count(*) FROM tickets WHERE status='waiting_staff' AND priority='medium'),(SELECT count(*) FROM tickets WHERE status='waiting_staff' AND priority='low'),
  COALESCE((SELECT LEAST(COALESCE(sum(rx_bytes)::numeric,0),9223372036854775807)::bigint FROM node_probe_traffic_daily WHERE day=$3::date),0),
  COALESCE((SELECT LEAST(COALESCE(sum(tx_bytes)::numeric,0),9223372036854775807)::bigint FROM node_probe_traffic_daily WHERE day=$3::date),0),
- EXISTS(SELECT 1 FROM node_probe_counters)`, now, day, day.Format("2006-01-02")).Scan(&v.Users, &v.NewUsers, &v.Nodes, &v.EnabledNodes, &v.OnlineNodes, &v.OfflineNodes, &v.Rules, &v.Connections, &v.RechargeCents, &v.RechargeOrders, &v.WaitingTickets, &v.HighTickets, &v.MediumTickets, &v.LowTickets, &v.TodayRX, &v.TodayTX, &v.TrafficReady)
+ EXISTS(SELECT 1 FROM node_traffic_counters)`, now, day, day.Format("2006-01-02")).Scan(&v.Users, &v.NewUsers, &v.Nodes, &v.EnabledNodes, &v.OnlineNodes, &v.OfflineNodes, &v.Rules, &v.Connections, &v.RechargeCents, &v.RechargeOrders, &v.WaitingTickets, &v.HighTickets, &v.MediumTickets, &v.LowTickets, &v.TodayRX, &v.TodayTX, &v.TrafficReady)
 	if err != nil {
 		s.dbError(w, err)
 		return

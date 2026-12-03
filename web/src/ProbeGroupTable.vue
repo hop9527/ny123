@@ -29,11 +29,11 @@ const resources = [
     <el-table-column v-for="resource in resources" :key="resource.kind" :label="resource.label" :min-width="resource.width">
       <template #default="{ row }"><NodeUsageMeter :server="row" :kind="resource.kind" /></template>
     </el-table-column>
-    <el-table-column label="实时带宽" min-width="140">
+    <el-table-column label="转发速率" min-width="140">
       <template #default="{ row }">
-        <template v-if="ready(row, 'network_ready')">
-          <span title="上传">↑ {{ decimal(row.metrics.tx_mbps) }} Mbps</span>
-          <small class="probe-table-note" title="下载">↓ {{ decimal(row.metrics.rx_mbps) }} Mbps</small>
+        <template v-if="ready(row, 'forwarded_ready')">
+          <span title="转发上传">↑ {{ decimal(row.metrics.forwarded_upload_mbps) }} Mbps</span>
+          <small class="probe-table-note" title="转发下载">↓ {{ decimal(row.metrics.forwarded_download_mbps) }} Mbps</small>
         </template>
         <span v-else>—</span>
       </template>

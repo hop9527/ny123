@@ -20,7 +20,7 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 	// Writers raise this flag as datagrams complete; the ticker timestamps it.
 	var active atomic.Bool
 	finished := make(chan struct{}, 2)
-	copyPackets := func(dst, src net.Conn) {
+	copyPackets := func(dst, src net.Conn, forwarded *atomic.Int64) {
 		defer func() { cancel(); finished <- struct{}{} }()
 		read := datagramReader(src)
 		write := datagramBatchWriterFor(dst)
@@ -33,13 +33,15 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 			if err != nil || ctx.Err() != nil || !allowed() || !policy.check(e, target) {
 				return
 			}
-			if _, _, err := write.writeBatch(datagrams, &active); err != nil {
+			complete, _, err := write.writeBatch(datagrams, &active)
+			forwarded.Add(datagramBytes(datagrams, complete))
+			if err != nil {
 				return
 			}
 		}
 	}
-	go copyPackets(target, peer)
-	go copyPackets(peer, target)
+	go copyPackets(target, peer, &e.forwarded.upload)
+	go copyPackets(peer, target, &e.forwarded.download)
 	timeout := 60 * time.Second
 	if cfg := e.node.Load(); cfg != nil && cfg.UdpIdleTimeoutSeconds > 0 {
 		timeout = time.Duration(cfg.UdpIdleTimeoutSeconds) * time.Second
