@@ -29,6 +29,13 @@ const server=http.createServer((req,res)=>{
   await page.goto('http://127.0.0.1:'+server.address().port+'/admin/nodes');
   await page.getByRole('columnheader',{name:/已用流量.*累计/}).waitFor();
   await page.getByRole('columnheader',{name:'在线设备'}).waitFor();
+  for (const selector of ['.topbar', '.workspace .surface', '.section-header', '.el-table__body .el-table__row']) {
+   const background = await page.locator(selector).first().evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.backgroundImage];
+   });
+   assert.deepEqual(background, ['rgb(24, 27, 28)', 'none'], selector + ' dark background');
+  }
   for(const [node,traffic,devices] of [[saved,'3.50 GiB','2 / 3'],[idle,'0 B','0 / 2'],[unsampled,'—','0 / 1']]){
    const row=page.getByRole('row').filter({hasText:node.name});
    assert.equal(await row.locator('td.node-metric').first().innerText(),traffic);
