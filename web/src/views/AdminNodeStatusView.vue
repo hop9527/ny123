@@ -11,7 +11,7 @@ import NodeStatusInfoDialog from '../NodeStatusInfoDialog.vue'
 import NodeStatusSettingsDialog from '../NodeStatusSettingsDialog.vue'
 import { useStatusFeed } from '../node-status-feed'
 import { useServerActions } from '../node-status-actions'
-import { clearPrefs, loadPrefs, moveServer, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, sortLabels, sortServers, useReorder, type StatusRow, type TitleMode } from '../node-status'
+import { clearPrefs, loadPrefs, moveServer, num, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, sortLabels, sortServers, useReorder, type StatusRow, type TitleMode } from '../node-status'
 
 // Servers of every node, like nyanpass' probe page: cards or a table, a node
 // filter, sorting, local notes and per-server actions. Preferences stay in
@@ -43,14 +43,33 @@ function row(s: StatusServer): StatusRow {
   return { server: s, title: t, subtitle: serverSubtitle(s, t), note: note(s) }
 }
 
+function summarizeServers(servers: StatusServer[]) {
+  let online = 0, measured = 0, tx = 0, rx = 0
+  for (const server of servers) {
+    if (!server.enabled || !server.online) continue
+    online++
+    if (!server.metrics?.network_ready) continue
+    // The agent omits a zero rate from an otherwise valid sample.
+    const upload = server.metrics.tx_mbps ?? 0
+    const download = server.metrics.rx_mbps ?? 0
+    if (!Number.isFinite(upload) || !Number.isFinite(download) || upload < 0 || download < 0) continue
+    measured++
+    tx += upload
+    rx += download
+  }
+  return { online, measured, tx, rx }
+}
+
 // A saved filter for a node that no longer exists shows all nodes.
 watch(nodes, list => { if (prefs.node && !list.some(n => n.id === prefs.node)) prefs.node = 0 })
 const groups = computed(() => (prefs.node ? nodes.value.filter(n => n.id === prefs.node) : nodes.value).map(node => ({
-  node, rows: sortServers(node.servers, prefs.sort, prefs.desc, prefs.order[node.id]).map(row),
+  node, summary: summarizeServers(node.servers), rows: sortServers(node.servers, prefs.sort, prefs.desc, prefs.order[node.id]).map(row),
 })))
 const totals = computed(() => {
-  const servers = groups.value.flatMap(g => g.node.servers)
-  return { all: servers.length, online: servers.filter(s => s.enabled && s.online).length }
+  return groups.value.reduce((total, group) => ({
+    all: total.all + group.node.servers.length,
+    online: total.online + group.summary.online,
+  }), { all: 0, online: 0 })
 })
 const liveText = computed(() => paused.value ? '页面在后台，已暂停刷新' : mode.value === 'socket' ? '实时连接' : mode.value === 'polling' ? '轮询刷新' : '正在连接')
 const updatedText = computed(() => updated.value ? new Date(updated.value).toLocaleTimeString('zh-CN', { hour12: false }) : '')
@@ -154,7 +173,13 @@ function clearAll() {
             <el-tag v-if="!group.node.enabled" size="small" type="info">已停用</el-tag>
             <el-tag v-if="group.node.ingress_enabled" size="small">入口</el-tag>
             <el-tag v-if="group.node.tunnel_exit_enabled" size="small" type="success">出口</el-tag>
-            <span class="subtle">{{ group.node.servers.filter(s => s.enabled && s.online).length }} / {{ group.node.servers.length }} 台在线</span>
+            <span class="subtle">{{ group.summary.online }} / {{ group.node.servers.length }} 台在线</span>
+            <span class="status-node-bandwidth" role="group" aria-label="实时带宽汇总">
+              <span>实时带宽</span>
+              <span class="bandwidth-rate" title="上传合计">↑ {{ group.summary.measured ? num(group.summary.tx) + ' Mbps' : '—' }}</span>
+              <span class="bandwidth-rate" title="下载合计">↓ {{ group.summary.measured ? num(group.summary.rx) + ' Mbps' : '—' }}</span>
+              <small v-if="group.summary.measured && group.summary.measured < group.summary.online">{{ group.summary.measured }}/{{ group.summary.online }} 台已采样</small>
+            </span>
           </div>
           <div class="status-node-actions">
             <el-button size="small" :loading="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-button>
@@ -199,6 +224,9 @@ function clearAll() {
 .status-node-title, .status-node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .status-node-title h2 { margin: 0; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
 .status-node-title .subtle { font-size: 12px; }
+.status-node-bandwidth { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 12px; }
+.bandwidth-rate { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 550; color: var(--el-text-color-primary); }
+.status-node-bandwidth small { font-size: inherit; }
 .status-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 3px 0; border: 0; font: inherit; color: inherit; background: none; cursor: pointer; text-align: left; }
 .chevron { width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 .chevron.expanded { transform: rotate(45deg); }

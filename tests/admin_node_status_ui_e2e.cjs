@@ -129,6 +129,12 @@ const section = (page, name) => page.locator('section.status-node').filter({has:
 const idsOf = locator => locator.evaluateAll(els => els.map(e => Number(e.dataset.serverId)));
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
+async function bandwidth(node, upload, download) {
+  const summary = node.locator('.status-node-title .status-node-bandwidth');
+  await summary.getByText('↑ ' + upload, {exact: true}).waitFor();
+  await summary.getByText('↓ ' + download, {exact: true}).waitFor();
+}
+
 async function usageMeter(container, label, value, level) {
   const meter = container.getByRole('meter', {name: label, exact: true});
   await meter.waitFor();
@@ -191,6 +197,8 @@ async function main() {
     await page.getByText('共 6 个服务器，3 个在线').waitFor();
     assert.equal(await hk.getByText('2 / 4 台在线').count(), 1);
     assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24]);
+    await bandwidth(hk, '5 Mbps', '3 Mbps');
+    await bandwidth(tokyo, '2.5 Mbps', '1.5 Mbps');
     const settings = page.getByRole('dialog', {name: '状态页设置'});
     const setIntervals = async ms => {
       await page.getByRole('button', {name: '设置'}).click();
@@ -209,6 +217,28 @@ async function main() {
     await setIntervals(1000);
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.background')), '1000');
     await until(() => state.pulls >= scheduled + 3, 'the shorter interval applied to the scheduled pull', 5000);
+
+    // The collapsed title still follows fresh samples. Cached offline, disabled
+    // and not-ready rates must not contribute to the sum.
+    const hkToggle = hk.getByRole('button', {name: '香港出口', exact: true});
+    await hkToggle.click();
+    assert.equal(await hkToggle.getAttribute('aria-expanded'), 'false');
+    const [firstHK, secondHK, offlineHK, disabledHK] = state.nodes[0].servers;
+    firstHK.metrics.tx_mbps = 8.25;
+    delete firstHK.metrics.rx_mbps;
+    secondHK.metrics.network_ready = false;
+    offlineHK.metrics = metrics();
+    disabledHK.metrics = metrics();
+    disabledHK.online = true;
+    await bandwidth(hk, '8.25 Mbps', '0 Mbps');
+    await bandwidth(tokyo, '2.5 Mbps', '1.5 Mbps');
+    delete firstHK.metrics.tx_mbps;
+    await bandwidth(hk, '0 Mbps', '0 Mbps');
+    firstHK.metrics.network_ready = false;
+    await bandwidth(hk, '—', '—');
+    state.nodes = inventory();
+    await hkToggle.click();
+    await bandwidth(hk, '5 Mbps', '3 Mbps');
 
     // The node filter.
     await choose(page, '按节点筛选', '东京入口');
@@ -293,6 +323,7 @@ async function main() {
     await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
     const table = hk.getByRole('table');
     await table.waitFor();
+    await bandwidth(hk, '5 Mbps', '3 Mbps');
     for (const name of ['调整顺序', '服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日流量', '操作', '信息']) {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
