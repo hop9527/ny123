@@ -45,11 +45,17 @@ func TestAdminNodeTrafficAndOnlineDevices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, err = f.p.Exec(ctx, `INSERT INTO node_probe_traffic_totals(owner_id,server_id,total_bytes) VALUES
+		($1,$1,830),($1,$2,70),($1,$3,110),($1,$4,150),($5,$5,0)`, parent, live, offline, disabled, empty)
+	if err != nil {
+		t.Fatal(err)
+	}
 	w := f.request(f.admin, "admin/nodes", "GET", nil)
 	securityStatus(t, w, 200)
 	type counts struct {
 		ID      int64
 		Traffic json.RawMessage `json:"today_traffic_bytes"`
+		Total   json.RawMessage `json:"total_traffic_bytes"`
 		Online  int             `json:"online_server_count"`
 		Servers int             `json:"server_count"`
 	}
@@ -64,17 +70,35 @@ func TestAdminNodeTrafficAndOnlineDevices(t *testing.T) {
 	for _, expected := range []struct {
 		id      int64
 		traffic string
+		total   string
 		online  int
 		servers int
-	}{{parent, "360", 2, 4}, {empty, "0", 0, 1}, {unmeasured, "null", 0, 2}} {
+	}{{parent, "360", "1160", 2, 4}, {empty, "0", "0", 0, 1}, {unmeasured, "null", "null", 0, 2}} {
 		row := byID[expected.id]
-		if row.Online != expected.online || row.Servers != expected.servers || string(row.Traffic) != expected.traffic {
-			t.Errorf("node %d: got online=%d servers=%d traffic=%s, want %+v", expected.id, row.Online, row.Servers, row.Traffic, expected)
+		if row.Online != expected.online || row.Servers != expected.servers || string(row.Traffic) != expected.traffic || string(row.Total) != expected.total {
+			t.Errorf("node %d: got online=%d servers=%d today=%s total=%s, want %+v", expected.id, row.Online, row.Servers, row.Traffic, row.Total, expected)
 		}
 	}
 	if _, ok := byID[live]; ok {
 		t.Fatal("physical member appeared as an independent logical node")
 	}
+	if _, err := f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", offline); err != nil {
+		t.Fatal(err)
+	}
+	w = f.request(f.admin, "admin/nodes", "GET", nil)
+	securityStatus(t, w, 200)
+	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ID == parent {
+			if row.Servers != 3 || string(row.Total) != "1160" {
+				t.Fatalf("removing a member changed lifetime traffic: %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatal("logical node missing after removing its server")
 }
 
 func TestNodeServerMembershipLifecycle(t *testing.T) {

@@ -338,7 +338,10 @@ async function main() {
           colors.push(await usageMeter(card, metric, value, value > 90 ? 'danger' : value > 80 ? 'warning' : 'normal'));
         }
       }
-      assert.equal(new Set(colors.map(c => c.join(','))).size, 6, 'six visible usage colors on ' + await activeTheme());
+      assert.equal(new Set(colors.slice(0, 4).map(c => c.join(','))).size, 1, 'all ordinary readings use the same fill');
+      assert.equal(new Set(colors.map(c => c.join(','))).size, 3, 'only warnings and critical readings introduce color on ' + await activeTheme());
+      const tracks = await added.locator('.resource-track').evaluateAll(bars => bars.map(el => getComputedStyle(el).backgroundColor));
+      assert.equal(new Set(tracks).size, 1, 'tracks stay neutral across severity levels');
       palettes.push(colors);
       await page.getByRole('button', {name: '切换' + nextTheme + '模式'}).click();
     }
@@ -434,6 +437,7 @@ async function main() {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
     const headers = (await table.getByRole('columnheader').allTextContents()).map(text => text.trim());
+    assert.deepEqual(headers.slice(0, 6), ['服务器', '状态', '速率', 'CPU', '内存', '磁盘']);
     const serverRow = (nodeTable, id) => nodeTable.locator('.el-table__body tr.el-table__row')
       .filter({has: page.locator(`.status-name [data-server-id="${id}"]`)});
     const cell = (nodeTable, id, label) => serverRow(nodeTable, id).locator(':scope > td').nth(headers.indexOf(label));
@@ -451,9 +455,24 @@ async function main() {
       await hoverDetails(resource.getByRole('meter', {name: label}), detail);
     }
     const tokyoTable = tokyo.locator('.el-table.status-table');
-    await cell(tokyoTable, 30, '速率').getByText('↑ 1.25 Gbps', {exact: true}).waitFor();
-    await cell(tokyoTable, 30, '速率').getByText('↓ 250 kbps', {exact: true}).waitFor();
-    await cell(table, 23, '速率').getByText('↓ —', {exact: true}).waitFor();
+    const tokyoRates = cell(tokyoTable, 30, '速率');
+    await tokyoRates.locator('.status-rate').filter({hasText: '上传'}).getByText('1.25 Gbps', {exact: true}).waitFor();
+    await tokyoRates.locator('.status-rate').filter({hasText: '下载'}).getByText('250 kbps', {exact: true}).waitFor();
+    await atMostTwoLines(tokyoRates);
+    assert.equal(await cell(table, 23, '速率').getByText('—', {exact: true}).count(), 2);
+    for (const nextTheme of ['浅色', '深色']) {
+      for (const [id, label, stateClass] of [[10,'在线','online'],[23,'离线','offline'],[24,'已停用','muted']]) {
+        const badge = cell(table, id, '状态').locator('.status-badge.' + stateClass);
+        assert.equal(await badge.innerText(), label);
+        const [r,g,b] = await badge.evaluate(el => getComputedStyle(el).color.match(/\d+/g).map(Number));
+        if (stateClass === 'online') assert.ok(g > r && g > b, 'online badge is green');
+        if (stateClass === 'offline') assert.ok(r > g && r > b, 'offline badge is red');
+      }
+      if (process.env.NEKOPASS_UI_SCREENSHOT_DIR) {
+        await hk.screenshot({animations: 'disabled', path: path.join(process.env.NEKOPASS_UI_SCREENSHOT_DIR, 'status-metrics-' + await activeTheme() + '.png')});
+      }
+      await page.getByRole('button', {name: '切换' + nextTheme + '模式'}).click();
+    }
     await usageMeter(cell(tokyoTable, 30, 'CPU'), 'CPU', 80.1, 'warning');
     await usageMeter(cell(tokyoTable, 30, '内存'), '内存', 0, 'normal');
     for (const missing of [cell(tokyoTable, 30, '磁盘'), cell(table, 22, '磁盘'),

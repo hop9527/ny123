@@ -68,10 +68,10 @@ async function login() {
   --secondary: #535950;
   --line: #b8bcb3;
   --field: #fff;
-  --action: #252b25;
+  --action: var(--el-color-primary);
   --action-text: #fff;
-  --action-hover: #394239;
-  --focus: #86602e;
+  --action-hover: var(--el-color-primary-dark-2);
+  --focus: var(--el-color-primary);
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
@@ -135,6 +135,8 @@ async function login() {
 .submit-arrow { position: absolute; top: 50%; right: 17px; transform: translateY(-50%); font: 22px/1 Arial, sans-serif; }
 .sign-in-register { display: inline-block; margin-top: 24px; color: var(--secondary); text-decoration: underline; text-underline-offset: 4px; }
 .sign-in-register:hover { color: var(--ink); }
+html:not(.dark) .sign-in-register { color: var(--action); }
+html:not(.dark) .sign-in-register:hover { color: var(--action-hover); }
 .sign-in :is(button,a):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 @media (max-width: 720px) {
   .sign-in { grid-template-columns: 1fr; grid-template-rows: auto 1fr; padding: 10px; }

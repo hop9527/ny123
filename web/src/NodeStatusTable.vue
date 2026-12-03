@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { bytes, type StatusNode, type StatusServer } from './api'
 import NodeStatusActions from './NodeStatusActions.vue'
+import NodeStatusBadge from './NodeStatusBadge.vue'
 import NodeStatusCellText from './NodeStatusCellText.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
-import { exitIP, sampleBandwidth, shortStamp, stamp, stateClass, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
+import { exitIP, sampleBandwidth, shortStamp, stamp, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
 import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; drag: Reorder; compact: boolean }>()
 const emit = defineEmits<{ weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
 const traffic = (value: number | null) => value == null ? '—' : bytes(value)
+const directions = [
+  { field: 'tx_mbps', label: '上传' },
+  { field: 'rx_mbps', label: '下载' },
+] as const
 const resources = [
   { kind: 'cpu', label: 'CPU', width: 108 },
   { kind: 'memory', label: '内存', width: 132 },
@@ -44,8 +49,16 @@ function dropRow(event: DragEvent) {
       <template #default="{ row }">
         <NodeStatusCellText :primary="stateText(row.server)"
           :secondary="!row.server.metrics && row.server.enabled && row.server.online ? (row.server.probe_received_at ? '采样已过期' : '等待采样') : undefined">
-          <span class="status-state" :class="stateClass(row.server)">{{ stateText(row.server) }}</span>
+          <NodeStatusBadge :server="row.server" />
         </NodeStatusCellText>
+      </template>
+    </el-table-column>
+    <el-table-column label="速率" width="152">
+      <template #default="{ row }">
+        <div v-for="direction in directions" :key="direction.field" class="status-rate">
+          <span class="rate-direction">{{ direction.label }}</span>
+          <strong class="rate-value" :title="sampleBandwidth(row.server.metrics, direction.field)">{{ sampleBandwidth(row.server.metrics, direction.field) }}</strong>
+        </div>
       </template>
     </el-table-column>
     <el-table-column v-for="resource in resources" :key="resource.kind" :label="resource.label" :min-width="resource.width">
@@ -58,12 +71,6 @@ function dropRow(event: DragEvent) {
           :secondary="row.server.reported_ipv4 ? row.server.reported_ipv6 : undefined" />
         <NodeStatusCellText v-else-if="exitIP(row.server)" :primary="exitIP(row.server)" primary-title="控制连接 IP" />
         <NodeStatusCellText v-else class="subtle" :primary="row.server.tunnel_public_host || row.server.public_address || '—'" />
-      </template>
-    </el-table-column>
-    <el-table-column label="速率" min-width="120">
-      <template #default="{ row }">
-        <NodeStatusCellText :primary="`↑ ${sampleBandwidth(row.server.metrics, 'tx_mbps')}`" primary-title="上传"
-          :secondary="`↓ ${sampleBandwidth(row.server.metrics, 'rx_mbps')}`" secondary-title="下载" />
       </template>
     </el-table-column>
     <el-table-column label="开机时长" min-width="128">
@@ -113,10 +120,9 @@ function dropRow(event: DragEvent) {
 .status-order button { width: 24px; height: 24px; padding: 0; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
 .status-order button:disabled { opacity: .4; cursor: default; }
 .status-grip { cursor: grab; color: var(--muted); padding: 0 4px; user-select: none; }
-.status-state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-.status-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.status-state.online { color: var(--el-color-success); }
-.status-state.offline { color: var(--el-color-danger); }
+.status-rate { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; line-height: 20px; }
+.rate-direction { flex: none; font-size: 12px; color: var(--el-text-color-secondary); }
+.rate-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
 .status-table :deep(.status-info .el-button) { flex: none; margin-right: 4px; }
 .status-table :deep(.status-action-cell .cell) { padding-inline: 8px; }
 .status-table :deep(.status-actions) { gap: 0 6px; }

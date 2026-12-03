@@ -2,8 +2,9 @@
 import { computed } from 'vue'
 import { bytes, type StatusNode, type StatusServer } from './api'
 import NodeStatusActions from './NodeStatusActions.vue'
+import NodeStatusBadge from './NodeStatusBadge.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
-import { exitIP, num, sampleBandwidth, shortStamp, stamp, stateClass, stateText, uptimeText } from './node-status'
+import { exitIP, num, sampleBandwidth, shortStamp, stamp, stateClass, uptimeText } from './node-status'
 import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; server: StatusServer; title: string; subtitle: string; note: string
@@ -17,12 +18,11 @@ const traffic = (v: number | null) => v == null ? '—' : bytes(v)
 <template>
   <article class="surface status-card" :class="stateClass(server)" :data-server-id="server.id" :aria-label="title">
     <header class="status-card-head">
-      <span class="status-dot" :class="stateClass(server)" aria-hidden="true"></span>
       <div class="status-card-title">
         <strong>{{ title }}</strong>
         <small v-if="subtitle">{{ subtitle }}</small>
       </div>
-      <span class="status-chip" :class="stateClass(server)">{{ stateText(server) }}</span>
+      <NodeStatusBadge :server="server" />
       <span v-if="manual" class="status-move">
         <button type="button" :disabled="first" :aria-label="`上移 ${title}`" @click="emit('move', -1)">↑</button>
         <button type="button" :disabled="last" :aria-label="`下移 ${title}`" @click="emit('move', 1)">↓</button>
@@ -52,18 +52,11 @@ const traffic = (v: number | null) => v == null ? '—' : bytes(v)
 
 <style scoped>
 .status-card { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; border-radius: 12px; min-width: 0; }
-.status-card.offline, .status-card.muted { opacity: .82; }
 .status-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .status-card-title { display: grid; min-width: 0; flex: 1; }
 .status-card-title strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .status-card-title small, .status-note, .status-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .status-note { margin: -6px 0 0; }
-.status-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--muted); }
-.status-dot.online { background: var(--el-color-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--el-color-success) 18%, transparent); }
-.status-dot.offline { background: var(--el-color-danger); }
-.status-chip { flex-shrink: 0; font-size: 11px; padding: 3px 9px; border-radius: 20px; color: var(--muted); background: var(--el-fill-color-light); }
-.status-chip.online { color: var(--el-color-success); }
-.status-chip.offline { color: var(--el-color-danger); }
 .status-move { display: inline-flex; gap: 4px; }
 .status-move button { width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
 .status-move button:disabled { opacity: .4; cursor: default; }

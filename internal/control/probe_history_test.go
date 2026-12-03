@@ -89,6 +89,10 @@ func TestProbePersistentTrafficHistoryAndPrivacy(t *testing.T) {
 		if err := f.p.QueryRow(ctx, "SELECT COALESCE(sum(rx_bytes),0)::bigint,COALESCE(sum(tx_bytes),0)::bigint FROM node_probe_traffic_daily WHERE node_id=$1", node).Scan(&rx, &txBytes); err != nil || rx != wantRX || txBytes != wantTX {
 			t.Fatalf("got %d/%d, want %d/%d; %v", rx, txBytes, wantRX, wantTX, err)
 		}
+		var total int64
+		if err := f.p.QueryRow(ctx, "SELECT total_bytes FROM node_probe_traffic_totals WHERE owner_id=$1 AND server_id=$1", node).Scan(&total); err != nil || total != wantRX+wantTX {
+			t.Fatalf("lifetime total %d, want %d; %v", total, wantRX+wantTX, err)
+		}
 	}
 	apply(base, "boot-a", "eth0", 1000, 2000)
 	totals(0, 0)
@@ -157,6 +161,17 @@ func TestProbePersistentTrafficHistoryAndPrivacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	securityStatus(t, f.request(f.user, path, "GET", nil), 404)
+	// A disconnected server can return with a delta spanning more than the
+	// daily retention period. Keep every byte even as old daily rows expire.
+	afterGap := base.Add(45 * 24 * time.Hour)
+	apply(afterGap, "boot-b", "eth1", 95010, 60020)
+	apply(afterGap, "boot-b", "eth1", 95010, 60020)
+	var total, recent int64
+	if err := f.p.QueryRow(ctx, `SELECT t.total_bytes,
+ (SELECT sum(d.rx_bytes+d.tx_bytes) FROM node_probe_traffic_daily d WHERE d.node_id=t.server_id)
+ FROM node_probe_traffic_totals t WHERE t.owner_id=$1 AND t.server_id=$1`, node).Scan(&total, &recent); err != nil || total != 45430 || recent <= 0 || recent >= total {
+		t.Fatalf("after a 45-day gap got lifetime=%d recent=%d; %v", total, recent, err)
+	}
 }
 
 func TestProbeFirstConnectionIsStable(t *testing.T) {

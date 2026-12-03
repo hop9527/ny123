@@ -110,9 +110,9 @@ async function remove(kind: 'nodes' | 'node-groups', id: number): Promise<boolea
 <template>
  <NodeServersDialog v-if="serversForNode" :key="serversForNode.id" :node="serversForNode" @close="serversForNode = undefined" @edit-node="editPrimaryServer" @refresh="emit('refresh')" />
  <section class="surface"><div class="section-header"><strong>{{view === 'groups' ? '节点组管理' : '节点管理'}}</strong><div class="admin-actions"><el-button :loading="checkingUpdate" @click="checkUpdates">检查更新</el-button><el-button @click="editGroup()"><Icon name="folder" />创建节点组</el-button><el-button type="primary" @click="editNode()"><Icon name="add" />添加节点</el-button></div></div><div class="section-body"><nav class="admin-resource-tabs"><RouterLink to="/admin/nodes" :class="{active:view==='nodes'}">节点列表</RouterLink><RouterLink to="/admin/node_groups" :class="{active:view==='groups'}">节点组</RouterLink></nav><div v-if="view==='nodes'"><p class="subtle management-intro">每个节点可以对接多台服务器。转发规则选择出口节点后，入口按该节点的负载策略分配新连接。</p><p class="field-tip">更新来源 <a :href="versionManifestURL" target="_blank" rel="noopener">ny333.fluxapi.pro/version.json</a><template v-if="updateInfo"> · 已发布版本 <a :href="updateInfo.latest.url" :title="updateInfo.latest.version" target="_blank" rel="noopener">{{shortVersion(updateInfo.latest.version)}}</a> · 面板当前 <code :title="updateInfo.current_version">{{shortVersion(updateInfo.current_version)}}</code></template></p><p v-if="nodeScope" class="field-tip">仅显示已启用的离线节点 <el-button link type="primary" @click="clearNodeScope">显示全部节点</el-button></p><el-table :data="visibleNodes" row-key="id" empty-text="暂无节点"><el-table-column prop="name" label="名称" min-width="140" />
- <el-table-column prop="today_traffic_bytes" label="已用流量" min-width="144" class-name="node-metric">
-   <template #header><span title="按北京时间汇总本节点所有服务器今日的上传和下载流量">已用流量 <small class="subtle">今日</small></span></template>
-   <template #default="{row}">{{ row.today_traffic_bytes == null ? '—' : bytes(row.today_traffic_bytes) }}</template>
+ <el-table-column prop="total_traffic_bytes" label="已用流量" min-width="144" class-name="node-metric">
+   <template #header><span title="本节点探针累计记录的上传与下载流量">已用流量 <small class="subtle">累计</small></span></template>
+   <template #default="{row}">{{ row.total_traffic_bytes == null ? '—' : bytes(row.total_traffic_bytes) }}</template>
  </el-table-column>
  <el-table-column prop="online_server_count" label="在线设备" min-width="112" class-name="node-metric">
    <template #header><span title="在线服务器数 / 节点服务器总数">在线设备</span></template>

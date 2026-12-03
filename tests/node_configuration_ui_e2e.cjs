@@ -13,9 +13,9 @@ const server=http.createServer((req,res)=>{
  const browser=await chromium.launch({headless:true,...(process.env.NEKOPASS_BROWSER?{executablePath:process.env.NEKOPASS_BROWSER}:{})});
  try{
   const original={id:6,protocol_version:33,name:'配置测试节点',token:'fixture-key',public_address:'exit.example.test',notes:'',enabled:true,group_ids:[],listen_host:'0.0.0.0',port_min:1024,port_max:65535,max_connections:10000,dial_timeout_seconds:8,idle_timeout_seconds:300,udp_idle_timeout_seconds:60,probe_interval_seconds:5,disk_path:'/',network_interfaces:[],ingress_enabled:true,allow_direct:true,tunnel_exit_enabled:false,tunnel_protocol:'plain_tcp',tunnel_transport:'raw_tcp',tunnel_security:'none',tunnel_listen_host:'0.0.0.0',tunnel_listen_port:27443,tunnel_public_host:'exit.example.test',allowed_ingress_ids:[],tls:{server_name:'exit.example.test',fingerprint:'off',certificate_mode:'self_signed',padding_enabled:false,padding_scheme:[]},online:true,sync_error:'',applied_revision:1,config_revision:1,active_connections:0};
-  let saved={...structuredClone(original),server_count:3,online_server_count:2,today_traffic_bytes:1536};
-  const idle={...original,id:7,name:'空闲节点',online:false,server_count:2,online_server_count:0,today_traffic_bytes:0};
-  const unsampled={...idle,id:9,name:'未采样节点',server_count:1,today_traffic_bytes:null};
+  let saved={...structuredClone(original),server_count:3,online_server_count:2,today_traffic_bytes:1536,total_traffic_bytes:3758096384};
+  const idle={...original,id:7,name:'空闲节点',online:false,server_count:2,online_server_count:0,today_traffic_bytes:0,total_traffic_bytes:0};
+  const unsampled={...idle,id:9,name:'未采样节点',server_count:1,today_traffic_bytes:null,total_traffic_bytes:null};
   const writes=[],errors=[];
   const page=await browser.newPage({viewport:{width:1440,height:1050}});page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/api/v1/**',async route=>{
@@ -27,9 +27,9 @@ const server=http.createServer((req,res)=>{
    return route.fulfill({json:{site_name:'Nekopass'}});
   });
   await page.goto('http://127.0.0.1:'+server.address().port+'/admin/nodes');
-  await page.getByRole('columnheader',{name:/已用流量.*今日/}).waitFor();
+  await page.getByRole('columnheader',{name:/已用流量.*累计/}).waitFor();
   await page.getByRole('columnheader',{name:'在线设备'}).waitFor();
-  for(const [node,traffic,devices] of [[saved,'1.50 KiB','2 / 3'],[idle,'0 B','0 / 2'],[unsampled,'—','0 / 1']]){
+  for(const [node,traffic,devices] of [[saved,'3.50 GiB','2 / 3'],[idle,'0 B','0 / 2'],[unsampled,'—','0 / 1']]){
    const row=page.getByRole('row').filter({hasText:node.name});
    assert.equal(await row.locator('td.node-metric').first().innerText(),traffic);
    assert.equal(await row.getByRole('button',{name:`查看${node.name}的服务器`}).innerText(),devices);

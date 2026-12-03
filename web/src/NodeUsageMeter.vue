@@ -32,16 +32,6 @@ const sample = computed(() => {
   }
 })
 const hoverDetail = computed(() => props.detailsOnHover && sample.value?.percent != null ? sample.value.detail : '')
-const tone = computed(() => {
-  const percent = sample.value?.percent
-  if (props.kind === 'swap' || percent == null) return
-  const severity = level(percent)
-  if (severity !== 'normal') return severity
-  if (percent <= 20) return 'blue'
-  if (percent <= 40) return 'teal'
-  if (percent <= 60) return 'green'
-  return 'lime'
-})
 </script>
 
 <template>
@@ -49,7 +39,7 @@ const tone = computed(() => {
     <span v-if="showLabel" class="usage-label">{{ labels[kind] }}</span>
     <div v-if="sample?.percent != null" ref="track" class="usage-track" role="meter" :aria-label="labels[kind]" :tabindex="hoverDetail ? 0 : undefined"
       aria-valuemin="0" aria-valuemax="100" :aria-valuenow="sample.percent" :aria-valuetext="num(sample.percent) + '%'"
-      :data-level="level(sample.percent)" :data-tone="tone">
+      :data-level="level(sample.percent)" :class="{ 'resource-track': kind !== 'swap' }">
       <span class="usage-fill" aria-hidden="true" :style="{ width: sample.percent + '%' }"></span>
       <span class="usage-value">{{ num(sample.percent) }}%</span>
     </div>
@@ -77,19 +67,21 @@ const tone = computed(() => {
 .usage-value { position: relative; display: block; padding-inline: 7px; color: var(--el-text-color-primary); font-weight: 600; line-height: var(--meter-height); text-align: right; }
 .usage-empty { color: var(--muted); line-height: 22px; }
 
-.status-page .usage-track[data-tone] {
+.status-page .resource-track {
   --meter-height: 28px;
-  --strength: 54%;
-  border-radius: 7px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+  --normal-fill: #bec9d5;
+  --warning-fill: #e8bf89;
+  --danger-fill: #dfa8ad;
+  background: #edf0f3;
 }
-.status-page .usage-track[data-tone="blue"] { --accent: #3a91da; }
-.status-page .usage-track[data-tone="teal"] { --accent: #12949b; }
-.status-page .usage-track[data-tone="green"] { --accent: #239d63; }
-.status-page .usage-track[data-tone="lime"] { --accent: #80a62a; }
-.status-page .usage-track[data-tone] .usage-fill {
-  border-radius: inherit;
-  background-image: linear-gradient(90deg, color-mix(in srgb, var(--surface) 22%, transparent), transparent);
+.dark .status-page .resource-track {
+  --normal-fill: #43566b;
+  --warning-fill: #795837;
+  --danger-fill: #80454e;
+  background: #253244;
 }
-.status-page .usage-track[data-tone] .usage-value { padding-inline: 8px; font-size: 13px; }
+.status-page .resource-track .usage-fill { background: var(--normal-fill); }
+.status-page .resource-track[data-level="warning"] .usage-fill { background: var(--warning-fill); }
+.status-page .resource-track[data-level="danger"] .usage-fill { background: var(--danger-fill); }
+.status-page .resource-track .usage-value { padding-inline: 8px; font-size: 13px; }
 </style>

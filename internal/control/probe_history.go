@@ -96,7 +96,8 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 	// both ends of the durable interval so repeated samples cannot add drift.
 	now = now.Truncate(time.Microsecond)
 	var previous []byte
-	if err := tx.QueryRow(ctx, "SELECT probe FROM nodes WHERE id=$1 FOR UPDATE", node).Scan(&previous); err != nil {
+	var owner int64
+	if err := tx.QueryRow(ctx, "SELECT probe,COALESCE(parent_node_id,id) FROM nodes WHERE id=$1 FOR UPDATE", node).Scan(&previous, &owner); err != nil {
 		return err
 	}
 	var old pb.Probe
@@ -152,6 +153,17 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 				txBytes += v.TX - prior.TX
 			} else {
 				txBytes += v.TX
+			}
+		}
+		// Record zero for a first baseline. Add the full subsequent deltas
+		// before splitting them into the shorter daily and hourly windows.
+		if !hasPrevious || rx != 0 || txBytes != 0 {
+			_, err = tx.Exec(ctx, `INSERT INTO node_probe_traffic_totals(owner_id,server_id,total_bytes)
+ VALUES($1,$2,$3::bigint::numeric + $4::bigint)
+ ON CONFLICT(owner_id,server_id) DO UPDATE
+ SET total_bytes=node_probe_traffic_totals.total_bytes+excluded.total_bytes`, owner, node, rx, txBytes)
+			if err != nil {
+				return err
 			}
 		}
 		if hasPrevious && observed {

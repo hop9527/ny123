@@ -1299,6 +1299,11 @@ paths:
   /admin/nodes:
     get:
       summary: Admin lists nodes, including the saved per-node token; legacy hash-only nodes show empty until they connect or are edited
+      description: >
+        total_traffic_bytes is the cumulative number of received and transmitted bytes measured
+        across a logical node's servers, including contributions from members subsequently removed.
+        It is initialized from retained daily probe records and is null until the first counter sample.
+        today_traffic_bytes reports the current members' traffic for the Asia/Shanghai calendar day.
       responses:
         '200': {description: Resource array}
     post:
