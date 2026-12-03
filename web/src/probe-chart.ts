@@ -26,19 +26,25 @@ export function probeScale(points:ReadonlyArray<ProbeHistoryPoint>,keys:Readonly
  return Math.max(1000,(factor<=1?1:factor<=2?2:factor<=5?5:10)*magnitude)
 }
 
-export function probePath(points:ReadonlyArray<ProbeHistoryPoint>,key:ProbeSeriesKey,scale:number,left:number){
- const last=points.at(-1)?.at||0,span=Math.max(60,Math.min(600,last-(points[0]?.at||last)+5)),start=last-span
- const gap=Math.max(30,(last-(points[0]?.at||last))/Math.max(1,points.length-1)*3)
- const segments:Array<Array<[number,number]>>=[]
- let segment:Array<[number,number]>=[],previous:number|null=null
- for(const point of points){
-  if(point.at<start)continue
-  const value=point[key]
-  if(typeof value!=='number'||!Number.isFinite(value)||value<0){if(segment.length)segments.push(segment);segment=[];previous=null;continue}
-  if(previous!==null&&point.at-previous>gap){if(segment.length)segments.push(segment);segment=[]}
-  segment.push([left+(point.at-start)/span*(310-left),78-Math.min(scale,value)/scale*70]);previous=point.at
+export function probeWindow(points: readonly ProbeHistoryPoint[]) {
+ const end = points.at(-1)?.at ?? 0
+ const duration = end - (points[0]?.at ?? end)
+ const span = Math.max(60, Math.min(600, duration + 5))
+ const gap = Math.max(30, 3 * duration / Math.max(1, points.length - 1))
+ return { start: end - span, end, gap }
+}
+
+export function probeTrendPoints(points: readonly ProbeHistoryPoint[], key: ProbeSeriesKey, window: ReturnType<typeof probeWindow>) {
+ const data: [number, number | null][] = []
+ let previous: number | undefined
+ for (const point of points) {
+  if (point.at < window.start) continue
+  if (previous !== undefined && point.at - previous > window.gap) {
+   data.push([(previous + (point.at - previous) / 2) * 1000, null])
+  }
+  const value = point[key]
+  data.push([point.at * 1000, typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null])
+  previous = point.at
  }
- if(segment.length)segments.push(segment)
- const line=(s:Array<[number,number]>)=>s.map(([x,y],i)=>`${i?'L':'M'}${x.toFixed(2)},${y.toFixed(2)}`).join(' ')
- return {span,line:segments.map(line).join(' '),area:segments.filter(s=>s.length>1).map(s=>`${line(s)} L${s.at(-1)![0].toFixed(2)},78 L${s[0][0].toFixed(2)},78 Z`).join(' '),last:segments.at(-1)?.at(-1)}
+ return data
 }

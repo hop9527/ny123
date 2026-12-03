@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mergeProbeHistory,probePath,probeSample,probeScale} from '../web/src/probe-chart.ts'
+import {mergeProbeHistory,probeTrendPoints,probeWindow,probeSample,probeScale} from '../web/src/probe-chart.ts'
 const point=(at,cpu=25,disk_read=2e6,disk_write=3e6)=>({at,cpu,memory:40,disk:60,disk_read,disk_write})
 
 test('history is ordered, deduplicated and bounded across refreshes',()=>{
@@ -21,12 +21,18 @@ test('percentages use a fixed scale and both I/O lines share their peak',()=>{
  const scale=probeScale(points,['disk_read','disk_write'],false)
  assert.ok(scale>=3e9);assert.ok(Number.isFinite(scale))
  assert.ok(probeScale([point(1,25,0,0)],['disk_read','disk_write'],false)>0)
- assert.equal(probePath([point(1,25,0,0)],'disk_read',1e6,76).last[1],78)
+ const zero=[point(1,25,0,0)]
+ assert.deepEqual(probeTrendPoints(zero,'disk_read',probeWindow(zero)),[[1000,0]])
 })
 test('missing disk samples leave gaps rather than fabricated zeroes',()=>{
- const curve=probePath([point(0,25,1),point(5,25,null),point(10,25,2),point(15,25,3)],'disk_read',10,76)
- assert.equal((curve.line.match(/M/g)||[]).length,2)
- assert.equal((curve.line.match(/L/g)||[]).length,1)
- assert.equal((curve.area.match(/Z/g)||[]).length,1)
- assert.equal(curve.line.includes('NaN'),false)
+ const points=[point(0,25,1),point(5,25,null),point(10,25,2),point(15,25,3)]
+ assert.deepEqual(probeTrendPoints(points,'disk_read',probeWindow(points)),[[0,1],[5000,null],[10000,2],[15000,3]])
+})
+test('line data clips old history and inserts a break after a sampling outage',()=>{
+ const points=Array.from({length:120},(_,i)=>point(i*5)).concat([point(1200),point(1205)])
+ const window=probeWindow(points)
+ assert.equal(window.end-window.start,600)
+ assert.deepEqual(probeTrendPoints(points,'cpu',window),[[1200000,25],[1205000,25]])
+ const interrupted=points.slice(0,-2).concat([point(800)])
+ assert.deepEqual(probeTrendPoints(interrupted,'cpu',probeWindow(interrupted)).slice(-3),[[595000,25],[697500,null],[800000,25]])
 })

@@ -290,9 +290,10 @@ a { color: inherit; text-decoration: none; }
 .probe-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 19px; }
 .probe-bottom strong { font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .probe-bottom small { font-size: 10px; color: var(--muted); }
-.probe-trend svg { display: block; width: 100%; overflow: visible; }
-.probe-trend svg text { fill: var(--muted); font-size: 10px; }
-.probe-chart-grid { stroke: var(--border); stroke-width: 1; }
+.probe-trend-plot { width: 100%; height: 84px; }
+.probe-trend-times { display: flex; justify-content: space-between; padding: 1px 6px 0 64px; font-size: 10px; color: var(--muted); }
+.probe-trend-times.percentage { padding-left: 38px; }
+.probe-trend-empty { height: 99px; display: grid; place-items: center; color: var(--muted); font-size: 12px; }
 .probe-trend-error { display: block; color: var(--muted); font-size: 10px; margin-top: 4px; }
 .probe-traffic { display: grid; grid-template-columns: 65px 1fr 1fr; gap: 12px 8px; padding: 18px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
 .probe-traffic span { color: var(--muted); }

@@ -130,9 +130,9 @@ const idsOf = locator => locator.evaluateAll(els => els.map(e => Number(e.datase
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
 async function bandwidth(node, upload, download) {
-  const summary = node.locator('.status-node-title .status-node-bandwidth');
-  await summary.getByText('↑ ' + upload, {exact: true}).waitFor();
-  await summary.getByText('↓ ' + download, {exact: true}).waitFor();
+  const rates = node.getByRole('group', {name: '实时带宽汇总'}).locator('.bandwidth-rate');
+  await rates.filter({has: node.page().getByText('上传', {exact: true})}).getByText('↑ ' + upload, {exact: true}).waitFor();
+  await rates.filter({has: node.page().getByText('下载', {exact: true})}).getByText('↓ ' + download, {exact: true}).waitFor();
 }
 
 async function usageMeter(container, label, value, level) {
@@ -221,8 +221,18 @@ async function main() {
     // The collapsed title still follows fresh samples. Cached offline, disabled
     // and not-ready rates must not contribute to the sum.
     const hkToggle = hk.getByRole('button', {name: '香港出口', exact: true});
+    const hkBody = hk.locator('.status-node-body');
+    await page.emulateMedia({reducedMotion: 'no-preference'});
+    await hkBody.evaluate(body => {
+      body.addEventListener('transitionrun', event => {
+        if (event.target === body && event.propertyName === 'grid-template-rows')
+          body.dataset.heightTransition = body.inert ? 'collapse' : 'expand';
+      });
+    });
     await hkToggle.click();
     assert.equal(await hkToggle.getAttribute('aria-expanded'), 'false');
+    await hkBody.waitFor({state: 'hidden'});
+    assert.equal(await hkBody.getAttribute('data-height-transition'), 'collapse');
     const [firstHK, secondHK, offlineHK, disabledHK] = state.nodes[0].servers;
     firstHK.metrics.tx_mbps = 8.25;
     delete firstHK.metrics.rx_mbps;
@@ -238,7 +248,21 @@ async function main() {
     await bandwidth(hk, '—', '—');
     state.nodes = inventory();
     await hkToggle.click();
+    await until(async () => await hkBody.getAttribute('data-height-transition') === 'expand', 'expanding height transition');
     await bandwidth(hk, '5 Mbps', '3 Mbps');
+
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    const durations = await hkToggle.evaluate(async button => {
+      button.click();
+      await Promise.resolve(); // Vue has applied the leave transition classes.
+      const body = document.getElementById(button.getAttribute('aria-controls'));
+      return [body, button.querySelector('.chevron')].map(el => getComputedStyle(el).transitionDuration);
+    });
+    assert.ok(durations.every(value => value.split(',').every(time => parseFloat(time) === 0)), 'reduced motion disables panel and arrow animation');
+    await hkBody.waitFor({state: 'hidden'});
+    await hkToggle.press('Enter');
+    await hkBody.waitFor({state: 'visible'});
+    await page.emulateMedia({reducedMotion: 'no-preference'});
 
     // The node filter.
     await choose(page, '按节点筛选', '东京入口');

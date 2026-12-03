@@ -177,36 +177,47 @@ function clearAll() {
       <section v-for="group in groups" :key="group.node.id" class="surface status-node" :aria-label="group.node.name">
         <div class="status-node-head">
           <div class="status-node-title">
-            <h2><button type="button" class="status-toggle" :aria-expanded="!collapsed.has(group.node.id)" :aria-controls="`status-node-${group.node.id}`" @click="toggle(group.node.id)"><span class="chevron" :class="{ expanded: !collapsed.has(group.node.id) }" aria-hidden="true"></span>{{ group.node.name }}</button></h2>
-            <el-tag v-if="!group.node.enabled" size="small" type="info">已停用</el-tag>
-            <el-tag v-if="group.node.ingress_enabled" size="small">入口</el-tag>
-            <el-tag v-if="group.node.tunnel_exit_enabled" size="small" type="success">出口</el-tag>
-            <span class="subtle">{{ group.summary.online }} / {{ group.node.servers.length }} 台在线</span>
-            <span class="status-node-bandwidth" role="group" aria-label="实时带宽汇总">
-              <span>实时带宽</span>
-              <span class="bandwidth-rate" title="上传合计">↑ {{ group.summary.measured ? num(group.summary.tx) + ' Mbps' : '—' }}</span>
-              <span class="bandwidth-rate" title="下载合计">↓ {{ group.summary.measured ? num(group.summary.rx) + ' Mbps' : '—' }}</span>
-              <small v-if="group.summary.measured && group.summary.measured < group.summary.online">{{ group.summary.measured }}/{{ group.summary.online }} 台已采样</small>
-            </span>
+            <div class="status-node-identity">
+              <h2><button type="button" class="status-toggle" :aria-expanded="!collapsed.has(group.node.id)" :aria-controls="`status-node-${group.node.id}`" @click="toggle(group.node.id)"><span class="chevron" :class="{ expanded: !collapsed.has(group.node.id) }" aria-hidden="true"></span>{{ group.node.name }}</button></h2>
+              <el-tag v-if="!group.node.enabled" size="small" type="info">已停用</el-tag>
+              <el-tag v-if="group.node.ingress_enabled" size="small">入口</el-tag>
+              <el-tag v-if="group.node.tunnel_exit_enabled" size="small" type="success">出口</el-tag>
+              <span class="subtle">{{ group.summary.online }} / {{ group.node.servers.length }} 台在线</span>
+            </div>
+            <div class="status-node-bandwidth" role="group" aria-label="实时带宽汇总">
+              <div class="bandwidth-caption">实时带宽汇总<small v-if="group.summary.measured && group.summary.measured < group.summary.online">{{ group.summary.measured }}/{{ group.summary.online }} 台已采样</small></div>
+              <div class="bandwidth-rate" title="上传合计">
+                <span class="bandwidth-label">上传</span>
+                <span class="bandwidth-value"><span class="bandwidth-up" aria-hidden="true">↑ </span><strong>{{ group.summary.measured ? num(group.summary.tx) : '—' }}</strong><small v-if="group.summary.measured"> Mbps</small></span>
+              </div>
+              <div class="bandwidth-rate" title="下载合计">
+                <span class="bandwidth-label">下载</span>
+                <span class="bandwidth-value"><span class="bandwidth-down" aria-hidden="true">↓ </span><strong>{{ group.summary.measured ? num(group.summary.rx) : '—' }}</strong><small v-if="group.summary.measured"> Mbps</small></span>
+              </div>
+            </div>
           </div>
           <div class="status-node-actions">
             <el-button size="small" :loading="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-button>
             <el-button v-if="deletable(group.node)" size="small" type="danger" plain :disabled="busy === group.node.id" @click="actions.removeOffline(group.node)">删除已停用/离线服务器（{{ deletable(group.node) }}）</el-button>
           </div>
         </div>
-        <div v-show="!collapsed.has(group.node.id)" :id="`status-node-${group.node.id}`">
-          <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :drag="drag" :compact="compactTable"
-            @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)" @info="s => showInfo(group.node, s)"
-            @upgrade="s => actions.upgradeServer(s)" @remove="s => actions.removeServer(group.node, s)" />
-          <div v-else class="status-cards">
-            <NodeStatusCard v-for="(r, i) in group.rows" :key="r.server.id" :node="group.node" :server="r.server" :title="r.title" :subtitle="r.subtitle" :note="r.note"
-              :manual="prefs.sort === 'manual'" :first="i === 0" :last="i === group.rows.length - 1" :busy="busy === r.server.id || busy === group.node.id" :now="now"
-              :draggable="prefs.sort === 'manual'" @dragstart="drag.start(group.node.id, i, $event)" @dragover="drag.over(group.node.id, $event)"
-              @drop="drag.drop(group.node.id, i, $event)" @dragend="drag.end()" @move="(d: number) => move(group.node.id, i, i + d)"
-              @weight="editWeight(group.node, r.server)" @info="showInfo(group.node, r.server)" @upgrade="actions.upgradeServer(r.server)" @remove="actions.removeServer(group.node, r.server)" />
+        <Transition name="status-collapse">
+          <div v-show="!collapsed.has(group.node.id)" :id="`status-node-${group.node.id}`" class="status-node-body" :inert="collapsed.has(group.node.id)">
+            <div class="status-node-body-inner">
+              <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :drag="drag" :compact="compactTable"
+                @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)" @info="s => showInfo(group.node, s)"
+                @upgrade="s => actions.upgradeServer(s)" @remove="s => actions.removeServer(group.node, s)" />
+              <div v-else class="status-cards">
+                <NodeStatusCard v-for="(r, i) in group.rows" :key="r.server.id" :node="group.node" :server="r.server" :title="r.title" :subtitle="r.subtitle" :note="r.note"
+                  :manual="prefs.sort === 'manual'" :first="i === 0" :last="i === group.rows.length - 1" :busy="busy === r.server.id || busy === group.node.id" :now="now"
+                  :draggable="prefs.sort === 'manual'" @dragstart="drag.start(group.node.id, i, $event)" @dragover="drag.over(group.node.id, $event)"
+                  @drop="drag.drop(group.node.id, i, $event)" @dragend="drag.end()" @move="(d: number) => move(group.node.id, i, i + d)"
+                  @weight="editWeight(group.node, r.server)" @info="showInfo(group.node, r.server)" @upgrade="actions.upgradeServer(r.server)" @remove="actions.removeServer(group.node, r.server)" />
+              </div>
+              <p v-if="prefs.view === 'cards' && !group.rows.length" class="subtle status-none">此节点尚无服务器</p>
+            </div>
           </div>
-          <p v-if="prefs.view === 'cards' && !group.rows.length" class="subtle status-none">此节点尚无服务器</p>
-        </div>
+        </Transition>
       </section>
       <NodeStatusWeightDialog v-model="weightOpen" :node="weightFor?.node" :server="weightFor?.server" :title="weightFor ? title(weightFor.server) : ''" @saved="weightSaved" />
       <NodeStatusInfoDialog v-model="infoOpen" :node="info?.node" :server="info?.server" :title="info ? title(info.server) : ''" :note="info ? note(info.server) : ''" :now="now" @note="saveNote" />
@@ -228,16 +239,34 @@ function clearAll() {
 .status-filter { width: 180px; }
 .status-sort { width: 150px; }
 .status-summary { margin: -4px 0 0; font-size: 13px; color: var(--muted); }
-.status-node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
-.status-node-title, .status-node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.status-node-title h2 { margin: 0; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+.status-node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.status-node-title, .status-node-identity, .status-node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.status-node-actions :deep(.el-button + .el-button) { margin-inline-start: 0; }
+.status-node-title { column-gap: 20px; max-width: 100%; }
+.status-node-title h2 { margin: 0; min-width: 0; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
 .status-node-title .subtle { font-size: 12px; }
-.status-node-bandwidth { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 12px; }
-.bandwidth-rate { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 550; color: var(--el-text-color-primary); }
-.status-node-bandwidth small { font-size: inherit; }
+.status-node-bandwidth { display: grid; grid-template-columns: auto repeat(2, minmax(5.5rem, 1fr)); align-items: center; gap: 0 12px; max-width: 100%; box-sizing: border-box; padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--el-fill-color-light); }
+.bandwidth-caption, .bandwidth-label { color: var(--el-text-color-regular); font-size: 12px; line-height: 1.4; }
+.bandwidth-caption { font-weight: 600; }
+.bandwidth-caption small { display: block; margin-top: 2px; color: var(--el-text-color-secondary); font-weight: 400; }
+.bandwidth-rate { min-width: 0; padding-inline-start: 12px; border-inline-start: 1px solid var(--el-border-color); }
+.bandwidth-label, .bandwidth-value { display: block; }
+.bandwidth-value { color: var(--el-text-color-primary); line-height: 1.3; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bandwidth-value strong { font-size: 17px; font-weight: 650; }
+.bandwidth-value small { font-size: 11px; color: var(--el-text-color-regular); white-space: nowrap; }
+.bandwidth-up, .bandwidth-down { font-size: 14px; font-weight: 650; }
+.bandwidth-up { color: var(--el-color-primary); }
+.bandwidth-down { color: var(--el-color-success); }
 .status-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 3px 0; border: 0; font: inherit; color: inherit; background: none; cursor: pointer; text-align: left; }
-.chevron { width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.chevron { flex: none; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .22s ease; }
 .chevron.expanded { transform: rotate(45deg); }
+.status-node-body { display: grid; grid-template-rows: 1fr; }
+.status-node-body-inner { min-width: 0; min-height: 0; overflow: hidden; }
+.status-collapse-enter-active, .status-collapse-leave-active { transition: grid-template-rows .22s ease, opacity .22s ease; }
+.status-collapse-enter-from, .status-collapse-leave-to { grid-template-rows: 0fr; opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .status-collapse-enter-active, .status-collapse-leave-active, .chevron { transition: none; }
+}
 .status-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px; padding: 16px; }
 .status-cards > [draggable="true"] { cursor: grab; }
 .status-none { margin: 0; padding: 16px 18px; font-size: 13px; }
@@ -248,5 +277,10 @@ function clearAll() {
   .status-filter, .status-sort { width: calc(50% - 4px); }
   .status-cards { padding: 10px; gap: 10px; }
   .status-node-head { padding: 10px 12px; }
+  .status-node-title, .status-node-bandwidth { width: 100%; }
+  .status-node-bandwidth { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; padding: 8px 10px; }
+  .bandwidth-caption { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+  .bandwidth-caption small { margin: 0; }
+  .bandwidth-caption + .bandwidth-rate { padding-inline-start: 0; border: 0; }
 }
 </style>
