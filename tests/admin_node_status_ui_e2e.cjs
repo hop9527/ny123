@@ -1,5 +1,5 @@
 // Build web first. This browser test uses only in-memory API responses and a
-// mocked status WebSocket (and, in the fallback case, GET polling).
+// mocked WebSockets for status and terminal sessions.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
@@ -52,7 +52,7 @@ async function until(check, message, timeout = 8000) {
 // mockPanel serves the built app and an in-memory panel API. With socket
 // false the status WebSocket closes at once, so the page has to poll.
 async function mockPanel(context, {socket = true} = {}) {
-  const state = {nodes: inventory(), writes: [], gets: 0, pulls: 0, sockets: 0};
+  const state = {nodes: inventory(), writes: [], gets: 0, pulls: 0, sockets: 0, terminals: []};
   const find = (node, id) => state.nodes.find(n => n.id === node)?.servers.find(s => s.id === id);
   await context.route(base + '/**', async route => {
     const request = route.request(), url = new URL(request.url()), method = request.method();
@@ -62,6 +62,14 @@ async function mockPanel(context, {socket = true} = {}) {
       if (api === 'admin/node-status') {
         state.gets++;
         return route.fulfill({json: state.nodes});
+      }
+      if ((m = api.match(/^admin\/nodes\/(\d+)\/servers\/(\d+)\/terminal$/)) && method === 'POST') {
+        const node = state.nodes.find(n => n.id === +m[1]), server = find(+m[1], +m[2]);
+        assert.ok(server?.terminal, 'terminal opened for an unavailable server');
+        const id = String(state.terminals.length + 1).padStart(32,'0');
+        state.terminals.push({id, node: node.id, server: server.id, closed: false, input: []});
+        return route.fulfill({json: {session_id: id, token: 'fixture-' + id, node_name: node.name,
+          server_name: server.name, hostname: server.hostname, address: server.reported_ipv4}});
       }
       if ((m = api.match(/^admin\/nodes\/(\d+)\/servers\/(\d+)\/weight$/)) && method === 'PUT') {
         const body = request.postDataJSON(), node = state.nodes.find(n => n.id === +m[1]), target = find(+m[1], +m[2]);
@@ -95,7 +103,8 @@ async function mockPanel(context, {socket = true} = {}) {
       };
       return route.fulfill({json: responses[api] ?? {}});
     }
-    if (url.pathname === '/admin/node_status') return route.fulfill({path: path.join(dist, 'index.html'), headers: {'Content-Security-Policy': csp}});
+    if (url.pathname === '/admin/node_status' || /^\/admin\/nodes\/\d+\/servers\/\d+\/terminal$/.test(url.pathname))
+      return route.fulfill({path: path.join(dist, 'index.html'), headers: {'Content-Security-Policy': csp}});
     if (/^\/assets\/[\w.-]+$/.test(url.pathname)) return route.fulfill({path: path.join(dist, url.pathname), headers: {'Content-Security-Policy': csp}});
     return route.fulfill({status: 404});
   });
@@ -110,6 +119,16 @@ async function mockPanel(context, {socket = true} = {}) {
       state.pulls++;
       ws.send(JSON.stringify(state.feedError ? {error: state.feedError} : state.nodes));
     });
+  });
+  await context.routeWebSocket(/\/api\/v1\/admin\/terminal\/\w+\/ws/, ws => {
+    const id = new URL(ws.url()).pathname.split('/').at(-2);
+    const session = state.terminals.find(s => s.id === id);
+    assert.ok(session, 'socket must belong to a requested session');
+    ws.onMessage(data => {
+      if (typeof data !== 'string') session.input.push(...data);
+    });
+    ws.onClose(() => { session.closed = true; });
+    ws.send(JSON.stringify({type:'ready'}));
   });
   return state;
 }
@@ -350,12 +369,18 @@ async function main() {
     state.nodes = state.nodes.filter(n => n.id !== 91);
     await added.waitFor({state: 'detached'});
 
-    // Terminals: a new-tab link when ready, the reason otherwise.
-    const terminal = hk.getByRole('link', {name: '打开 hk-edge-1 的终端'});
-    assert.equal(await terminal.getAttribute('href'), '/admin/nodes/10/servers/10/terminal');
-    assert.equal(await terminal.getAttribute('target'), '_blank');
-    assert.match(await terminal.getAttribute('rel'), /noopener/);
-    assert.equal(await page.getByRole('link', {name: /的终端/}).count(), 1);
+    // Opening from a card keeps the status page, title and tab intact.
+    const pageTitle = await page.title();
+    await hk.getByRole('button', {name: '打开 hk-edge-1 的终端',exact:true}).click();
+    const primaryTerminal = page.getByRole('dialog', {name:'终端 · hk-edge-1',exact:true});
+    await primaryTerminal.getByRole('status').filter({hasText:'已连接'}).waitFor();
+    assert.equal(page.url(), base + '/admin/node_status');
+    assert.equal(await page.title(), pageTitle);
+    assert.equal(page.context().pages().length, 1);
+    assert.deepEqual(state.terminals.map(s => [s.node, s.server]), [[10,10]]);
+    await primaryTerminal.locator('.el-dialog__headerbtn').click();
+    await primaryTerminal.waitFor({state:'hidden'});
+    await until(() => state.terminals[0].closed, 'closing the dialog releases its socket');
     const hint = '未启用终端：请在服务器上重新运行升级命令';
     const unavailable = hk.getByRole('button', {name: `打开 hk-edge-2 的终端：${hint}`});
     assert.equal(await unavailable.getAttribute('aria-disabled'), 'true');
@@ -363,6 +388,7 @@ async function main() {
     // aria-disabled: still clickable for the explanation.
     await unavailable.click({force: true});
     await page.locator('.el-message').filter({hasText: hint}).waitFor();
+    assert.equal(state.terminals.length, 1, 'the disabled action cannot create a terminal');
     assert.equal(await hk.getByRole('button', {name: '打开 hk-edge-3 的终端：服务器离线，无法打开终端'}).count(), 1);
     assert.equal(await hk.getByRole('button', {name: '打开 hk-edge-4 的终端：服务器已停用，无法打开终端'}).count(), 1);
     assert.equal(await tokyo.getByRole('button', {name: `打开 tokyo-2 的终端：${hint}`}).count(), 1);
@@ -538,16 +564,65 @@ async function main() {
     await exitAddresses.getByText('2001:db8::2', {exact: true}).waitFor();
     const fourActions = cell(table, 23, '操作').locator('.status-actions');
     assert.equal(await fourActions.locator('.status-action').count(), 4);
+    for (const button of await fourActions.getByRole('button').all()) {
+      assert.equal((await button.innerText()).trim(), '');
+      assert.ok(await button.locator('svg').isVisible());
+      assert.ok((await button.getAttribute('aria-label'))?.includes('hk-edge-3'));
+    }
+    await hoverDetails(fourActions.getByRole('button', {name:/打开.*终端/}), '服务器离线，无法打开终端');
+    const weightIcon = fourActions.getByRole('button', {name:/调整.*权重/});
+    await weightIcon.focus();
+    const weightTip = page.getByRole('tooltip').filter({hasText:'调整权重（当前 0）'});
+    await weightTip.waitFor();
+    await weightIcon.blur();
+    await weightTip.waitFor({state:'hidden'});
     for (const width of [320,390,1366]) {
       await page.setViewportSize({width, height: 900});
       const actionsFit = await fourActions.evaluate(group => {
         const bounds = group.getBoundingClientRect();
         const actions = [...group.children].map(action => action.getBoundingClientRect());
+        const touchSize = innerWidth <= 800 ? 44 : 28;
         return new Set(actions.map(rect => Math.round(rect.top))).size <= 2 &&
-          actions.every(rect => rect.width && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1);
+          actions.every(rect => rect.width >= touchSize && rect.height >= touchSize && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1);
       });
       assert.ok(actionsFit, 'all four actions must fit in two lines at ' + width);
+      const actionColumn = await cell(table, 23, '操作').boundingBox();
+      assert.ok(actionColumn.width <= (width <= 800 ? 101 : 135), 'icon column should be compact');
     }
+    // A member's terminal opens from the icon in the same page. The explicit
+    // new-tab action creates an independent session on that same member.
+    Object.assign(secondServer, {terminal:true, terminal_supported:true});
+    const memberButton = cell(table,22,'操作').getByRole('button',{name:'打开 hk-edge-2 的终端',exact:true});
+    await memberButton.focus();
+    await page.keyboard.press('Enter');
+    const member = page.getByRole('dialog',{name:'终端 · hk-edge-2',exact:true});
+    await member.getByRole('status').filter({hasText:'已连接'}).waitFor();
+    assert.equal(page.context().pages().length, 1);
+    await member.locator('.xterm-helper-textarea').focus();
+    await page.keyboard.press('Escape');
+    await until(() => state.terminals[1].input.length > 0, 'terminal receives Escape');
+    assert.deepEqual(state.terminals[1].input, [0x1b]);
+    assert.ok(await member.isVisible(), 'Escape inside the terminal keeps the dialog open');
+    const newTab = member.getByRole('link',{name:'在新标签页打开独立终端'});
+    const terminalPath = '/admin/nodes/10/servers/22/terminal';
+    assert.equal(await newTab.getAttribute('href'), terminalPath);
+    assert.equal(await newTab.getAttribute('target'), '_blank');
+    assert.match(await newTab.getAttribute('rel'), /noopener/);
+    assert.ok(await newTab.locator('svg').isVisible());
+    const [popup] = await Promise.all([page.context().waitForEvent('page'),newTab.click()]);
+    await popup.waitForURL(base + terminalPath);
+    await popup.getByRole('status').filter({hasText:'已连接'}).waitFor();
+    assert.equal(await popup.evaluate(() => window.opener === null), true);
+    assert.equal(await member.isVisible(), true);
+    assert.deepEqual(state.terminals.map(s => [s.node,s.server]), [[10,10],[10,22],[10,22]]);
+    assert.deepEqual(state.terminals.map(s => s.closed), [true,false,false]);
+    await member.locator('.el-dialog__headerbtn').click();
+    await member.waitFor({state:'hidden'});
+    await until(() => state.terminals[1].closed, 'closing the member dialog releases only its session');
+    assert.equal(state.terminals[2].closed, false);
+    assert.match(await popup.getByRole('status').innerText(), /已连接/);
+    await popup.close();
+    Object.assign(secondServer, {terminal:false, terminal_supported:false});
     await hk.getByRole('button', {name: '上移 hk-edge-3'}).click();
     await sorted([10, 23, 22, 24], 'moved up');
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[10,23,22,24]}');
@@ -666,7 +741,7 @@ async function main() {
     await until(() => fallback.state.sockets >= 2, 'reconnect attempt');
     await until(() => fallback.state.gets > gets, 'next poll', 15000);
     assert.deepEqual(fallback.errors, []);
-    console.log('Node status: live socket and polling fallback, filter, cards and table, sorting and manual order, weights incl. 0 and refusal, terminal links and hints, upgrades, offline deletion, notes, title priority, hidden-tab pause and phone layouts passed.');
+    console.log('Node status: terminal dialogs, independent tabs, cleanup, compact fixed actions, live socket and polling, weights, upgrades, notes and mobile layouts passed.');
   } finally {
     await browser.close();
   }

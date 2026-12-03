@@ -9,7 +9,7 @@ import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; server: StatusServer; title: string; subtitle: string; note: string
   manual: boolean; first: boolean; last: boolean; busy: boolean; now: number }>()
-const emit = defineEmits<{ weight: []; info: []; upgrade: []; remove: []; move: [delta: number] }>()
+const emit = defineEmits<{ terminal: [StatusServer]; weight: []; info: []; upgrade: []; remove: []; move: [delta: number] }>()
 const m = computed(() => props.server.metrics)
 const resources = ['cpu', 'memory', 'disk', 'swap'] as const
 const traffic = (v: number | null) => v == null ? '—' : bytes(v)
@@ -45,7 +45,7 @@ const traffic = (v: number | null) => v == null ? '—' : bytes(v)
     </dl>
     <footer class="status-card-foot">
       <small class="status-meta" :title="server.agent_version">{{ [server.arch, server.agent_version ? shortVersion(server.agent_version) : '', server.platform].filter(Boolean).join(' · ') || '尚无系统信息' }}</small>
-      <NodeStatusActions :node="node" :server="server" :title="title" :busy="busy" @weight="emit('weight')" @info="emit('info')" @upgrade="emit('upgrade')" @remove="emit('remove')" />
+      <NodeStatusActions :node="node" :server="server" :title="title" :busy="busy" @terminal="emit('terminal', $event)" @weight="emit('weight')" @info="emit('info')" @upgrade="emit('upgrade')" @remove="emit('remove')" />
     </footer>
   </article>
 </template>

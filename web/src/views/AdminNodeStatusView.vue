@@ -6,6 +6,7 @@ import Icon from '../Icon.vue'
 import PageContent from '../PageContent.vue'
 import NodeStatusCard from '../NodeStatusCard.vue'
 import NodeStatusTable from '../NodeStatusTable.vue'
+import NodeTerminalDialog from '../NodeTerminalDialog.vue'
 import NodeStatusWeightDialog from '../NodeStatusWeightDialog.vue'
 import NodeStatusInfoDialog from '../NodeStatusInfoDialog.vue'
 import NodeStatusSettingsDialog from '../NodeStatusSettingsDialog.vue'
@@ -106,7 +107,14 @@ const deletable = (node: StatusNode) => node.servers.filter(s => s.deletable).le
 
 type Target = { node: StatusNode; server: StatusServer }
 const weightFor = ref<Target>(), infoFor = ref<Target>()
+const terminalFor = ref<Target>()
+const terminalOpen = ref(false)
 const weightOpen = ref(false), infoOpen = ref(false), settingsOpen = ref(false)
+function openTerminal(node: StatusNode, server: StatusServer) {
+  if (!server.terminal) return
+  terminalFor.value = { node, server }
+  terminalOpen.value = true
+}
 function editWeight(node: StatusNode, server: StatusServer) {
   weightFor.value = { node, server }
   weightOpen.value = true
@@ -218,10 +226,12 @@ function clearAll() {
           <div v-show="!collapsed.has(group.node.id)" :id="`status-node-${group.node.id}`" class="status-node-body" :inert="collapsed.has(group.node.id)">
             <div class="status-node-body-inner">
               <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :drag="drag" :compact="compactTable"
+                @terminal="openTerminal(group.node, $event)"
                 @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)" @info="s => showInfo(group.node, s)"
                 @upgrade="s => actions.upgradeServer(s)" @remove="s => actions.removeServer(group.node, s)" />
               <div v-else class="status-cards">
                 <NodeStatusCard v-for="(r, i) in group.rows" :key="r.server.id" :node="group.node" :server="r.server" :title="r.title" :subtitle="r.subtitle" :note="r.note"
+                  @terminal="openTerminal(group.node, $event)"
                   :manual="group.rows.length > 1" :first="i === 0" :last="i === group.rows.length - 1" :busy="busy === r.server.id || busy === group.node.id" :now="now"
                   :draggable="group.rows.length > 1" @dragstart="drag.start(group.node.id, i, $event)" @dragover="drag.over(group.node.id, $event)"
                   @drop="drag.drop(group.node.id, i, $event)" @dragend="drag.end()" @move="(d: number) => move(group.node.id, i, i + d)"
@@ -232,6 +242,8 @@ function clearAll() {
           </div>
         </Transition>
       </section>
+      <NodeTerminalDialog v-if="terminalFor" :key="terminalFor.server.id" v-model="terminalOpen"
+        :node-id="terminalFor.node.id" :server-id="terminalFor.server.id" :title="title(terminalFor.server)" />
       <NodeStatusWeightDialog v-model="weightOpen" :node="weightFor?.node" :server="weightFor?.server" :title="weightFor ? title(weightFor.server) : ''" @saved="weightSaved" />
       <NodeStatusInfoDialog v-model="infoOpen" :node="info?.node" :server="info?.server" :title="info ? title(info.server) : ''" :note="info ? note(info.server) : ''" :now="now" @note="saveNote" />
       <NodeStatusSettingsDialog v-model="settingsOpen" :settings="settings" @save="saveSettings" @clear="clearAll" />

@@ -9,7 +9,7 @@ import { exitIP, sampleBandwidth, shortStamp, stamp, stateText, uptimeText, type
 import { shortVersion } from './source-version'
 
 const props = defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; drag: Reorder; compact: boolean }>()
-const emit = defineEmits<{ weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
+const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer]; move: [from: number, to: number] }>()
 const traffic = (value: number | null) => value == null ? '—' : bytes(value)
 const directions = [
   { field: 'tx_mbps', label: '上传', icon: 'arrow-up' },
@@ -107,10 +107,10 @@ function dropRow(event: DragEvent) {
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="操作" class-name="status-action-cell" fixed="right" :width="compact ? 132 : 184">
+    <el-table-column label="操作" class-name="status-action-cell" fixed="right" :width="compact ? 100 : 134">
       <template #default="{ row }">
-        <NodeStatusActions :node="node" :server="row.server" :title="row.title" :busy="busy === row.server.id || busy === node.id" :info="false"
-          @weight="emit('weight', row.server)" @info="emit('info', row.server)" @upgrade="emit('upgrade', row.server)" @remove="emit('remove', row.server)" />
+        <NodeStatusActions table :node="node" :server="row.server" :title="row.title" :busy="busy === row.server.id || busy === node.id"
+          @terminal="emit('terminal', $event)" @weight="emit('weight', row.server)" @upgrade="emit('upgrade', row.server)" @remove="emit('remove', row.server)" />
       </template>
     </el-table-column>
   </el-table>
@@ -128,10 +128,5 @@ function dropRow(event: DragEvent) {
 .rate-direction .ui-icon { width: 15px; height: 15px; stroke-width: 2; }
 .rate-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
 .status-table :deep(.status-info .el-button) { flex: none; margin-right: 4px; }
-.status-table :deep(.status-action-cell .cell) { padding-inline: 8px; }
-.status-table :deep(.status-actions) { gap: 0 6px; }
-.status-table :deep(.status-action) { line-height: 20px; padding-block: 0; }
-@media (max-width: 800px) {
-  .status-table :deep(.status-actions) { display: grid; grid-template-columns: repeat(2, max-content); justify-items: start; }
-}
+.status-table :deep(.status-action-cell .cell) { padding-inline: 4px; }
 </style>
