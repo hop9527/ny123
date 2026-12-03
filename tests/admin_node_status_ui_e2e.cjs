@@ -321,14 +321,16 @@ async function main() {
 
     // The table and its sort orders; servers without the value come last.
     await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
-    const table = hk.getByRole('table');
+    const table = hk.locator('.el-table.status-table');
     await table.waitFor();
     await bandwidth(hk, '5 Mbps', '3 Mbps');
     for (const name of ['调整顺序', '服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日流量', '操作', '信息']) {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
-    const headers = await table.getByRole('columnheader').allTextContents();
-    const cell = (nodeTable, id, label) => nodeTable.locator(`tr[data-server-id="${id}"] > *`).nth(headers.indexOf(label));
+    const headers = (await table.getByRole('columnheader').allTextContents()).map(text => text.trim());
+    const serverRow = (nodeTable, id) => nodeTable.locator('.el-table__body tr.el-table__row')
+      .filter({has: page.locator(`.status-name [data-server-id="${id}"]`)});
+    const cell = (nodeTable, id, label) => serverRow(nodeTable, id).locator(':scope > td').nth(headers.indexOf(label));
     assert.equal(await table.getByRole('columnheader', {name: 'v4 / v6', exact: true}).count(), 0);
     assert.ok(!(await cell(table, 10, '服务器').innerText()).includes('首台'));
     const tableColors = [
@@ -337,7 +339,7 @@ async function main() {
       await usageMeter(cell(table, 10, '磁盘'), '磁盘', 91, 'danger'),
     ];
     assert.deepEqual(tableColors, cardColors);
-    const tokyoTable = tokyo.getByRole('table');
+    const tokyoTable = tokyo.locator('.el-table.status-table');
     await usageMeter(cell(tokyoTable, 30, 'CPU'), 'CPU', 80.1, 'warning');
     await usageMeter(cell(tokyoTable, 30, '内存'), '内存', 0, 'normal');
     for (const missing of [cell(tokyoTable, 30, '磁盘'), cell(table, 22, '磁盘'),
@@ -351,7 +353,7 @@ async function main() {
       'live CPU reading over 90 percent');
     const liveColor = await usageMeter(cpuCell, 'CPU', 90.1, 'danger');
     assert.ok(liveColor[0] > liveColor[1] && liveColor[0] > liveColor[2], 'live CPU fill should turn red');
-    const rows = () => idsOf(hk.locator('tbody tr'));
+    const rows = () => idsOf(table.locator('.el-table__body .status-name [data-server-id]'));
     const sorted = (want, message) => until(async () => JSON.stringify(await rows()) === JSON.stringify(want), message);
     assert.deepEqual(await rows(), [10, 22, 23, 24]);
     const exitAddresses = cell(table, 22, '出口 IP');
@@ -374,7 +376,7 @@ async function main() {
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.sort')), 'manual');
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[23,10,22,24]}');
     assert.ok(await page.getByRole('button', {name: /^(升序|降序)，/}).isDisabled());
-    await hk.locator('tr[data-server-id="24"] .status-grip').dragTo(hk.locator('tr[data-server-id="23"]'));
+    await serverRow(table, 24).locator('.status-grip').dragTo(serverRow(table, 23));
     await sorted([24, 23, 10, 22], 'dragged to the top');
     await page.reload();
     await table.waitFor();
@@ -385,11 +387,11 @@ async function main() {
     await hk.getByRole('button', {name: '删除已停用或离线的服务器 hk-edge-3'}).click();
     await page.getByRole('dialog', {name: '删除服务器'}).getByText(/hk-edge-3.*作为新服务器重新加入/).waitFor();
     await confirm(page, '删除服务器', '删除');
-    await hk.locator('tr[data-server-id="23"]').waitFor({state: 'detached'});
+    await serverRow(table, 23).waitFor({state: 'detached'});
     await hk.getByRole('button', {name: '删除已停用/离线服务器（1）'}).click();
     await page.getByRole('dialog', {name: '删除已停用或离线的服务器'}).getByText(/hk-edge-4.*作为新服务器重新加入/).waitFor();
     await confirm(page, '删除已停用或离线的服务器', '全部删除');
-    await hk.locator('tr[data-server-id="24"]').waitFor({state: 'detached'});
+    await serverRow(table, 24).waitFor({state: 'detached'});
     assert.deepEqual(state.writes.filter(w => w[0] === 'DELETE'), [['DELETE', 'admin/nodes/10/servers/23'], ['DELETE', 'admin/nodes/10/servers/24']]);
     assert.equal(await hk.getByRole('button', {name: /删除/}).count(), 0);
 
@@ -402,16 +404,16 @@ async function main() {
     await info.getByRole('textbox', {name: '本地备注'}).fill('备用线路');
     await info.getByRole('button', {name: '保存备注'}).click();
     await info.waitFor({state: 'hidden'});
-    await hk.locator('tr[data-server-id="22"] .status-info').getByText('备用线路').waitFor();
+    await serverRow(table, 22).locator('.status-info').getByText('备用线路').waitFor();
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.notes')), '{"22":"备用线路"}');
     await page.getByRole('button', {name: '设置'}).click();
     await settings.getByText('本地备注', {exact: true}).click();
     await settings.getByRole('button', {name: '保存', exact: true}).click();
     await settings.waitFor({state: 'hidden'});
-    const named = hk.locator('tr[data-server-id="22"] .status-name');
+    const named = serverRow(table, 22).locator('.status-name');
     assert.equal(await named.locator('strong').innerText(), '备用线路');
     assert.equal(await named.locator('small').first().innerText(), 'hk-edge-2');
-    assert.equal(await hk.locator('tr[data-server-id="10"] .status-name strong').innerText(), 'hk-edge-1');
+    assert.equal(await serverRow(table, 10).locator('.status-name strong').innerText(), 'hk-edge-1');
 
     // A hidden tab pulls nothing; it pulls again once visible.
     await setHidden(page, true);
@@ -423,21 +425,28 @@ async function main() {
     await setHidden(page, false);
     await until(() => state.pulls > paused, 'pull after the tab is shown again');
 
-    // Phones: the table scrolls inside its frame and the cards reflow.
-    await page.setViewportSize({width: 390, height: 844});
-    await page.waitForTimeout(200);
-    assert.ok(await fits(page), 'the table view overflows the phone screen');
-    const phoneTable = hk.locator('.status-table-scroll');
-    const rightAction = hk.locator('tbody .status-action-cell').first();
-    const checkRightEdge = async () => {
-      const frame = await phoneTable.boundingBox(), cell = await rightAction.boundingBox();
-      assert.ok(Math.abs(frame.x + frame.width - cell.x - cell.width) < 2, 'server actions scroll out of view');
-      assert.ok(cell.width < frame.width / 2, 'server actions cover most of the table');
-    };
-    assert.ok(await phoneTable.evaluate(e => e.scrollWidth > e.clientWidth), 'the table does not scroll sideways');
-    await checkRightEdge();
-    await phoneTable.evaluate(e => { e.scrollLeft = e.scrollWidth / 2; });
-    await checkRightEdge();
+    // Element Plus pins the server name on desktop and keeps actions reachable
+    // on phones, where the rest of the row must still have space to scroll.
+    const scrollFrame = table.locator('.el-table__body-wrapper .el-scrollbar__wrap');
+    const rightAction = table.locator('.el-table__body td.status-action-cell').first();
+    const leftName = table.locator('.el-table__body td.status-name').first();
+    for (const width of [1366,390]) {
+      await page.setViewportSize({width, height: 844});
+      assert.ok(await fits(page), 'the table view overflows the screen');
+      for (const scroll of [0,150]) {
+        await scrollFrame.evaluate(async (wrap, left) => {
+          wrap.scrollLeft = left;
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }, scroll);
+        const frame = await scrollFrame.boundingBox(), action = await rightAction.boundingBox(), name = await leftName.boundingBox();
+        const left = await scrollFrame.evaluate(wrap => wrap.scrollLeft);
+        if (scroll) assert.ok(left > 0, 'the table does not scroll sideways');
+        assert.ok(Math.abs(frame.x + frame.width - action.x - action.width) < 2, 'server actions scroll out of view');
+        assert.ok(action.width < frame.width / 2, 'server actions cover most of the table');
+        if (width > 800) assert.ok(Math.abs(name.x - frame.x) < 2, 'server names scroll away on desktop');
+        else if (scroll) assert.ok(name.x < frame.x - 2, 'server names still occupy the left side on mobile');
+      }
+    }
     await page.locator('.el-radio-button').filter({hasText: '卡片'}).click();
     await hk.locator('article.status-card').first().waitFor();
     assert.ok(await fits(page), 'the cards overflow the phone screen');

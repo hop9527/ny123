@@ -75,6 +75,14 @@ const liveText = computed(() => paused.value ? '页面在后台，已暂停刷�
 const updatedText = computed(() => updated.value ? new Date(updated.value).toLocaleTimeString('zh-CN', { hour12: false }) : '')
 
 const collapsed = ref(new Set<number>())
+const narrowViewport = window.matchMedia('(max-width: 800px)')
+const compactTable = ref(narrowViewport.matches)
+function resizeTable(event: MediaQueryListEvent) {
+  compactTable.value = event.matches
+}
+onMounted(() => narrowViewport.addEventListener('change', resizeTable))
+onBeforeUnmount(() => narrowViewport.removeEventListener('change', resizeTable))
+
 function toggle(id: number) {
   const next = new Set(collapsed.value)
   if (!next.delete(id)) next.add(id)
@@ -187,7 +195,7 @@ function clearAll() {
           </div>
         </div>
         <div v-show="!collapsed.has(group.node.id)" :id="`status-node-${group.node.id}`">
-          <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :drag="drag"
+          <NodeStatusTable v-if="prefs.view === 'table'" :node="group.node" :rows="group.rows" :busy="busy" :now="now" :drag="drag" :compact="compactTable"
             @move="(from, to) => move(group.node.id, from, to)" @weight="s => editWeight(group.node, s)" @info="s => showInfo(group.node, s)"
             @upgrade="s => actions.upgradeServer(s)" @remove="s => actions.removeServer(group.node, s)" />
           <div v-else class="status-cards">
@@ -197,7 +205,7 @@ function clearAll() {
               @drop="drag.drop(group.node.id, i, $event)" @dragend="drag.end()" @move="(d: number) => move(group.node.id, i, i + d)"
               @weight="editWeight(group.node, r.server)" @info="showInfo(group.node, r.server)" @upgrade="actions.upgradeServer(r.server)" @remove="actions.removeServer(group.node, r.server)" />
           </div>
-          <p v-if="!group.rows.length" class="subtle status-none">此节点尚无服务器</p>
+          <p v-if="prefs.view === 'cards' && !group.rows.length" class="subtle status-none">此节点尚无服务器</p>
         </div>
       </section>
       <NodeStatusWeightDialog v-model="weightOpen" :node="weightFor?.node" :server="weightFor?.server" :title="weightFor ? title(weightFor.server) : ''" @saved="weightSaved" />
