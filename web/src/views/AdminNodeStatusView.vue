@@ -287,7 +287,7 @@ function clearAll() {
 .node-grip { padding: 2px 4px; color: var(--el-text-color-secondary); cursor: grab; user-select: none; font-size: 18px; line-height: 1; }
 .node-grip:active { cursor: grabbing; }
 .status-node-title { column-gap: 20px; max-width: 100%; }
-.status-node-title h2 { margin: 0; min-width: 0; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+.status-node-title h2 { margin: 0; min-width: 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
 .status-node-title .subtle { font-size: 12px; }
 .status-node-bandwidth { display: grid; grid-template-columns: auto repeat(1, minmax(5.5rem, 1fr)); align-items: center; gap: 0 12px; max-width: 100%; box-sizing: border-box; padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .bandwidth-caption, .bandwidth-label { color: var(--el-text-color-regular); font-size: 12px; line-height: 1.4; }
