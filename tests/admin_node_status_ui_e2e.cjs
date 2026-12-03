@@ -791,6 +791,9 @@ async function main() {
       await page.setViewportSize({width, height: 844});
       assert.ok(await fits(page), 'the table view overflows the screen');
       assert.equal(await actionHeading.evaluate(el => getComputedStyle(el.querySelector('.cell')).textAlign), 'right');
+      assert.equal((await leftStatus.boundingBox()).width, 76, 'status column is 76px wide');
+      assert.equal(await actionHeading.locator('.cell').evaluate(el => getComputedStyle(el).paddingRight), '30px');
+      assert.equal(await rightAction.locator('.cell').evaluate(el => getComputedStyle(el).paddingRight), '4px');
       const maxScroll = await scrollFrame.evaluate(wrap => wrap.scrollWidth - wrap.clientWidth);
       for (const scroll of new Set([0, Math.floor(maxScroll / 2), maxScroll])) {
         await scrollFrame.evaluate(async (wrap, left) => {

@@ -22,6 +22,27 @@ function defaultChartColors(dark) {
  } finally { reference.dispose(); }
 }
 
+async function checkGroupedTraffic(traffic, payload, count) {
+ const hourly = payload.range === '24h';
+ const plot = traffic.getByRole('img', {name:/全网上传下载流量趋势/});
+ const tooltip = traffic.locator('.dashboard-chart-tooltip');
+ const axisLabels = plot.locator('svg text').filter({hasText:hourly ? /^\d{2}时$/ : /^\d{1,2}月\d{1,2}日$/});
+ await axisLabels.first().waitFor();
+ assert.equal(await plot.locator('svg text').filter({hasText:/^\d{2}:\d{2}$/}).count(), 0, 'no minute ticks in aggregated views');
+ await plot.focus();
+ await plot.press('Escape');
+ assert.equal(payload.traffic.length, count);
+ for (const [index,point] of payload.traffic.entries()) {
+  const local = new Date((point.at + 8 * 3600) * 1000);
+  const date = local.getUTCFullYear() + '年' + (local.getUTCMonth()+1) + '月' + local.getUTCDate() + '日';
+  const hour = local.getUTCHours(), pad = n => String(n).padStart(2,'0');
+  const label = hourly ? date + ' ' + pad(hour) + '时至' + pad(hour+1) + '时' : date + ' · 当日累计';
+  await plot.press('ArrowRight');
+  await tooltip.getByText(label + (index === count-1 ? '（统计中）' : ''), {exact:true}).waitFor();
+ }
+ await plot.press('Escape');
+}
+
 async function checkHoverLines(page, traffic, dark) {
  const plot=traffic.getByRole('img',{name:/全网上传下载流量趋势/});
  const tooltip=traffic.locator('.dashboard-chart-tooltip');
@@ -85,13 +106,13 @@ async function checkHoverLines(page, traffic, dark) {
   const page=await browser.newPage({viewport:{width:1720,height:1080}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('nekopass-theme-v3','dark'));
-  let revision=0,active=0,maxActive=0,empty=false;const ranges=[],requests=[];
+  let revision=0,active=0,maxActive=0,empty=false;const ranges=[],requests=[],responses=new Map();
   function dashboard(range){
    const now=Date.now(),at=Math.floor(now/1000),day=Math.floor((at+28800)/86400)*86400-28800;
    const metrics={sampled_at:at,cpu_ready:true,cpu_percent:18.4,memory_ready:true,memory_total:4*1024**3,memory_used:2*1024**3,disk_ready:true,disk_total:40*1024**3,disk_used:10*1024**3,network_ready:true,rx_mbps:7,tx_mbps:9,forwarded_ready:true,forwarded_download_mbps:.25,forwarded_upload_mbps:1500,uptime_ready:true,uptime_seconds:12*86400};
    const rate=range==='1h'||range==='24h';
    const step=range==='1h'?60:range==='24h'?3600:86400;
-   const length={ '1h':60, '24h':25, '7d':7, '30d':30 }[range];
+   const length={ '1h':60, '24h':24, '7d':7, '30d':30 }[range];
    const last=rate?Math.floor(at/step)*step:day;
    const traffic=Array.from({length},(_,i)=>{
     const timestamp=last-(length-1-i)*step;
@@ -107,7 +128,7 @@ async function checkHoverLines(page, traffic, dark) {
    const url=new URL(route.request().url()),endpoint=url.pathname;requests.push(url.pathname+url.search);
    if(endpoint.endsWith('/me'))return route.fulfill({json:{id:1,username:'管理员',is_admin:true}});
    if(endpoint.endsWith('/admin/dashboard')){
-    const range=url.searchParams.get('range')||'24h';ranges.push(range);active++;maxActive=Math.max(maxActive,active);await new Promise(r=>setTimeout(r,80));const data=dashboard(range);active--;return route.fulfill({json:data});
+    const range=url.searchParams.get('range')||'24h';ranges.push(range);active++;maxActive=Math.max(maxActive,active);await new Promise(r=>setTimeout(r,80));const data=dashboard(range);responses.set(range,data);active--;return route.fulfill({json:data});
    }
    if(endpoint.endsWith('/admin/nodes'))return route.fulfill({json:[{id:1,name:'在线节点',enabled:true,online:true,public_address:'example.test',group_ids:[],allowed_ingress_ids:[],network_interfaces:[],tunnel_security:'none',update_status:null,update_supported:true,agent_version:'dev',sync_error:'',applied_revision:1,config_revision:1,ingress_enabled:true,port_min:1024,port_max:65535},{id:2,name:'离线节点',enabled:true,online:false,group_ids:[],allowed_ingress_ids:[],network_interfaces:[],tunnel_security:'none',update_status:null,sync_error:'',applied_revision:1,config_revision:1,port_min:1024,port_max:65535}]});
    if(endpoint.endsWith('/admin/announcements')||endpoint.endsWith('/admin/tickets')||endpoint.endsWith('/admin/orders'))return route.fulfill({json:{items:[],total:0,page:1}});
@@ -152,10 +173,12 @@ async function checkHoverLines(page, traffic, dark) {
   assert.equal(await tooltip.getByText('0.00 Mbps',{exact:true}).count(),1,'missing samples remain distinct from measured zero');
   await plot.press('ArrowLeft');await tooltip.getByText('290.73 Mbps',{exact:true}).waitFor();
   await plot.press('ArrowLeft');await tooltip.getByText('250.00 kbps',{exact:true}).waitFor();
-  await plot.press('Escape');await tooltip.waitFor({state:'hidden'});
+  const hourlyTooltip=await tooltip.elementHandle();
   const lastHour = periods.getByRole('button',{name:'近1小时',exact:true});
   await lastHour.click();
   await traffic.getByText(/每分钟平均速率/).waitFor();
+  assert.ok(await hourlyTooltip.evaluate(el=>!el.isConnected || getComputedStyle(el).visibility==='hidden' || getComputedStyle(el).opacity==='0'),
+   'the hourly tooltip disappears when the minute range becomes active');
   await page.waitForFunction(()=>!document.querySelector('.dashboard-chart-empty'));
   assert.equal(await lastHour.getAttribute('aria-pressed'),'true');
   await plot.focus();await plot.press('ArrowRight');
@@ -167,11 +190,13 @@ async function checkHoverLines(page, traffic, dark) {
   await page.waitForFunction(()=>!document.querySelector('.dashboard-chart-empty'));
   await plot.locator('svg text').filter({hasText:/GiB$/}).first().waitFor();
   await plot.focus();await plot.press('ArrowRight');await tooltip.getByText('512.00 KiB',{exact:true}).waitFor();await tooltip.getByText('2.00 GiB',{exact:true}).waitFor();
+  await checkGroupedTraffic(traffic,responses.get('7d'),7);
   for(const [name,range] of [['30 天','30d'],['24 小时','24h']]){
    await Promise.all([
     page.waitForResponse(response=>response.url()===base+'/api/v1/admin/dashboard?range='+range),
     page.getByRole('button',{name,exact:true}).click(),
    ]);
+   await checkGroupedTraffic(traffic,responses.get(range),range==='30d'?30:24);
   }
   assert.deepEqual(ranges,['24h','1h','7d','30d','24h'],'each range change loads its data once');assert.equal(maxActive,1);
   revision=1;await page.getByRole('button',{name:'刷新',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-testid="dashboard-users"]')?.textContent.includes('1,285'));

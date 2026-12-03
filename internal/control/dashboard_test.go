@@ -226,7 +226,7 @@ func TestAdminDashboardAuthorizationMoneyAndDurableTraffic(t *testing.T) {
 	if d.Stats.RechargeCents != baselineMoney+12500 || d.Stats.RechargeOrders != baselineCount+2 {
 		t.Fatal("recharges double counted purchases, pending orders or wrong day", d.Stats)
 	}
-	if len(d.Nodes) > 5 || len(d.Orders) > 4 || !d.Stats.TrafficReady || len(d.Traffic) == 0 || len(d.Traffic) > 25 {
+	if len(d.Nodes) > 5 || len(d.Orders) > 4 || !d.Stats.TrafficReady || len(d.Traffic) == 0 || len(d.Traffic) > 24 {
 		t.Fatal("unbounded or missing dashboard data", d)
 	}
 	if d.Host == nil || d.Host.BootId != "" || len(d.Host.NetworkCounters) != 0 {
@@ -262,6 +262,81 @@ func TestAdminDashboardAuthorizationMoneyAndDurableTraffic(t *testing.T) {
 	apply(now.Add(time.Second))
 	if err := f.p.QueryRow(ctx, "SELECT sum(observed_ns)::bigint FROM node_probe_traffic_hourly WHERE node_id=$1", node).Scan(&observed); err != nil || observed != int64(6*time.Second) {
 		t.Fatal("probe replay duplicated hourly coverage", observed, err)
+	}
+}
+
+func TestDashboardHourlyAndDailyBuckets(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+	get := func(period string) dashboardResponse {
+		t.Helper()
+		w := f.request(f.admin, "admin/dashboard?range="+period, "GET", nil)
+		securityStatus(t, w, 200)
+		var d dashboardResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	before := map[string]map[int64]dashboardTrafficPoint{}
+	for _, period := range []string{"24h", "7d", "30d"} {
+		before[period] = map[int64]dashboardTrafficPoint{}
+		for _, p := range get(period).Traffic {
+			before[period][p.At] = p
+		}
+	}
+	hour := time.Now().Truncate(time.Hour)
+	today := hour.In(probeLocation).Format("2006-01-02")
+	// Seed both sides of each window. The two servers observed different
+	// portions of each hour, so the API must sum their duration-weighted rates.
+	for i := 1; i <= 2; i++ {
+		var id int64
+		if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", id) })
+		_, err := f.p.Exec(ctx, `INSERT INTO node_probe_traffic_hourly(node_id,bucket_at,rx_bytes,tx_bytes,observed_ns)
+ SELECT $1, $2::timestamptz + h*interval '1 hour', 7500000, 15000000, $3 FROM generate_series(-24,1) h`,
+			id, hour, int64(i)*int64(60*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.p.Exec(ctx, `INSERT INTO node_probe_traffic_daily(node_id,day,rx_bytes,tx_bytes)
+ SELECT $1, $2::date + d, 100, 200 FROM generate_series(-30,1) d`, id, today); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		period, unit string
+		count        int
+		step         time.Duration
+		rx, tx       float64
+	}{
+		{"24h", "mbps", 24, time.Hour, 1.5, 3},
+		{"7d", "bytes", 7, 24 * time.Hour, 200, 400},
+		{"30d", "bytes", 30, 24 * time.Hour, 200, 400},
+	} {
+		d := get(tc.period)
+		if d.Unit != tc.unit || len(d.Traffic) != tc.count {
+			t.Fatalf("%s: got %d buckets in %s", tc.period, len(d.Traffic), d.Unit)
+		}
+		end := d.Generated.Truncate(time.Hour)
+		if tc.unit == "bytes" {
+			local := d.Generated.In(probeLocation)
+			end = time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, probeLocation)
+		}
+		start := end.Add(-time.Duration(tc.count-1) * tc.step)
+		for i, p := range d.Traffic {
+			at := start.Add(time.Duration(i) * tc.step).Unix()
+			wantRX, wantTX := tc.rx, tc.tx
+			if prev, ok := before[tc.period][at]; ok {
+				wantRX += *prev.RX
+				wantTX += *prev.TX
+			}
+			if p.At != at || p.RX == nil || p.TX == nil || math.Abs(*p.RX-wantRX) > 1e-6 || math.Abs(*p.TX-wantTX) > 1e-6 {
+				t.Fatalf("%s: incorrect timestamp or network aggregate at %d", tc.period, at)
+			}
+		}
 	}
 }
 

@@ -25,7 +25,7 @@ const resources = [
 <template>
   <el-table :data="rows" row-key="server.id" stripe flexible class="status-table"
     :aria-label="`${node.name} 的服务器`" :scrollbar-tabindex="0" empty-text="此节点尚无服务器">
-    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="96">
+    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="76">
       <template #default="{ row }">
         <NodeStatusCellText :primary="stateText(row.server)"
           :secondary="!row.server.metrics && row.server.enabled && row.server.online ? (row.server.probe_received_at ? '采样已过期' : '等待采样') : undefined">
@@ -95,5 +95,6 @@ const resources = [
 .rate-direction .ui-icon { flex: none; width: 12px; height: 12px; stroke-width: 2; }
 .rate-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
 .status-table :deep(.status-action-cell .cell) { padding-inline: 4px; }
+.status-table :deep(th.status-action-cell .cell) { padding-right: 30px; }
 .status-table :deep(.status-action-cell.is-first-column) { border-inline-start: 0; }
 </style>

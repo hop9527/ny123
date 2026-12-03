@@ -176,7 +176,7 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	var rows pgx.Rows
 	if period == "1h" || period == "24h" {
-		resolution, count := hourlyTraffic, 25
+		resolution, count := hourlyTraffic, 24
 		if period == "1h" {
 			resolution, count = minuteTraffic, 60
 		}

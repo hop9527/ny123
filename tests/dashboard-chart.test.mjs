@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { dashboardDomain, trafficBuckets, sparkSamples } from '../web/src/dashboard-chart.ts'
+import { dashboardDomain, trafficBucketLabel, trafficBuckets, sparkSamples } from '../web/src/dashboard-chart.ts'
 
 test('dashboard calendar uses UTC+8 and bounded requested ranges', () => {
   const now = Date.parse('2026-11-10T01:00:00Z') / 1000
@@ -9,7 +9,7 @@ test('dashboard calendar uses UTC+8 and bounded requested ranges', () => {
   assert.equal(days.end - days.start, 6 * 86400)
   assert.equal(dashboardDomain('30d', now).end - dashboardDomain('30d', now).start, 29 * 86400)
   const hours = dashboardDomain('24h', now)
-  assert.equal(hours.end - hours.start, 86400)
+  assert.equal(hours.end - hours.start, 23 * 3600)
 })
 
 test('traffic series keep missing hours distinct from measured idle zeroes', () => {
@@ -17,7 +17,7 @@ test('traffic series keep missing hours distinct from measured idle zeroes', () 
   const buckets = trafficBuckets([
     { at: now, rx: 3, tx: 4 }, { at: now - 7200, rx: null, tx: 0 }, { at: now - 3600 * 25, rx: 8, tx: 9 },
   ], '24h', now)
-  assert.equal(buckets.length, 25)
+  assert.equal(buckets.length, 24)
   assert.deepEqual(buckets.slice(-3), [
     { at: now - 7200, rx: null, tx: 0 },
     { at: now - 3600, rx: null, tx: null },
@@ -26,6 +26,18 @@ test('traffic series keep missing hours distinct from measured idle zeroes', () 
   const days = trafficBuckets([], '7d', now)
   assert.equal(days.length, 7)
   assert.ok(days.every(point => point.rx === null && point.tx === null))
+})
+
+test('axes and tooltip headings describe minute, hour and calendar-day buckets in UTC+8', () => {
+  const beforeMidnight = Date.parse('2026-12-31T15:00:00Z') / 1000
+  const midnight = beforeMidnight + 3600
+  assert.deepEqual(trafficBucketLabel('24h', beforeMidnight, false), {axis: '23时', heading: '2026年12月31日 23时至24时'})
+  assert.deepEqual(trafficBucketLabel('24h', midnight, true), {axis: '00时', heading: '2027年1月1日 00时至01时（统计中）'})
+  for (const period of ['7d', '30d']) {
+    assert.deepEqual(trafficBucketLabel(period, midnight - 86400, false), {axis: '12月31日', heading: '2026年12月31日 · 当日累计'})
+    assert.deepEqual(trafficBucketLabel(period, midnight, true), {axis: '1月1日', heading: '2027年1月1日 · 当日累计（统计中）'})
+  }
+  assert.deepEqual(trafficBucketLabel('1h', midnight + 120, true), {axis: '00:02', heading: '01/01 00:02'})
 })
 
 test('the last hour contains 60 minute buckets including the current minute across midnight', () => {

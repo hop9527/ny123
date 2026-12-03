@@ -5,13 +5,15 @@ import EChart from './EChart.vue'
 import { bytes } from './api'
 import { bandwidthText } from './node-status'
 import { darkTheme } from './site'
-import { dashboardPeriods, trafficBuckets, type DashboardPeriod, type TrafficPoint } from './dashboard-chart'
+import { dashboardPeriods, trafficBucketLabel, trafficBuckets, type DashboardPeriod, type TrafficPoint } from './dashboard-chart'
 
 const props = defineProps<{ points: TrafficPoint[]; period: DashboardPeriod; at: number }>()
 const range = computed(() => dashboardPeriods[props.period])
 const chart = ref<InstanceType<typeof EChart>>()
 const selected = ref<number | null>(null)
-const buckets = computed(() => trafficBuckets(props.points, props.period, props.at))
+const buckets = computed(() => trafficBuckets(props.points, props.period, props.at).map((point, index, all) => ({
+  ...point, label: trafficBucketLabel(props.period, point.at, index === all.length - 1),
+})))
 const measured = computed(() => buckets.value.filter(point => point.rx !== null || point.tx !== null))
 const enabled = ref<Record<string, boolean>>({})
 const lines = [
@@ -19,20 +21,13 @@ const lines = [
   { key: 'tx', name: '上传' },
 ] as const
 
-const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' })
-const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const visibleLines = computed(() => lines.filter(line => enabled.value[line.name] !== false))
 const visiblePoints = computed(() => measured.value.filter(point => visibleLines.value.some(line => point[line.key] !== null)))
 const focusText = computed(() => {
   const point = visiblePoints.value.find(point => point.at === selected.value)
   if (!point) return ''
-  return [time(point.at, true), ...visibleLines.value.map(line => line.name + ' ' + amount(point[line.key]))].join('，')
+  return [point.label.heading, ...visibleLines.value.map(line => line.name + ' ' + amount(point[line.key]))].join('，')
 })
-function time(at: number, full = false) {
-  const ms = at * 1000
-  if (range.value.unit === 'bytes') return date.format(ms)
-  return full ? date.format(ms) + ' ' + clock.format(ms) : clock.format(ms)
-}
 function amount(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '暂无采样'
   return range.value.unit === 'bytes' ? bytes(value) : bandwidthText(value)
@@ -40,10 +35,10 @@ function amount(value: unknown): string {
 
 const option = computed<EChartsOption>(() => ({
   grid: { left: 8, right: 16, top: 16, bottom: 42, outerBoundsMode: 'same', outerBoundsContain: 'axisLabel' },
-  legend: { bottom: 0 },
+  legend: { bottom: 0, selected: enabled.value },
   xAxis: {
-    type: 'category', boundaryGap: false, data: buckets.value.map(point => time(point.at, true)),
-    axisLabel: { hideOverlap: true, formatter: value => range.value.unit === 'mbps' ? value.slice(-5) : value },
+    type: 'category', boundaryGap: false, data: buckets.value.map(point => point.label.heading),
+    axisLabel: { hideOverlap: true, formatter: (_, index) => buckets.value[index]?.label.axis ?? '' },
   },
   yAxis: {
     type: 'value', min: 0, minInterval: range.value.unit === 'bytes' ? 1 : undefined,
@@ -63,7 +58,7 @@ function hideTip() {
   chart.value?.dispatchAction({ type: 'hideTip' })
   chart.value?.dispatchAction({ type: 'updateAxisPointer', currTrigger: 'leave' })
 }
-watch(() => props.period, hideTip)
+watch([() => props.period, darkTheme], () => { selected.value = null })
 function key(event: KeyboardEvent) {
   if (event.key === 'Escape') return hideTip()
   if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !visiblePoints.value.length) return
@@ -80,7 +75,7 @@ function key(event: KeyboardEvent) {
 <template>
   <div class="dashboard-traffic-chart" data-testid="dashboard-traffic-chart">
     <div class="dashboard-plot">
-      <EChart ref="chart" :theme="darkTheme ? 'dark' : 'default'" @legend-change="enabled = $event" class="dashboard-plot-canvas" :option="option" label="全网上传下载流量趋势，可使用左右方向键查看采样"
+      <EChart :key="period + (darkTheme ? '-dark' : '-light')" ref="chart" :theme="darkTheme ? 'dark' : 'default'" @legend-change="enabled = $event" class="dashboard-plot-canvas" :option="option" label="全网上传下载流量趋势，可使用左右方向键查看采样"
         tabindex="0" @keydown="key" @blur="hideTip" />
       <span v-if="!measured.length" class="dashboard-chart-empty">等待流量采样</span>
       <span class="sr-only" aria-live="polite">{{ focusText }}</span>
