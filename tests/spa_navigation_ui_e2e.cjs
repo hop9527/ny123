@@ -93,6 +93,28 @@ async function verifyTicketTheme(page) {
     return [style.backgroundColor, style.color];
   };
   const root = page.locator('html');
+  async function checkStatusColors(darkMode) {
+    const sheet = fs.readFileSync(path.resolve(__dirname, '../web/node_modules/element-plus/theme-chalk',
+      darkMode ? 'dark/css-vars.css' : 'el-var.css'), 'utf8');
+    const official = Object.fromEntries([...sheet.matchAll(/(--el-color-(?:success|warning|danger)(?:-(?:light|dark)-\d+)?):([^;}]+)/g)]
+      .map(([, name, value]) => [name, value.trim()]));
+    assert.ok(Object.keys(official).length >= 18);
+    const actual = await root.evaluate((el, names) => Object.fromEntries(
+      names.map(key => [key, getComputedStyle(el).getPropertyValue(key).trim()])), Object.keys(official));
+    assert.deepEqual(actual, official, 'the page inherits the installed Element Plus semantic palette');
+    for (const [priority, token] of [['medium','warning'], ['high','danger']]) {
+      const expected = await root.evaluate((el, token) => {
+        const sample = document.createElement('span');
+        sample.style.backgroundColor = 'var(--el-color-' + token + '-light-9)';
+        sample.style.color = 'var(--el-color-' + token + '-dark-2)';
+        el.appendChild(sample);
+        const values = [getComputedStyle(sample).backgroundColor, getComputedStyle(sample).color];
+        sample.remove();
+        return values;
+      }, token);
+      assert.deepEqual(await page.locator('.priority-label.' + priority).evaluate(colors), expected);
+    }
+  }
   const dark = await root.evaluate(colors);
   await page.getByRole('button', { name: '切换浅色模式' }).click();
   const light = await root.evaluate(colors);
@@ -100,17 +122,11 @@ async function verifyTicketTheme(page) {
   await page.locator('nav a[href="/tickets"]').click();
   await page.locator('.priority-label.high').waitFor();
   assert.deepEqual(await root.evaluate(colors), light, 'loading tickets must preserve the light page colors');
-  for (const [priority, background, text] of [
-    ['low', 'rgb(233, 244, 255)', 'rgb(50, 111, 176)'],
-    ['medium', 'rgb(255, 247, 223)', 'rgb(149, 114, 35)'],
-    ['high', 'rgb(255, 237, 240)', 'rgb(180, 78, 96)'],
-  ]) {
-    assert.deepEqual(await page.locator('.priority-label.' + priority).evaluate(colors), [background, text]);
-  }
+  assert.deepEqual(await page.locator('.priority-label.low').evaluate(colors), ['rgb(233, 244, 255)', 'rgb(50, 111, 176)']);
+  await checkStatusColors(false);
   await page.getByRole('button', { name: '切换深色模式' }).click();
   assert.deepEqual(await root.evaluate(colors), dark);
-  assert.deepEqual(await page.locator('.priority-label.high').evaluate(colors),
-    ['rgba(248, 137, 151, 0.16)', 'rgb(239, 153, 162)'], 'dark theme should use its own high-priority badge colors');
+  await checkStatusColors(true);
   await page.getByRole('button', { name: '切换浅色模式' }).click();
   await page.goBack();
   await page.getByText('已从支付页面返回', { exact: false }).waitFor();

@@ -158,10 +158,10 @@ onBeforeUnmount(() => {
 .terminal-name strong { font-size: 15px; white-space: nowrap; }
 .terminal-meta { color: #8ea6c8; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .terminal-state { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #8ea6c8; min-width: 0; }
-.terminal-dot { width: 8px; height: 8px; border-radius: 50%; background: #e6a23c; flex: none; }
-.terminal-state.connected .terminal-dot { background: #67c23a; }
-.terminal-state.closed .terminal-dot { background: #f56c6c; }
-.terminal-reason { color: #f3b1b1; }
+.terminal-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--el-color-warning); flex: none; }
+.terminal-state.connected .terminal-dot { background: var(--el-color-success); }
+.terminal-state.closed .terminal-dot { background: var(--el-color-danger); }
+.terminal-reason { color: var(--el-color-danger); }
 .terminal-host { flex: 1; min-height: 0; padding: 6px 4px 4px 10px; }
 .terminal-host :deep(.xterm) { height: 100%; }
 </style>

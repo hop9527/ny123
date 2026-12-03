@@ -87,10 +87,10 @@ async function login() {
   --secondary: #c5c8bf;
   --line: #535a56;
   --field: #202425;
-  --action: #f2ba74;
+  --action: var(--el-color-warning);
   --action-text: #201c17;
-  --action-hover: #ffd093;
-  --focus: #f2ba74;
+  --action-hover: var(--el-color-warning-dark-2);
+  --focus: var(--el-color-warning);
 }
 .sign-in-art { position: relative; min-width: 0; isolation: isolate; overflow: hidden; border-radius: 5px; background: #172020; }
 .sign-in-photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 59% 66%; }

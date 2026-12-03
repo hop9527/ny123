@@ -91,7 +91,7 @@ function dropRow(event: DragEvent) {
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="操作" class-name="status-action-cell" fixed="right" :width="compact ? 100 : 134">
+    <el-table-column label="操作" class-name="status-action-cell" fixed="right" align="right" :width="compact ? 100 : 134">
       <template #default="{ row }">
         <NodeStatusActions table :node="node" :server="row.server" :title="row.title" :busy="busy === row.server.id || busy === node.id"
           @terminal="emit('terminal', $event)" @weight="emit('weight', row.server)" @info="emit('info', row.server)" @upgrade="emit('upgrade', row.server)" @remove="emit('remove', row.server)" />
@@ -112,5 +112,5 @@ function dropRow(event: DragEvent) {
 .rate-direction .ui-icon { flex: none; width: 12px; height: 12px; stroke-width: 2; }
 .rate-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
 .status-table :deep(.status-action-cell .cell) { padding-inline: 4px; }
-.status-table :deep(.status-action-cell.is-first-column) { border-inline-start: 0; --el-table-fixed-right-column: none; }
+.status-table :deep(.status-action-cell.is-first-column) { border-inline-start: 0; }
 </style>

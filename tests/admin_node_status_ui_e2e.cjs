@@ -744,10 +744,14 @@ async function main() {
     const scrollFrame = table.locator('.el-table__body-wrapper .el-scrollbar__wrap');
     const rightAction = table.locator('.el-table__body td.status-action-cell').first();
     const leftName = table.locator('.el-table__body td.status-name').first();
-    for (const width of [1366,390,320]) {
+    const actionHeading = table.getByRole('columnheader', {name:'操作',exact:true});
+    const hasShadow = el => getComputedStyle(el,'::before').boxShadow !== 'none';
+    for (const width of [2200,1366,390,320]) {
       await page.setViewportSize({width, height: 844});
       assert.ok(await fits(page), 'the table view overflows the screen');
-      for (const scroll of [0,150]) {
+      assert.equal(await actionHeading.evaluate(el => getComputedStyle(el.querySelector('.cell')).textAlign), 'right');
+      const maxScroll = await scrollFrame.evaluate(wrap => wrap.scrollWidth - wrap.clientWidth);
+      for (const scroll of new Set([0, Math.floor(maxScroll / 2), maxScroll])) {
         await scrollFrame.evaluate(async (wrap, left) => {
           wrap.scrollLeft = left;
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -757,6 +761,20 @@ async function main() {
         if (scroll) assert.ok(left > 0, 'the table does not scroll sideways');
         assert.ok(Math.abs(frame.x + frame.width - action.x - action.width) < 2, 'server actions scroll out of view');
         assert.ok(action.width < frame.width / 2, 'server actions cover most of the table');
+        const shadow = scroll < maxScroll - 1;
+        await until(async () => (await rightAction.evaluate(hasShadow)) === shadow &&
+          (await actionHeading.evaluate(hasShadow)) === shadow, 'right shadow follows remaining horizontal content');
+        if (width > 800) assert.equal(await leftName.evaluate(hasShadow), scroll > 0, 'left shadow follows hidden columns');
+        const aligned = await rightAction.locator('.table-actions').evaluate(group => {
+          const rows = new Map();
+          for (const button of group.querySelectorAll('button')) {
+            const box = button.getBoundingClientRect(), y = Math.round(box.top);
+            rows.set(y, Math.max(rows.get(y) || 0, box.right));
+          }
+          const right = group.getBoundingClientRect().right;
+          return rows.size > 0 && [...rows.values()].every(edge => Math.abs(edge - right) < 1);
+        });
+        assert.ok(aligned, 'the last action in each wrapped line aligns with the right edge');
         if (width > 800) assert.ok(Math.abs(name.x - frame.x) < 2, 'server names scroll away on desktop');
         else if (scroll) assert.ok(name.x < frame.x - 2, 'server names still occupy the left side on mobile');
       }

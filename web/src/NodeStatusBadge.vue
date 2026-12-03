@@ -15,9 +15,7 @@ defineProps<{ server: StatusServer; plain?: boolean }>()
   font-size: 12px; line-height: 20px; font-weight: 600; color: var(--muted); white-space: nowrap;
 }
 .status-badge:not(.plain) { padding: 0 7px; border-radius: 4px; background: var(--badge-bg, var(--el-fill-color-light)); }
-.status-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.status-badge.online { color: #06703d; --badge-bg: #e2f4e8; }
-.status-badge.offline { color: #b32532; --badge-bg: #fce8e8; }
-.dark .status-badge.online { color: #69de92; --badge-bg: #163427; }
-.dark .status-badge.offline { color: #ff9399; --badge-bg: #42252d; }
+.status-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--badge-dot, currentColor); }
+.status-badge.online { color: var(--el-color-success-dark-2); --badge-dot: var(--el-color-success); --badge-bg: var(--el-color-success-light-9); }
+.status-badge.offline { color: var(--el-color-danger-dark-2); --badge-dot: var(--el-color-danger); --badge-bg: var(--el-color-danger-light-9); }
 </style>

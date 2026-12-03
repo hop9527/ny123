@@ -45,8 +45,5 @@ function openTerminal() {
 
 <style scoped>
 .status-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-.table-actions { gap: 2px; }
-@media (max-width: 800px) {
-  .table-actions { display: grid; grid-template-columns: repeat(2, 44px); }
-}
+.table-actions { justify-content: flex-end; gap: 2px; }
 </style>
