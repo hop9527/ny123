@@ -221,17 +221,20 @@ a { color: inherit; text-decoration: none; }
 }
 .dark .surface { box-shadow: 0 8px 30px #02071120; }
 .dark .topbar-brand a { color: #98c2ff; }
-.dark .sidebar :is(button, a).active { background: linear-gradient(100deg, #1a3457, #182c48); color: #a4ccff; }
+.dark .admin-area-badge { background: var(--surface); box-shadow: inset 0 0 0 1px var(--el-border-color); }
+.dark .sidebar :is(button, a).active { background: var(--surface); color: #a4ccff; box-shadow: inset 3px 0 var(--el-color-primary); }
 .dark .sidebar :is(button, a):hover { color: #c5ddff; }
 .dark .rules-titlebar, .dark .section-header { background: var(--surface); }
 .dark .meta-chip { background: #182a43; border-color: #304b70; color: #b9d5fc; }
 .dark .el-button:not(.is-link, .is-text, .el-button--primary, .el-button--success, .el-button--warning, .el-button--danger) { background: #1a2b44; border-color: #354d6d; color: #c6dbf8; }
 .dark .el-button:not(.is-link, .is-text, .el-button--primary, .el-button--success, .el-button--warning, .el-button--danger):hover { background: #223c60; border-color: #5383ba; color: #ecf4ff; }
+.dark .el-button.account-button, .dark .el-button.account-button:hover { background: var(--surface); }
 .dark .el-button--primary:not(.is-link):not(.is-text), .dark .group-tab.active { background: #2869d5; border-color: #3b7ae2; color: #fff; }
 .dark .el-button--primary:not(.is-link):not(.is-text):hover { background: #3175e3; box-shadow: 0 4px 16px #2766cc26; }
 .dark .el-button.is-disabled { opacity: .55; }
 .dark .el-input__wrapper, .dark .el-select__wrapper, .dark .el-textarea__inner { background: #0e1a2c; }
-.dark .el-table { --el-table-header-bg-color: #1a2b44; --el-table-header-text-color: #c7dcfa; --el-table-text-color: #c3d2e7; }
+.dark .el-table { --el-table-header-bg-color: var(--surface); --el-table-header-text-color: #c7dcfa; --el-table-text-color: #c3d2e7; }
+.dark .el-pagination .el-pager li.is-active { background: var(--surface); box-shadow: inset 0 0 0 1px currentColor; }
 .dark .address-link { color: #92bfff; }
 .dark .rule-status.active { color: #9cc7ff; }
 .dark .el-dialog, .dark .el-message-box { background: #142238; }

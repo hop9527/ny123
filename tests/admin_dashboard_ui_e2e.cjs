@@ -108,7 +108,7 @@ async function checkHoverLines(page, traffic, dark) {
     const range=url.searchParams.get('range')||'24h';ranges.push(range);active++;maxActive=Math.max(maxActive,active);await new Promise(r=>setTimeout(r,80));const data=dashboard(range);active--;return route.fulfill({json:data});
    }
    if(endpoint.endsWith('/admin/nodes'))return route.fulfill({json:[{id:1,name:'在线节点',enabled:true,online:true,public_address:'example.test',group_ids:[],allowed_ingress_ids:[],network_interfaces:[],tunnel_security:'none',update_status:null,update_supported:true,agent_version:'dev',sync_error:'',applied_revision:1,config_revision:1,ingress_enabled:true,port_min:1024,port_max:65535},{id:2,name:'离线节点',enabled:true,online:false,group_ids:[],allowed_ingress_ids:[],network_interfaces:[],tunnel_security:'none',update_status:null,sync_error:'',applied_revision:1,config_revision:1,port_min:1024,port_max:65535}]});
-   if(endpoint.endsWith('/admin/announcements')||endpoint.endsWith('/admin/tickets'))return route.fulfill({json:{items:[],total:0,page:1}});
+   if(endpoint.endsWith('/admin/announcements')||endpoint.endsWith('/admin/tickets')||endpoint.endsWith('/admin/orders'))return route.fulfill({json:{items:[],total:0,page:1}});
    if(endpoint.endsWith('/admin/users')||endpoint.endsWith('/admin/plans')||endpoint.endsWith('/admin/node-groups'))return route.fulfill({json:[]});
    return route.fulfill({json:{site_name:'Nekopass'}});
   });
@@ -177,6 +177,16 @@ async function checkHoverLines(page, traffic, dark) {
   await page.goto(base+'/admin/nodes?status=offline');await page.getByText('仅显示已启用的离线节点',{exact:false}).waitFor();assert.equal(await page.locator('.el-table__body-wrapper').getByText('在线节点',{exact:true}).count(),0);await page.getByRole('button',{name:'显示全部节点'}).click();await page.locator('.el-table__body-wrapper').getByText('在线节点',{exact:true}).waitFor();
   for(const target of ['nodes','users','announcements']){await page.goto(base+'/admin/'+target+'?create=1');const dialog=page.getByRole('dialog');await dialog.waitFor();assert.equal(new URL(page.url()).searchParams.has('create'),false,'create shortcut was not consumed');await page.getByRole('button',{name:'取消',exact:true}).count().then(async n=>{if(n)await page.getByRole('button',{name:'取消',exact:true}).last().click()})}
   await page.goto(base+'/admin/tickets?status=waiting_staff&priority=high');await page.getByText('暂无工单',{exact:true}).waitFor();assert.ok(requests.some(p=>p.includes('/admin/tickets?page=1&status=waiting_staff&priority=high')));
+  await page.goto(base+'/admin/orders');
+  await page.getByText('没有符合条件的订单',{exact:true}).waitFor();
+  for (const selector of ['.admin-area-badge', '.sidebar a[aria-current="page"]', '.el-table th', '.el-pager li.is-active', '.account-button']) {
+   const control = page.locator(selector).first();
+   const fill = await control.evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.backgroundImage];
+   });
+   assert.deepEqual(fill, ['rgb(24, 27, 28)', 'none'], selector + ' dark background');
+  }
   assert.deepEqual(errors,[]);console.log('PASS dashboard native ECharts palette, tooltip, legend, adaptive units, idle without polling, manual refresh, ranges, responsive layout, empty states and shortcuts');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);process.exitCode=1});
