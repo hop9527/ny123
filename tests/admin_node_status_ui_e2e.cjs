@@ -293,11 +293,13 @@ async function main() {
     await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
     const table = hk.getByRole('table');
     await table.waitFor();
-    for (const name of ['调整顺序', '服务器', '状态', 'CPU', '内存', '磁盘', 'v4 / v6', '出口 IP', '速率', '开机时长', '今日流量', '操作', '信息']) {
+    for (const name of ['调整顺序', '服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日流量', '操作', '信息']) {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
     const headers = await table.getByRole('columnheader').allTextContents();
     const cell = (nodeTable, id, label) => nodeTable.locator(`tr[data-server-id="${id}"] > *`).nth(headers.indexOf(label));
+    assert.equal(await table.getByRole('columnheader', {name: 'v4 / v6', exact: true}).count(), 0);
+    assert.ok(!(await cell(table, 10, '服务器').innerText()).includes('首台'));
     const tableColors = [
       await usageMeter(cell(table, 10, 'CPU'), 'CPU', 80, 'normal'),
       await usageMeter(cell(table, 10, '内存'), '内存', 90, 'warning'),
@@ -321,8 +323,9 @@ async function main() {
     const rows = () => idsOf(hk.locator('tbody tr'));
     const sorted = (want, message) => until(async () => JSON.stringify(await rows()) === JSON.stringify(want), message);
     assert.deepEqual(await rows(), [10, 22, 23, 24]);
-    assert.equal(await hk.locator('tr[data-server-id="22"] .status-family.on').count(), 2);
-    await hk.locator('tr[data-server-id="22"]').getByText('203.0.113.2', {exact: true}).waitFor();
+    const exitAddresses = cell(table, 22, '出口 IP');
+    await exitAddresses.getByText('203.0.113.2', {exact: true}).waitFor();
+    await exitAddresses.getByText('2001:db8::2', {exact: true}).waitFor();
     await choose(page, '排序方式', '排序：IPv4');
     await sorted([22, 10, 23, 24], 'IPv4 ascending');
     await page.getByRole('button', {name: '升序，点击改为降序'}).click();

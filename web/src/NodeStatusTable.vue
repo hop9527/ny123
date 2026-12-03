@@ -18,7 +18,7 @@ const resources = ['cpu', 'memory', 'disk'] as const
         <tr>
           <th scope="col" class="status-name">服务器</th><th scope="col">状态</th>
           <th scope="col">CPU</th><th scope="col">内存</th><th scope="col">磁盘</th>
-          <th scope="col">v4 / v6</th><th scope="col">出口 IP</th><th scope="col">速率</th><th scope="col">开机时长</th><th scope="col">今日流量</th><th scope="col">信息</th>
+          <th scope="col">出口 IP</th><th scope="col">速率</th><th scope="col">开机时长</th><th scope="col">今日流量</th><th scope="col">信息</th>
           <th scope="col">调整顺序</th><th scope="col" class="status-action-cell">操作</th>
         </tr>
       </thead>
@@ -27,7 +27,6 @@ const resources = ['cpu', 'memory', 'disk'] as const
           <th scope="row" class="status-name">
             <strong>{{ row.title }}</strong>
             <small v-if="row.subtitle">{{ row.subtitle }}</small>
-            <small v-if="row.server.primary" class="status-tag">首台</small>
           </th>
           <td>
             <span class="status-state" :class="stateClass(row.server)">{{ stateText(row.server) }}</span>
@@ -35,10 +34,6 @@ const resources = ['cpu', 'memory', 'disk'] as const
           </td>
           <td v-for="kind in resources" :key="kind" class="status-resource">
             <NodeUsageMeter :server="row.server" :kind="kind" />
-          </td>
-          <td>
-            <span class="status-family" :class="{ on: !!row.server.reported_ipv4 }" :title="row.server.reported_ipv4 || '未上报 IPv4'">v4</span>
-            <span class="status-family" :class="{ on: !!row.server.reported_ipv6 }" :title="row.server.reported_ipv6 || '未上报 IPv6'">v6</span>
           </td>
           <td class="status-ip">
             <template v-if="row.server.reported_ipv4 || row.server.reported_ipv6">
@@ -93,7 +88,6 @@ const resources = ['cpu', 'memory', 'disk'] as const
 .status-name strong { font-weight: 600; }
 .status-action-cell { position: sticky; right: 0; z-index: 1; border-left: 1px solid var(--border); background: var(--surface); }
 .status-table td.status-action-cell { vertical-align: middle; }
-.status-tag { display: inline-block !important; padding: 0 6px; border-radius: 4px; background: var(--el-fill-color-light); }
 .status-order { display: flex; align-items: center; gap: 4px; }
 .status-order button { width: 24px; height: 24px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
 .status-order button:disabled { opacity: .4; cursor: default; }
@@ -102,8 +96,6 @@ const resources = ['cpu', 'memory', 'disk'] as const
 .status-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .status-state.online { color: var(--el-color-success); }
 .status-state.offline { color: var(--el-color-danger); }
-.status-family { display: inline-block; margin-right: 4px; padding: 0 5px; border-radius: 4px; font-size: 11px; color: var(--muted); border: 1px solid var(--border); }
-.status-family.on { color: var(--el-color-primary); border-color: var(--el-color-primary-light-5); }
 .status-info small { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .status-info-open { margin-right: 8px; padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--el-color-primary); cursor: pointer; }
 .status-info-open:hover { text-decoration: underline; }
