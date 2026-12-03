@@ -117,6 +117,89 @@ async function verifyTicketTheme(page) {
   assert.deepEqual(await root.evaluate(colors), light, 'leaving tickets must preserve the light page colors');
 }
 
+async function verifyLoginView(browser, base) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.setDefaultTimeout(10000);
+    const email = 'login@example.test';
+    const next = '/orders?payment=return';
+    const url = new URL('/login', base);
+    url.search = new URLSearchParams({ email, next }).toString();
+    const username = page.locator('input[autocomplete="username"]');
+    const password = page.locator('input[autocomplete="current-password"]');
+    const login = page.getByRole('button', { name: '登录', exact: true });
+    const register = page.locator('a[href="/register"]');
+    const favicon = page.locator('link[rel="icon"]');
+    const brand = page.getByRole('heading', {level:1,name:'fast_n3'});
+    await page.goto(url.href);
+    let loginIcon;
+    for (const [width,height,theme] of [[1440,900,'light'],[1440,900,'dark'],[360,740,'light'],[360,740,'dark']]) {
+      await page.setViewportSize({width,height});
+      await page.getByRole('button',{name:theme==='light'?'切换浅色模式':'切换深色模式'}).click();
+      await page.reload();
+      await brand.waitFor();
+      await register.waitFor();
+      assert.match(await page.title(), /fast_n3/i);
+      loginIcon = await favicon.evaluate(link => link.href);
+      const logo = brand.locator('img');
+      await logo.evaluate(img => img.decode());
+      assert.equal(await logo.evaluate(img => img.currentSrc), loginIcon);
+      assert.equal(await page.locator('html').evaluate(el => el.classList.contains('dark')), theme === 'dark');
+      assert.equal(await username.inputValue(), email);
+      assert.equal(await password.getAttribute('type'), 'password');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, theme+' '+width+'px overflow');
+      const buttonContrast = await login.evaluate(button => {
+        const luminance = element => {
+          const rgb = getComputedStyle(element).backgroundColor.match(/[\d.]+/g).slice(0,3);
+          const [r,g,b] = rgb.map(n => Number(n)/255).map(c => c <= .04045 ? c/12.92 : ((c+.055)/1.055)**2.4);
+          return .2126*r + .7152*g + .0722*b;
+        };
+        const buttonLight = luminance(button);
+        const pageLight = luminance(button.closest('main'));
+        return (Math.max(buttonLight,pageLight)+.05)/(Math.min(buttonLight,pageLight)+.05);
+      });
+      assert.ok(buttonContrast >= 3, theme+' login action should stand out from the surrounding panel');
+      for (const control of [username,password,login,register]) {
+        const box = await control.boundingBox();
+        assert.ok(box && box.width && box.x >= 0 && box.x + box.width <= width + 1, 'form control outside the viewport');
+      }
+    }
+    await register.click();
+    await page.waitForURL(base + '/register');
+    assert.notEqual(await favicon.evaluate(link => link.href), loginIcon, 'register should restore the site icon');
+    await page.getByRole('link', {name:'已有账号，返回登录'}).click();
+    await page.waitForURL(base + '/login');
+    assert.equal(await favicon.evaluate(link => link.href), loginIcon);
+    await page.route('**/api/v1/registration', route => route.fulfill({json:{enabled:false}}));
+    await Promise.all([
+      page.waitForResponse(res => new URL(res.url()).pathname === '/api/v1/registration'),
+      page.goto(url.href),
+    ]);
+    assert.equal(await register.count(), 0);
+    const requests = [];
+    await page.route('**/api/v1/login', route => {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) return route.fulfill({status:401,json:{error:'账号或密码错误'}});
+      return route.fulfill({json:fixtures.me});
+    });
+    await password.fill('fixture-invalid');
+    await password.press('Enter');
+    await page.getByText('账号或密码错误', {exact:true}).waitFor();
+    assert.equal(page.url(), url.href);
+    await password.fill('fixture-valid');
+    await login.click();
+    await page.waitForURL(base + next);
+    await page.getByText('已从支付页面返回', {exact:false}).waitFor();
+    assert.deepEqual(requests, [{username:email,password:'fixture-invalid'},{username:email,password:'fixture-valid'}]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 async function run() {
   assert.ok(fs.existsSync(path.join(dist, 'index.html')), 'build the SPA before running this test');
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -198,9 +281,10 @@ async function run() {
     assert.equal(terms.url(), termsURL);
     assert.equal(page.url(), base + '/register');
     assert.deepEqual(errors, []);
+    await verifyLoginView(browser, base);
     await verifyChunkRecovery(browser, base, false);
     await verifyChunkRecovery(browser, base, true);
-    console.log('PASS single-document navigation, ticket theme isolation, shared assets and shell, history, direct query URLs, native links and recovery from expired chunks');
+    console.log('PASS responsive branded login, sign-in and registration links, single-document navigation, ticket themes and recovery from expired chunks');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));

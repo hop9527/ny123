@@ -1,4 +1,5 @@
 import {reactive} from 'vue'
+export const loginBrand = 'fast_n3'
 export const site=reactive({name:'Nekopass'})
 export async function loadSite(){
  try {

@@ -21,6 +21,14 @@ class PublicGuardTests(unittest.TestCase):
     def setUpClass(cls):
         (ROOT / '.local').mkdir(exist_ok=True)
 
+    def test_only_reviewed_login_image_is_exportable(self):
+        name = 'web/src/assets/brand/login-tunnel.webp'
+        data = (ROOT / name).read_bytes()
+        self.assertFalse(GUARD.inspect(name, data))
+        self.assertTrue(GUARD.inspect(name, data + b'x'))
+        self.assertTrue(GUARD.inspect('web/src/assets/brand/other.webp', data))
+        self.assertTrue(GUARD.inspect(name, data, '120000'))
+
     def test_runtime_paths_and_links_blocked(self):
         for name in ['.local/access.json', 'dist/release.zip', 'web/node_modules/x.js',
                      'deploy/agent.env', 'deploy/agent.env.bak.20260101', 'internal/state.db-wal',

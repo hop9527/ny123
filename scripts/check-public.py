@@ -5,6 +5,7 @@ Only source files are exported. Git modes inspect index/history, not just .gitig
 """
 import argparse
 import collections
+import hashlib
 import json
 import math
 import os
@@ -26,6 +27,10 @@ EXTENSIONS = {'.go', '.mod', '.sum', '.sql', '.proto', '.yaml', '.yml', '.md', '
               '.sh', '.ps1', '.py', '.ts', '.mts', '.js', '.cjs', '.mjs', '.json', '.vue',
               '.html', '.css', '.svg', '.example', '.service'}
 MAX_FILE = 2 * 1024 * 1024
+# Only these reviewed image bytes may be included in the public source archive.
+REVIEWED_IMAGES = {
+    'web/src/assets/brand/login-tunnel.webp': {'621ae906f25859595516d5ce428b372a4b8b4862a9c62a9b22bc62055fe20552'},
+}
 # Reviewed build-only picomatch fork; keep unknown vendored files blocked.
 PICOMATCH_FILES = {'LICENSE', 'NEKOPASS.md', 'package.json', 'index.js', 'posix.js',
                    'lib/constants.js', 'lib/utils.js', 'lib/scan.js',
@@ -70,7 +75,7 @@ def path_problem(name):
         return None
     if path.parts[0] == '.githooks' and path.name in {'pre-commit', 'pre-push'}:
         return None
-    return None if path.suffix.lower() in EXTENSIONS else 'unreviewed-file-type'
+    return None if name in REVIEWED_IMAGES or path.suffix.lower() in EXTENSIONS else 'unreviewed-file-type'
 
 
 def placeholder(value):
@@ -95,6 +100,10 @@ def inspect(name, data, mode='100644', known=()):
         return [(name, 0, 'symlink-or-submodule')]
     if len(data) > MAX_FILE:
         return [(name, 0, 'oversized-source-file')]
+    if name in REVIEWED_IMAGES:
+        if hashlib.sha256(data).hexdigest() in REVIEWED_IMAGES[name]:
+            return []
+        return [(name, 0, 'unreviewed-image')]
     try:
         text = data.decode('utf-8-sig')
     except UnicodeDecodeError:
