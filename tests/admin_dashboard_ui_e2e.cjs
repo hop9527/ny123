@@ -182,6 +182,7 @@ async function checkHoverLines(page, traffic, dark) {
    assert.ok(channels, 'expected an opaque fill: ' + color);
    const rgb = channels.slice(1).map(Number);
    assert.ok(Math.max(...rgb) < 128 && Math.max(...rgb) - Math.min(...rgb) <= 12, color);
+   return rgb;
   }
   let releaseOrders;
   const gate = new Promise(resolve => { releaseOrders = resolve; });
@@ -195,7 +196,10 @@ async function checkHoverLines(page, traffic, dark) {
    for (const stop of stops) assertDarkNeutral(stop);
   } finally { releaseOrders(); }
   await page.getByText('没有符合条件的订单',{exact:true}).waitFor();
-  for (const selector of ['.admin-area-badge', '.sidebar a[aria-current="page"]', '.el-table th', '.el-pager li.is-active', '.account-button']) {
+  const footer = page.getByRole('contentinfo', {name: '系统版权'});
+  assert.equal(await footer.innerText(), '© ' + new Date().getFullYear() + ' Nekopass');
+  assert.equal(await footer.evaluate(el => el.getBoundingClientRect().height), 100);
+  for (const selector of ['.admin-area-badge', '.el-table th', '.el-pager li.is-active', '.account-button']) {
    const control = page.locator(selector).first();
    const fill = await control.evaluate(el => {
     const style = getComputedStyle(el);
@@ -205,12 +209,17 @@ async function checkHoverLines(page, traffic, dark) {
   }
   await page.getByRole('button',{name:'筛选',exact:true}).click();
   const filters = page.getByRole('dialog',{name:'筛选订单'});
+  assert.equal(await filters.locator('.el-dialog').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(24, 27, 28)');
   for (const selector of ['.el-input .el-input__wrapper', '.el-select__wrapper', '.el-range-editor']) {
    const color = await filters.locator(selector).first().evaluate(el => getComputedStyle(el).backgroundColor);
    assertDarkNeutral(color);
   }
   await filters.getByRole('button',{name:'取消',exact:true}).click();
   const activeLink = page.locator('.sidebar a[aria-current="page"]');
+  const background = el => getComputedStyle(el).backgroundColor;
+  const activeColor = assertDarkNeutral(await activeLink.evaluate(background));
+  const sidebarColor = assertDarkNeutral(await page.locator('.sidebar').evaluate(background));
+  assert.ok(activeColor.every((channel, i) => channel > sidebarColor[i]), 'selected menu item stands out from its sidebar');
   const linkStyle = el => {
    const s = getComputedStyle(el);
    return [s.borderRadius, s.fontWeight, s.boxShadow];

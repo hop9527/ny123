@@ -8,6 +8,7 @@ import { api, type Me } from './api'
 import { applyTheme, site } from './site'
 const props = defineProps<{ me: Me; active: string; admin?: boolean }>()
 const route = useRoute()
+const copyrightYear = new Date().getFullYear()
 const menuOpen = ref(false), dark = ref(localStorage.getItem('nekopass-theme-v3') !== 'light')
 const menuButton = ref<HTMLButtonElement>()
 function closeMenu() {
@@ -37,7 +38,13 @@ async function logout() { try { await api('logout','POST',{}); location.assign('
     <Icon :name="item.icon" />{{ item.label }}<span v-if="admin && item.key==='tickets'" id="sidebar-ticket-count"></span>
    </RouterLink>
   </nav></aside>
-  <main class="workspace"><slot /></main>
+  <div class="workspace">
+   <main class="workspace-content"><slot /></main>
+   <footer class="workspace-footer" aria-label="系统版权">
+    <span>© {{ copyrightYear }} {{ site.name }}</span>
+    <span v-if="site.copyrightNumber">系统版权编号 {{ site.copyrightNumber }}</span>
+   </footer>
+  </div>
  </div>
 </template>
 <style scoped>

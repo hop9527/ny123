@@ -9,7 +9,7 @@ const dist = path.resolve(__dirname, '../web/dist');
 const termsURL = 'https://terms.example.test/policy';
 const fixtures = {
   me: { id: 1, username: 'fixture@example.test', is_admin: false },
-  site: { site_name: 'Fixture Panel' },
+  site: { site_name: 'Fixture Panel', copyright_number: 'TEST-0001' },
   profile: [],
   'profile/auto-renew': [],
   orders: { items: [], total: 0 },
@@ -264,6 +264,13 @@ async function run() {
     await page.locator('nav a[href="/orders"]').click();
     await page.waitForURL(base + '/orders');
     await page.locator('.el-table').waitFor();
+    const footer = page.getByRole('contentinfo', { name: '系统版权' });
+    await footer.getByText('© ' + new Date().getFullYear() + ' Fixture Panel', { exact: true }).waitFor();
+    assert.ok((await footer.innerText()).includes(fixtures.site.copyright_number));
+    assert.equal(await footer.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.height === 100 && Math.abs(rect.bottom - innerHeight) < 1;
+    }), true, 'on a short orders page the 100px footer reaches the bottom of the viewport');
     await page.goBack();
     await page.locator('.el-descriptions').waitFor();
     assert.equal(page.url(), base + '/profile');

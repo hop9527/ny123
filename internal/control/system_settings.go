@@ -38,6 +38,7 @@ type SystemSettings struct {
 	ProxyNyanpassCompat           bool              `json:"proxy_nyanpass_compat"`
 	TargetDenyCIDRs               []string          `json:"target_deny_cidrs"`
 	SiteName                      string            `json:"site_name"`
+	CopyrightNumber               string            `json:"copyright_number"`
 	PanelURL                      string            `json:"panel_url"`
 	AgentHost                     string            `json:"agent_host"`
 	AgentPort                     int               `json:"agent_port"`
@@ -126,6 +127,9 @@ func validateSettings(v SystemSettings) error {
 	}
 	if strings.TrimSpace(v.SiteName) == "" || len([]rune(v.SiteName)) > 64 || strings.ContainsAny(v.SiteName, "\r\n\x00") {
 		return errors.New("站点名称须为 1–64 字")
+	}
+	if len([]rune(v.CopyrightNumber)) > 64 || strings.ContainsAny(v.CopyrightNumber, "\r\n\t\x00\u2028\u2029") {
+		return errors.New("系统版权编号须为不超过 64 字的单行文本")
 	}
 	if v.PanelURL != "" && !panelURL(v.PanelURL) {
 		return errors.New("面板地址须为 HTTP 或 HTTPS 根地址，可包含端口")
@@ -230,7 +234,7 @@ func (s *Server) publicSite(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "暂时无法加载站点设置")
 		return
 	}
-	writeJSON(w, 200, map[string]string{"site_name": v.SiteName})
+	writeJSON(w, 200, map[string]string{"site_name": v.SiteName, "copyright_number": v.CopyrightNumber})
 }
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
@@ -256,9 +260,16 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
 		return
 	}
-	v := defaultSettings()
-	if !decode(w, r, &v) {
+	input := struct {
+		SystemSettings
+		CopyrightNumber *string `json:"copyright_number"`
+	}{SystemSettings: defaultSettings()}
+	if !decode(w, r, &input) {
 		return
+	}
+	v := input.SystemSettings
+	if input.CopyrightNumber != nil {
+		v.CopyrightNumber = strings.TrimSpace(*input.CopyrightNumber)
 	}
 	v.TermsURL = strings.TrimSpace(v.TermsURL)
 	if err := v.Telegram.Normalize(); err != nil {
@@ -303,6 +314,13 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+	// Older settings forms omit this field. Keep its current value on those updates.
+	if input.CopyrightNumber == nil {
+		if e = tx.QueryRow(r.Context(), "SELECT COALESCE(config->>'copyright_number', '') FROM site_settings WHERE id=1 FOR UPDATE").Scan(&v.CopyrightNumber); e != nil {
+			s.dbError(w, e)
+			return
+		}
+	}
 	data, _ := json.Marshal(v)
 	if _, e := tx.Exec(r.Context(), "UPDATE site_settings SET telegram_generation=telegram_generation+CASE WHEN config->'telegram' IS DISTINCT FROM $1::jsonb->'telegram' THEN 1 ELSE 0 END,config=$1,updated_at=now() WHERE id=1", data); e != nil {
 		s.dbError(w, e)

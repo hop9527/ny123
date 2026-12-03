@@ -97,6 +97,22 @@ func TestNormalizePanelURL(t *testing.T) {
 	}
 }
 
+func TestCopyrightNumberValidation(t *testing.T) {
+	settings := defaultSettings()
+	for _, value := range []string{"", "测试编号-001", strings.Repeat("字", 64)} {
+		settings.CopyrightNumber = value
+		if err := validateSettings(settings); err != nil {
+			t.Fatalf("rejected valid copyright number: %v", err)
+		}
+	}
+	for _, value := range []string{"编号\n001", "编号\u2028001", strings.Repeat("字", 65)} {
+		settings.CopyrightNumber = value
+		if err := validateSettings(settings); err == nil {
+			t.Fatalf("accepted invalid copyright number %q", value)
+		}
+	}
+}
+
 func TestNodeCommandsUseThePanelURL(t *testing.T) {
 	panel := "https://ny333.fluxapi.pro"
 	if got, want := joinCommand(panel, "fixture-node-key"), `bash <(curl -fsSL 'https://ny333.fluxapi.pro/install.sh') -t 'fixture-node-key' -u 'https://ny333.fluxapi.pro'`; got != want {
@@ -156,16 +172,40 @@ func TestSettingsKeyAndInstallTicket(t *testing.T) {
 	check(request(uid, "admin/settings", "GET", nil, ""), 403)
 	settings := defaultSettings()
 	settings.SiteName = "Settings fixture"
+	settings.CopyrightNumber = "  测试编号-001  "
 	settings.PanelURL = "https://panel.example.test:8443"
 	settings.AgentHost = "panel.example.test"
 	settings.InstallerURL = "https://oss.example.test/install.sh"
 	settings.ReleaseBaseURL = "https://oss.example.test/releases"
 	check(request(aid, "admin/settings", "PUT", settings, ""), 200)
-	public := request(0, "site", "GET", nil, "")
-	check(public, 200)
-	if strings.Contains(public.Body.String(), "installer") || !strings.Contains(public.Body.String(), "Settings fixture") {
-		t.Fatal("public site settings leak")
+	checkPublic := func(wantNumber string) {
+		t.Helper()
+		public := request(0, "site", "GET", nil, "")
+		check(public, 200)
+		var fields map[string]string
+		if err := json.Unmarshal(public.Body.Bytes(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		number, present := fields["copyright_number"]
+		if len(fields) != 2 || fields["site_name"] != settings.SiteName || !present || number != wantNumber {
+			t.Fatal("incorrect public site settings")
+		}
 	}
+	checkPublic("测试编号-001")
+	legacyBody, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy map[string]json.RawMessage
+	if err := json.Unmarshal(legacyBody, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	delete(legacy, "copyright_number")
+	check(request(aid, "admin/settings", "PUT", legacy, ""), 200)
+	checkPublic("测试编号-001")
+	settings.CopyrightNumber = ""
+	check(request(aid, "admin/settings", "PUT", settings, ""), 200)
+	checkPublic("")
 	keyResult := request(aid, "admin/settings/api-key", "POST", map[string]string{}, "")
 	check(keyResult, 200)
 	var key struct {

@@ -704,7 +704,10 @@ async function main() {
     await hk.getByRole('button', {name: '上移 hk-edge-3'}).click();
     assert.deepEqual(await idsOf(hkCards), [10, 23, 22, 24], 'move a server card up');
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[10,23,22,24]}');
-    await hk.locator('article[data-server-id="24"] .status-card-head').dragTo(hk.locator('article[data-server-id="10"]'));
+    const firstCard = hk.locator('article[data-server-id="10"]');
+    // Bring both card headers into view before the browser begins the native drag.
+    await firstCard.evaluate(card => card.scrollIntoView({block: 'center'}));
+    await hk.locator('article[data-server-id="24"] .status-card-head').dragTo(firstCard.locator('.status-card-head'));
     assert.deepEqual(await idsOf(hkCards), [24, 10, 23, 22], 'drag a card to the top');
     await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
     await table.waitFor();

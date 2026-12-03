@@ -45,7 +45,7 @@ async function main() {
           return route.fulfill({json: stored});
         }
         const responses = {
-          me: {id: 1, username: 'admin', is_admin: true}, site: {site_name: 'Settings test'},
+          me: {id: 1, username: 'admin', is_admin: true}, site: {site_name: stored.site_name, copyright_number: stored.copyright_number},
           'admin/settings': {settings: stored, api_key_configured: false, agent_listener: {address: '0.0.0.0:9443', mode: 'plain'}, telegram_status: {state: 'disabled'}},
           'admin/updates/panel': {supported: false, current_version: 'b'.repeat(40), task: null},
         };
@@ -79,16 +79,24 @@ async function main() {
 
     // "Use the current address" fills only the panel URL.
     await page.getByRole('button', {name: '填入当前面板地址'}).click();
+    const copyrightField = page.getByRole('textbox', {name: '系统版权编号'});
+    const footer = page.getByRole('contentinfo', {name: '系统版权'});
+    await copyrightField.fill('TEST-0001');
     assert.equal(await page.getByPlaceholder('https://panel.example.com').inputValue(), base);
     assert.equal(await direct.inputValue(), '');
     let body = await save(1);
+    assert.equal(body.copyright_number, 'TEST-0001');
+    await footer.getByText(/TEST-0001/).waitFor();
     assert.equal(body.panel_url, base);
     assert.equal(body.agent_host, '');
     await page.getByText('系统设置已保存').first().waitFor();
 
     // A direct endpoint can be added and removed again.
     await direct.fill('203.0.113.9');
+    await copyrightField.fill('');
     body = await save(2);
+    assert.equal(body.copyright_number, '');
+    await footer.getByText(/TEST-0001/).waitFor({state: 'detached'});
     assert.equal(body.agent_host, '203.0.113.9');
     assert.equal(body.agent_port, 9443);
     assert.equal(await direct.inputValue(), '203.0.113.9');
