@@ -4,6 +4,7 @@ import Icon from './Icon.vue'
 import NodeStatusActions from './NodeStatusActions.vue'
 import NodeStatusBadge from './NodeStatusBadge.vue'
 import NodeStatusCellText from './NodeStatusCellText.vue'
+import NodeStatusFlag from './NodeStatusFlag.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
 import { exitIP, forwardedBandwidth, shortStamp, stamp, stateText, uptimeText, type StatusRow } from './node-status'
 
@@ -24,18 +25,19 @@ const resources = [
 <template>
   <el-table :data="rows" row-key="server.id" stripe flexible class="status-table"
     :aria-label="`${node.name} 的服务器`" :scrollbar-tabindex="0" empty-text="此节点尚无服务器">
-    <el-table-column label="服务器" class-name="status-name" :fixed="compact ? false : 'left'" min-width="152">
-      <template #default="{ row }">
-        <NodeStatusCellText :data-server-id="row.server.id" :primary="row.title">
-          <strong>{{ row.title }}</strong>
-        </NodeStatusCellText>
-      </template>
-    </el-table-column>
-    <el-table-column label="状态" width="96">
+    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="96">
       <template #default="{ row }">
         <NodeStatusCellText :primary="stateText(row.server)"
           :secondary="!row.server.metrics && row.server.enabled && row.server.online ? (row.server.probe_received_at ? '采样已过期' : '等待采样') : undefined">
           <NodeStatusBadge :server="row.server" plain />
+        </NodeStatusCellText>
+      </template>
+    </el-table-column>
+    <el-table-column label="服务器" class-name="status-name" :fixed="compact ? false : 'left'" min-width="152">
+      <template #default="{ row }">
+        <NodeStatusCellText :data-server-id="row.server.id" :primary="row.title">
+          <template #prefix><NodeStatusFlag :code="row.server.country_code" /></template>
+          <strong>{{ row.title }}</strong>
         </NodeStatusCellText>
       </template>
     </el-table-column>
@@ -49,6 +51,12 @@ const resources = [
         </div>
       </template>
     </el-table-column>
+    <el-table-column label="开机时长" min-width="128">
+      <template #default="{ row }">
+        <NodeStatusCellText :primary="uptimeText(row.server, now)" :secondary="row.server.boot_time ? shortStamp(row.server.boot_time, now) : undefined"
+          :primary-title="row.server.boot_time ? `开机于 ${stamp(row.server.boot_time)}` : undefined" />
+      </template>
+    </el-table-column>
     <el-table-column v-for="resource in resources" :key="resource.kind" :label="resource.label" :min-width="resource.width">
       <template #default="{ row }"><NodeUsageMeter :server="row.server" :kind="resource.kind" table-cell /></template>
     </el-table-column>
@@ -59,12 +67,6 @@ const resources = [
           :secondary="row.server.reported_ipv4 ? row.server.reported_ipv6 : undefined" />
         <NodeStatusCellText v-else-if="exitIP(row.server)" :primary="exitIP(row.server)" primary-title="控制连接 IP" />
         <NodeStatusCellText v-else class="subtle" :primary="row.server.tunnel_public_host || row.server.public_address || '—'" />
-      </template>
-    </el-table-column>
-    <el-table-column label="开机时长" min-width="128">
-      <template #default="{ row }">
-        <NodeStatusCellText :primary="uptimeText(row.server, now)" :secondary="row.server.boot_time ? shortStamp(row.server.boot_time, now) : undefined"
-          :primary-title="row.server.boot_time ? `开机于 ${stamp(row.server.boot_time)}` : undefined" />
       </template>
     </el-table-column>
     <el-table-column label="今日转发" min-width="120">
@@ -85,6 +87,7 @@ const resources = [
 <style scoped>
 .status-table { width: 100%; font-variant-numeric: tabular-nums; }
 .status-table strong { font-weight: 600; }
+.status-table :deep(.status-name .status-cell-first) { column-gap: 6px; }
 .status-table :deep(.el-table__row) { --el-table-row-hover-bg-color: var(--el-table-tr-bg-color); }
 .status-table :deep(.el-table__row--striped) { --el-table-row-hover-bg-color: var(--el-fill-color-lighter); }
 .status-rate { display: flex; align-items: center; gap: 6px; line-height: 20px; text-align: left; }

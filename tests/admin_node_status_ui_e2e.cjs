@@ -24,7 +24,7 @@ const offline = {online: false, metrics: null, boot_time: null};
 function inventory() {
   return [
     {id: 10, name: '香港出口', enabled: true, ingress_enabled: false, tunnel_exit_enabled: true, servers: [
-      server(10, 'hk-edge-1', {primary: true, weight: 2, terminal: true, reported_ipv4: '203.0.113.10', boot_time: iso(now - 9 * 86400e3),
+      server(10, 'hk-edge-1', {primary: true, weight: 2, terminal: true, country_code: 'HK', reported_ipv4: '203.0.113.10', boot_time: iso(now - 9 * 86400e3),
         metrics: {...metrics(), cpu_percent: 80, memory_total: 100e9, memory_used: 90e9, disk_used: 91e9}}),
       server(22, 'hk-edge-2', {weight: 4, terminal_supported: false, reported_ipv4: '203.0.113.2', reported_ipv6: '2001:db8::2', boot_time: iso(now - 86400e3),
         metrics: {...metrics(), disk_ready: false}}),
@@ -34,7 +34,7 @@ function inventory() {
     {id: 12, name: '东京入口', enabled: true, ingress_enabled: true, tunnel_exit_enabled: false, servers: [
       server(12, '东京 1', {...offline, primary: true, bound: false, hostname: '', last_seen: null, probe_received_at: null, agent_version: '',
         protocol_version: 0, update_supported: false, terminal_supported: false, arch: '', platform: '', kernel: '', cpu_cores: 0}),
-      server(30, 'tokyo-2', {agent_version: 'v1.8.0', protocol_version: 41, update_supported: false, terminal_supported: false, peer_ip: '198.51.100.30',
+      server(30, 'tokyo-2', {agent_version: 'v1.8.0', protocol_version: 41, update_supported: false, terminal_supported: false, country_code: 'JP', peer_ip: '198.51.100.30',
         metrics: {...metrics(), forwarded_upload_mbps: 1250, forwarded_download_mbps: 0.25, cpu_percent: 80.1, memory_used: 0, disk_total: 0, disk_used: 0}}),
     ]},
   ];
@@ -191,7 +191,7 @@ async function checkRowHover(table) {
     const before = await rowColors(row);
     assert.ok(before.every(color => color && color === before[1]), 'fixed cells match their row background');
     baseColors.push(before[1]);
-    await row.locator('td.el-table-fixed-column--left').hover();
+    await row.locator('td.el-table-fixed-column--left').first().hover();
     await until(() => row.evaluate(el => el.matches(':hover.hover-row')), 'pointer hovers the row');
     assert.deepEqual(await rowColors(row), before, 'hover preserves the left, ordinary and right cell backgrounds');
   }
@@ -279,6 +279,16 @@ async function main() {
     await bandwidth(tokyo, '1.25 Gbps', '250.00 kbps');
     await tokyo.locator('article[data-server-id="30"]').getByText('↑ 1.25 Gbps · ↓ 250.00 kbps', {exact: true}).waitFor();
     const settings = page.getByRole('dialog', {name: '状态页设置'});
+    const viewGroup = settings.getByRole('radiogroup', {name: '显示方式'});
+    assert.equal(await controls.getByRole('radiogroup', {name: '显示方式'}).count(), 0);
+    const changeView = async (label, save = true) => {
+      await controls.getByRole('button', {name: '设置', exact: true}).click();
+      await viewGroup.getByText(label, {exact: true}).click();
+      await settings.getByRole('button', {name: save ? '保存' : '取消', exact: true}).click();
+      await settings.waitFor({state: 'hidden'});
+    };
+    await changeView('表格', false);
+    assert.equal(await hk.locator('article.status-card').count(), 4, 'cancelling the display change preserves cards');
     const setIntervals = async ms => {
       await page.getByRole('button', {name: '设置'}).click();
       await settings.getByRole('spinbutton', {name: '前台刷新间隔（毫秒）'}).fill(String(ms));
@@ -379,7 +389,7 @@ async function main() {
     assert.deepEqual(await idsOf(hkCards), [10, 22, 23, 24], 'node name matches all its servers');
     await search.fill('HK-EDGE-2');
     assert.deepEqual(await idsOf(hkCards), [22], 'server names are case insensitive');
-    await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
+    await changeView('表格');
     assert.deepEqual(await idsOf(hk.locator('td.status-name [data-server-id]')), [22], 'table keeps the same search');
     await search.fill('198.51.100.30');
     assert.deepEqual(await idsOf(tokyo.locator('td.status-name [data-server-id]')), [30], 'control-connection IP is searchable');
@@ -387,7 +397,7 @@ async function main() {
     await page.getByText('没有匹配的节点或服务器', {exact: true}).waitFor();
     assert.deepEqual(await nodeNames(), []);
     await search.fill('');
-    await page.locator('.el-radio-button').filter({hasText: '卡片'}).click();
+    await changeView('卡片');
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口']);
     await hk.locator('.node-grip').dragTo(tokyo.locator('.status-node-head'));
     assert.deepEqual(await nodeNames(), ['香港出口', '东京入口']);
@@ -476,8 +486,7 @@ async function main() {
       ['PUT', 'admin/nodes/10/servers/10/weight', {weight: 0}],
     ]);
 
-    // Upgrades: one server, then every server of the node the panel can
-    // upgrade; others are explained.
+    // Each server can still be upgraded individually.
     await hk.getByRole('button', {name: '升级 hk-edge-2 的节点端'}).click();
     const upgrade = page.getByRole('dialog', {name: '升级节点端'});
     await upgrade.getByText(/hk-edge-2.*dddddddddddd/).waitFor();
@@ -485,31 +494,18 @@ async function main() {
     await until(() => state.writes.length === 4, 'upgrade request');
     assert.deepEqual(state.writes[3], ['POST', 'admin/nodes/22/update', {version: panelVersion}]);
     await hk.getByRole('button', {name: '升级 hk-edge-2 的节点端'}).filter({hasText: '升级中'}).waitFor();
-    const more = hk.getByRole('button', {name: '香港出口的更多操作', exact: true});
-    const upgradeAll = page.getByRole('menuitem', {name: '升级所有服务器', exact: true});
-    assert.equal(await hk.getByRole('button', {name: '升级所有服务器'}).count(), 0);
-    assert.equal(await upgradeAll.isVisible(), false);
-    await more.click();
-    assert.equal(await page.getByRole('menuitem', {name: '信息', exact: true}).count(), 0);
-    await upgradeAll.click();
-    await page.getByRole('dialog', {name: '升级所有服务器'}).getByText(/1 台服务器.*另有 3 台/).waitFor();
-    await confirm(page, '升级所有服务器', '取消');
-    assert.equal(state.writes.length, 4, 'cancelling a bulk upgrade sends no update');
-    await more.click();
-    await upgradeAll.click();
-    await confirm(page, '升级所有服务器', '全部升级');
-    await until(() => state.writes.length === 5, 'upgrade of the whole node');
-    assert.deepEqual(state.writes[4], ['POST', 'admin/nodes/10/update', {version: panelVersion}]);
+    assert.equal(await page.getByRole('button', {name: '升级所有服务器', exact: true}).count(), 0);
+    assert.equal(await page.getByRole('menuitem', {name: '升级所有服务器', exact: true}).count(), 0);
     await tokyo.getByRole('button', {name: '升级 tokyo-2 的节点端'}).click();
     const command = page.getByRole('dialog', {name: '在服务器上升级'});
     await command.getByText('--upgrade-existing # 30').waitFor();
     await confirm(page, '在服务器上升级', '关闭');
     await hk.getByRole('button', {name: '升级 hk-edge-3 的节点端'}).click({force: true});
     await page.locator('.el-message').filter({hasText: '服务器离线，请上线后升级'}).waitFor();
-    assert.equal(state.writes.length, 5);
+    assert.equal(state.writes.length, 4);
 
     // The table uses the same server order, with a continuous resource palette.
-    await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
+    await changeView('表格');
     const table = hk.locator('.el-table.status-table');
     await table.waitFor();
     await bandwidth(hk, '5.00 Mbps', '3.00 Mbps');
@@ -521,12 +517,24 @@ async function main() {
     assert.equal(await table.locator('.status-grip, [draggable="true"]').count(), 0);
     assert.equal(await table.getByRole('button', {name: /^(上移|下移) /}).count(), 0);
     assert.ok(!headers.includes('信息'), 'server details are available from the node menu');
-    assert.deepEqual(headers.slice(0, 6), ['服务器', '状态', '转发速率', 'CPU', '内存', '磁盘']);
+    assert.deepEqual(headers, ['状态', '服务器', '转发速率', '开机时长', 'CPU', '内存', '磁盘', '出口 IP', '今日转发', '操作']);
     const serverRow = (nodeTable, id) => nodeTable.locator('.el-table__body tr.el-table__row')
       .filter({has: page.locator(`.status-name [data-server-id="${id}"]`)});
     const cell = (nodeTable, id, label) => serverRow(nodeTable, id).locator(':scope > td').nth(headers.indexOf(label));
     assert.equal(await table.getByRole('columnheader', {name: 'v4 / v6', exact: true}).count(), 0);
     assert.ok(!(await cell(table, 10, '服务器').innerText()).includes('首台'));
+    const flagIn = (nodeTable, id) => cell(nodeTable, id, '服务器').locator('img.status-country-flag');
+    for (const [nodeTable, id, code] of [[table, 10, 'HK'], [tokyo.locator('.status-table'), 30, 'JP']]) {
+      const flag = flagIn(nodeTable, id);
+      await flag.waitFor();
+      assert.equal(await flag.getAttribute('data-country-code'), code);
+      assert.match(await flag.getAttribute('src'), new RegExp('^/assets/' + code.toLowerCase() + '-[\\w-]+\\.svg$'));
+      await flag.evaluate(el => el.decode());
+      const name = await cell(nodeTable, id, '服务器').locator('strong').boundingBox();
+      const icon = await flag.boundingBox();
+      assert.ok(icon.width > 0 && icon.x + icon.width <= name.x + 1, 'flag precedes server name');
+    }
+    assert.equal(await flagIn(table, 24).count(), 0, 'unknown server location has no flag');
     for (const [label, detail] of Object.entries(resourceDetails)) {
       const resource = cell(table, 10, label);
       assert.ok(!(await resource.innerText()).includes(detail), 'table shows inline ' + label + ' detail');
@@ -700,7 +708,7 @@ async function main() {
     assert.match(await popup.getByRole('status').innerText(), /已连接/);
     await popup.close();
     Object.assign(secondServer, {terminal:false, terminal_supported:false});
-    await page.locator('.el-radio-button').filter({hasText: '卡片'}).click();
+    await changeView('卡片');
     await hk.getByRole('button', {name: '上移 hk-edge-3'}).click();
     assert.deepEqual(await idsOf(hkCards), [10, 23, 22, 24], 'move a server card up');
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[10,23,22,24]}');
@@ -709,7 +717,7 @@ async function main() {
     await firstCard.evaluate(card => card.scrollIntoView({block: 'center'}));
     await hk.locator('article[data-server-id="24"] .status-card-head').dragTo(firstCard.locator('.status-card-head'));
     assert.deepEqual(await idsOf(hkCards), [24, 10, 23, 22], 'drag a card to the top');
-    await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
+    await changeView('表格');
     await table.waitFor();
     assert.deepEqual(await rows(), [24, 10, 23, 22], 'the table follows the card order');
     await page.reload();
@@ -717,26 +725,16 @@ async function main() {
     assert.deepEqual(await rows(), [24, 10, 23, 22]);
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口'], 'server reordering and reload preserve the node order');
 
-    // Deleting offline servers, one and then all of a node.
+    // Delete offline servers individually and check both requests.
     // The dialogs say that a server whose Agent still runs joins again.
     await hk.getByRole('button', {name: '删除已停用或离线的服务器 hk-edge-3'}).click();
     await page.getByRole('dialog', {name: '删除服务器'}).getByText(/hk-edge-3.*作为新服务器重新加入/).waitFor();
     await confirm(page, '删除服务器', '删除');
     await serverRow(table, 23).waitFor({state: 'detached'});
-    const removeOffline = page.getByRole('menuitem', {name: '删除已停用/离线服务器（1）', exact: true});
-    assert.equal(await removeOffline.isVisible(), false);
-    await more.click();
-    await removeOffline.click();
-    await page.getByRole('dialog', {name: '删除已停用或离线的服务器'}).getByText(/hk-edge-4.*作为新服务器重新加入/).waitFor();
-    await confirm(page, '删除已停用或离线的服务器', '全部删除');
+    await hk.getByRole('button', {name: '删除已停用或离线的服务器 hk-edge-4'}).click();
+    await confirm(page, '删除服务器', '删除');
     await serverRow(table, 24).waitFor({state: 'detached'});
     assert.deepEqual(state.writes.filter(w => w[0] === 'DELETE'), [['DELETE', 'admin/nodes/10/servers/23'], ['DELETE', 'admin/nodes/10/servers/24']]);
-    await more.click();
-    await upgradeAll.waitFor();
-    assert.equal(await page.getByRole('menuitem', {name: /删除/}).count(), 0, 'bulk delete is absent when there are no eligible servers');
-    await page.waitForFunction(() => document.activeElement?.closest('[role="menu"]'));
-    await page.keyboard.press('Escape');
-    await upgradeAll.waitFor({state: 'hidden'});
 
     // Details and a note kept only in this browser; the note can title the server.
     await childMore.click();
@@ -785,6 +783,7 @@ async function main() {
     // on phones, where the rest of the row must still have space to scroll.
     const scrollFrame = table.locator('.el-table__body-wrapper .el-scrollbar__wrap');
     const rightAction = table.locator('.el-table__body td.status-action-cell').first();
+    const leftStatus = table.locator('.el-table__body tr.el-table__row').first().locator('td').first();
     const leftName = table.locator('.el-table__body td.status-name').first();
     const actionHeading = table.getByRole('columnheader', {name:'操作',exact:true});
     const hasShadow = el => getComputedStyle(el,'::before').boxShadow !== 'none';
@@ -817,11 +816,14 @@ async function main() {
           return rows.size > 0 && [...rows.values()].every(edge => Math.abs(edge - right) < 1);
         });
         assert.ok(aligned, 'the last action in each wrapped line aligns with the right edge');
-        if (width > 800) assert.ok(Math.abs(name.x - frame.x) < 2, 'server names scroll away on desktop');
-        else if (scroll) assert.ok(name.x < frame.x - 2, 'server names still occupy the left side on mobile');
+        if (width > 800) {
+          const status = await leftStatus.boundingBox();
+          assert.ok(Math.abs(status.x - frame.x) < 2, 'status stays fixed on desktop');
+          assert.ok(Math.abs(name.x - status.x - status.width) < 2, 'server stays fixed immediately after status');
+        } else if (scroll) assert.ok(name.x < frame.x - 2, 'server names still occupy the left side on mobile');
       }
     }
-    await page.locator('.el-radio-button').filter({hasText: '卡片'}).click();
+    await changeView('卡片');
     await hk.locator('article.status-card').first().waitFor();
     assert.ok(await fits(page), 'the cards overflow the phone screen');
     const lefts = await hk.locator('article.status-card').evaluateAll(cards => cards.map(c => Math.round(c.getBoundingClientRect().left)));

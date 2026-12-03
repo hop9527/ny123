@@ -152,6 +152,9 @@ python scripts/check-public.py
 不要提交运行配置、密钥、私钥、数据库或日志；`.local/`、`.tools/`、`dist/` 和 `node_modules/` 不属于源代码。
 
 ## 鸣谢
+
+节点状态页在本地用 IP2Location LITE DB1 判断公网 IP 所在的国家或地区，旗帜图标来自 flag-icons。[数据来源与许可](web/public/assets/node-country-notices.html)
+
 此软件的设计参考了多个开源项目：
 
 [Xray-core](https://github.com/XTLS/Xray-core)nekopass的加密隧道实现参考了xray-core

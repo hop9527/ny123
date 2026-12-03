@@ -12,7 +12,7 @@ import NodeStatusInfoDialog from '../NodeStatusInfoDialog.vue'
 import NodeStatusSettingsDialog from '../NodeStatusSettingsDialog.vue'
 import { useStatusFeed } from '../node-status-feed'
 import { useServerActions } from '../node-status-actions'
-import { bandwidthParts, clearPrefs, forwardedRate, inSavedOrder, loadPrefs, matchingServers, moveItem, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, useReorder, type StatusRow, type TitleMode } from '../node-status'
+import { bandwidthParts, clearPrefs, forwardedRate, inSavedOrder, loadPrefs, matchingServers, moveItem, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, useReorder, type StatusRow } from '../node-status'
 
 // Servers of every node, like nyanpass' probe page: cards or a table, a node
 // filter, sorting, local notes and per-server actions. Preferences stay in
@@ -151,8 +151,8 @@ function saveNote(value: string) {
   else delete notes[id]
   prefs.notes = notes
 }
-const settings = computed(() => ({ foreground: prefs.foreground, background: prefs.background, title: prefs.title }))
-function saveSettings(value: { foreground: number; background: number; title: TitleMode }) {
+const settings = computed(() => ({ view: prefs.view, foreground: prefs.foreground, background: prefs.background, title: prefs.title }))
+function saveSettings(value: typeof settings.value) {
   Object.assign(prefs, value)
   ElMessage.success('设置已保存在此浏览器')
 }
@@ -184,11 +184,7 @@ function clearAll() {
             <el-option :value="0" label="所有分组" />
             <el-option v-for="n in orderedNodes" :key="n.id" :value="n.id" :label="n.name" />
           </el-select>
-          <el-radio-group v-model="prefs.view" aria-label="显示方式">
-            <el-radio-button value="cards">卡片</el-radio-button>
-            <el-radio-button value="table">表格</el-radio-button>
-          </el-radio-group>
-          <el-button aria-label="设置" @click="settingsOpen = true"><Icon name="settings" />设置</el-button>
+          <el-button aria-label="设置" @click="settingsOpen = true"><Icon name="sliders" />设置</el-button>
         </div>
       </header>
       <el-empty v-if="loaded && !nodes.length" description="尚未添加节点" />
@@ -228,7 +224,6 @@ function clearAll() {
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item :disabled="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-dropdown-item>
                   <el-dropdown-item v-if="deletable(group.node)" :disabled="busy === group.node.id" divided @click="actions.removeOffline(group.node)">
                     <span class="danger">删除已停用/离线服务器（{{ deletable(group.node) }}）</span>
                   </el-dropdown-item>
@@ -317,7 +312,7 @@ function clearAll() {
 @media (max-width: 600px) {
   .status-page { gap: 12px; }
   .status-heading h1 { font-size: 21px; }
-  .status-controls { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
+  .status-controls { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
   .status-search { grid-column: 1 / -1; width: 100%; }
   .status-filter { width: 100%; }
   .status-cards { padding: 10px; gap: 10px; }

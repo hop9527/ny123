@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { reactive, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
-import { intervalLimits, titleLabels, type TitleMode } from './node-status'
+import { intervalLimits, titleLabels, viewLabels, type StatusPrefs } from './node-status'
 
 // Settings of the status page, all kept in this browser.
-type Settings = { foreground: number; background: number; title: TitleMode }
+type Settings = Pick<StatusPrefs, 'view' | 'foreground' | 'background' | 'title'>
 const props = defineProps<{ settings: Settings }>()
 const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ save: [Settings]; clear: [] }>()
@@ -16,7 +16,7 @@ function clamp(value: number | undefined, limits: { min: number; max: number; fa
 }
 
 function save() {
-  emit('save', { foreground: clamp(form.foreground, intervalLimits.foreground), background: clamp(form.background, intervalLimits.background), title: form.title })
+  emit('save', { ...form, foreground: clamp(form.foreground, intervalLimits.foreground), background: clamp(form.background, intervalLimits.background) })
   open.value = false
 }
 
@@ -35,6 +35,11 @@ async function clear() {
 <template>
   <el-dialog v-model="open" title="状态页设置" width="min(480px, 94vw)" append-to-body>
     <el-form label-position="top" @submit.prevent="save">
+      <el-form-item label="显示方式">
+        <el-radio-group v-model="form.view" aria-label="显示方式">
+          <el-radio-button v-for="(label, value) in viewLabels" :key="value" :value="value">{{ label }}</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
       <el-form-item label="前台刷新间隔（毫秒）">
         <el-input-number v-model="form.foreground" :min="intervalLimits.foreground.min" :max="intervalLimits.foreground.max" :step="500" :precision="0" aria-label="前台刷新间隔（毫秒）" />
         <span class="field-tip">窗口处于焦点时使用。</span>

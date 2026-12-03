@@ -24,6 +24,25 @@ const statusTestProbe = `{"sampled_at":1764680000,"uptime_seconds":3600,"uptime_
 	"arch":"arm64","platform":"Debian GNU/Linux 12 (bookworm)","kernel":"6.1.0-nekopass-test","cpu_model":"Neoverse N1","cpu_cores":4,
 	"process_count":123,"swap_total":2048,"swap_used":1024,"system_ready":true}`
 
+func TestStatusCountryCode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		member statusServer
+		want   string
+	}{
+		{"reported IPv4", statusServer{ReportedIPv4: "8.8.8.8", PeerIP: "168.95.1.1"}, "US"},
+		{"reported IPv6", statusServer{ReportedIPv4: "10.0.0.1", ReportedIPv6: "2001:4860:4860::8888"}, "US"},
+		{"unlocated address falls back to peer", statusServer{ReportedIPv4: "192.0.2.1", PeerIP: "168.95.1.1"}, "TW"},
+		{"unknown location", statusServer{ReportedIPv4: "10.0.0.1", ReportedIPv6: "2001:db8::1", PeerIP: "100.64.0.1", TunnelHost: "8.8.8.8"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := statusCountryCode(&tc.member); got != tc.want {
+				t.Errorf("country code = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 type statusTestServer struct {
 	ID                int64
 	Primary           bool

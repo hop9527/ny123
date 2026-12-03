@@ -1,6 +1,5 @@
 // Administrator actions of the node status page that need confirmation:
-// upgrading the node client of one or all servers of a node, and deleting
-// offline servers.
+// upgrading a server's node client and deleting offline servers.
 import { h, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, type StatusNode, type StatusServer } from './api'
@@ -82,36 +81,6 @@ export function useServerActions(refresh: () => void, title: (s: StatusServer) =
     }
   }
 
-  async function upgradeNode(node: StatusNode) {
-    busy.value = node.id
-    try {
-      const target = await panelVersion()
-      const eligible = node.servers.filter(s => !upgradeBlocker(s) && !needsCommand(s) && s.agent_version !== target)
-      const skipped = node.servers.length - eligible.length
-      if (!eligible.length) {
-        ElMessage.info('没有可在面板升级的服务器：服务器离线、已是最新版本、正在升级或需先在服务器上运行升级命令')
-        return
-      }
-      await ElMessageBox.confirm(`将「${node.name}」的 ${eligible.length} 台服务器升级到 ${shortVersion(target)} 并重启，现有转发连接可能中断。` +
-        (skipped ? `另有 ${skipped} 台离线、已是最新版本、正在升级或需先在服务器上运行升级命令，将跳过。` : ''), '升级所有服务器',
-        { confirmButtonText: '全部升级', cancelButtonText: '取消', type: 'warning' })
-      const errors: string[] = []
-      for (const s of eligible) {
-        try {
-          await api(`admin/nodes/${s.id}/update`, 'POST', { version: target })
-        } catch (e) {
-          errors.push(`${title(s)}：${(e as Error).message}`)
-        }
-      }
-      report(eligible.length - errors.length, errors, '升级任务')
-      refresh()
-    } catch (e) {
-      failed(e)
-    } finally {
-      busy.value = 0
-    }
-  }
-
   async function removeServer(node: StatusNode, s: StatusServer) {
     if (!s.deletable) return
     busy.value = s.id
@@ -143,7 +112,7 @@ export function useServerActions(refresh: () => void, title: (s: StatusServer) =
           errors.push(`${title(s)}：${(e as Error).message}`)
         }
       }
-      report(targets.length - errors.length, errors, '删除')
+      report(targets.length - errors.length, errors)
       refresh()
     } catch (e) {
       failed(e)
@@ -152,14 +121,14 @@ export function useServerActions(refresh: () => void, title: (s: StatusServer) =
     }
   }
 
-  function report(done: number, errors: string[], what: string) {
+  function report(done: number, errors: string[]) {
     if (!errors.length) {
-      ElMessage.success(what === '删除' ? `已删除 ${done} 台服务器` : `已提交 ${done} 台服务器的${what}`)
+      ElMessage.success(`已删除 ${done} 台服务器`)
       return
     }
     void ElMessageBox.alert(h('ul', { class: 'status-errors' }, errors.map(e => h('li', e))), `${done} 台成功，${errors.length} 台失败`,
       { confirmButtonText: '知道了' }).catch(() => undefined)
   }
 
-  return { busy, upgradeServer, upgradeNode, removeServer, removeOffline }
+  return { busy, upgradeServer, removeServer, removeOffline }
 }
