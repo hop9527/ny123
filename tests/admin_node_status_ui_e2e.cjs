@@ -128,11 +128,28 @@ async function openPage(browser, options) {
 const section = (page, name) => page.locator('section.status-node').filter({has: page.getByRole('heading', {name, exact: true})});
 const idsOf = locator => locator.evaluateAll(els => els.map(e => Number(e.dataset.serverId)));
 const fits = page => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+const resourceDetails = {CPU: '4 核', 内存: '83.82 GiB / 93.13 GiB', 磁盘: '84.75 GiB / 93.13 GiB'};
+
+async function hoverDetails(trigger, ...parts) {
+  const page = trigger.page();
+  await trigger.hover();
+  const tip = page.getByRole('tooltip').filter({hasText: parts[parts.length - 1]});
+  await tip.waitFor();
+  for (const part of parts) assert.ok((await tip.textContent()).includes(part), 'tooltip should include ' + part);
+  await page.mouse.move(0, 0);
+  await tip.waitFor({state: 'hidden'});
+}
+
+async function atMostTwoLines(cell) {
+  const fits = await cell.locator(':scope > .cell').evaluate(el =>
+    el.getBoundingClientRect().height <= 2 * parseFloat(getComputedStyle(el).lineHeight) + 4);
+  assert.ok(fits, 'cell text exceeds two visible lines');
+}
 
 async function bandwidth(node, upload, download) {
-  const rates = node.getByRole('group', {name: '实时带宽汇总'}).locator('.bandwidth-rate');
-  await rates.filter({has: node.page().getByText('上传', {exact: true})}).getByText('↑ ' + upload, {exact: true}).waitFor();
-  await rates.filter({has: node.page().getByText('下载', {exact: true})}).getByText('↓ ' + download, {exact: true}).waitFor();
+  const summary = node.getByRole('group', {name: '实时带宽汇总'});
+  await summary.getByTitle('上传合计').getByText('↑ ' + upload, {exact: true}).waitFor();
+  await summary.getByTitle('下载合计').getByText('↓ ' + download, {exact: true}).waitFor();
 }
 
 async function usageMeter(container, label, value, level) {
@@ -187,6 +204,7 @@ async function main() {
       await usageMeter(primaryCard, '内存', 90, 'warning'),
       await usageMeter(primaryCard, '磁盘', 91, 'danger'),
     ];
+    for (const detail of Object.values(resourceDetails)) await primaryCard.getByText(detail, {exact: true}).waitFor();
     assert.equal(new Set(cardColors.map(c => c.join(','))).size, 3, 'each usage tier needs a distinct fill');
     const [, warning, danger] = cardColors;
     assert.ok(warning[0] > warning[2] && warning[1] > warning[2] && warning[3] > 0, 'warning fill should be orange');
@@ -382,6 +400,11 @@ async function main() {
       await usageMeter(cell(table, 10, '磁盘'), '磁盘', 91, 'danger'),
     ];
     assert.deepEqual(tableColors, cardColors);
+    for (const [label, detail] of Object.entries(resourceDetails)) {
+      const resource = cell(table, 10, label);
+      assert.ok(!(await resource.innerText()).includes(detail), 'table shows inline ' + label + ' detail');
+      await hoverDetails(resource.getByRole('meter', {name: label}), detail);
+    }
     const tokyoTable = tokyo.locator('.el-table.status-table');
     await usageMeter(cell(tokyoTable, 30, 'CPU'), 'CPU', 80.1, 'warning');
     await usageMeter(cell(tokyoTable, 30, '内存'), '内存', 0, 'normal');
@@ -402,6 +425,35 @@ async function main() {
     const exitAddresses = cell(table, 22, '出口 IP');
     await exitAddresses.getByText('203.0.113.2', {exact: true}).waitFor();
     await exitAddresses.getByText('2001:db8::2', {exact: true}).waitFor();
+    const longIPv6 = '2001:0db8:ffff:abcd:1234:5678:90ab:cdef';
+    const longName = 'hk-edge-2-' + 'production-relay-'.repeat(5);
+    const secondServer = state.nodes[0].servers.find(s => s.id === 22);
+    Object.assign(secondServer, {reported_ipv6: longIPv6, hostname: longName});
+    const nameCell = cell(table, 22, '服务器');
+    await nameCell.getByText(longName, {exact: true}).waitFor();
+    await exitAddresses.getByText(longIPv6, {exact: true}).waitFor();
+    await atMostTwoLines(nameCell);
+    await atMostTwoLines(exitAddresses);
+    await hoverDetails(exitAddresses.locator('.status-cell-text'), '203.0.113.2', longIPv6);
+    await hoverDetails(nameCell.locator('.status-cell-text'), 'hk-edge-2', longName);
+    secondServer.name = longName; // No subtitle: one long value may use both lines.
+    await until(async () => await nameCell.locator('strong').textContent() === longName, 'long primary name');
+    await atMostTwoLines(nameCell);
+    await hoverDetails(nameCell.locator('.status-cell-text'), longName);
+    Object.assign(secondServer, {reported_ipv6: '2001:db8::2', hostname: 'hk-edge-2', name: 'hk-edge-2'});
+    await exitAddresses.getByText('2001:db8::2', {exact: true}).waitFor();
+    const fourActions = cell(table, 23, '操作').locator('.status-actions');
+    assert.equal(await fourActions.locator('.status-action').count(), 4);
+    for (const width of [320,390,1366]) {
+      await page.setViewportSize({width, height: 900});
+      const actionsFit = await fourActions.evaluate(group => {
+        const bounds = group.getBoundingClientRect();
+        const actions = [...group.children].map(action => action.getBoundingClientRect());
+        return new Set(actions.map(rect => Math.round(rect.top))).size <= 2 &&
+          actions.every(rect => rect.width && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1);
+      });
+      assert.ok(actionsFit, 'all four actions must fit in two lines at ' + width);
+    }
     await choose(page, '排序方式', '排序：IPv4');
     await sorted([22, 10, 23, 24], 'IPv4 ascending');
     await page.getByRole('button', {name: '升序，点击改为降序'}).click();
@@ -474,7 +526,7 @@ async function main() {
     const scrollFrame = table.locator('.el-table__body-wrapper .el-scrollbar__wrap');
     const rightAction = table.locator('.el-table__body td.status-action-cell').first();
     const leftName = table.locator('.el-table__body td.status-name').first();
-    for (const width of [1366,390]) {
+    for (const width of [1366,390,320]) {
       await page.setViewportSize({width, height: 844});
       assert.ok(await fits(page), 'the table view overflows the screen');
       for (const scroll of [0,150]) {

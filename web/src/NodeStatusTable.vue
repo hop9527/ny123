@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { bytes, type StatusNode, type StatusServer } from './api'
 import NodeStatusActions from './NodeStatusActions.vue'
+import NodeStatusCellText from './NodeStatusCellText.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
 import { exitIP, num, shortStamp, stamp, stateClass, stateText, uptimeText, type Reorder, type StatusRow } from './node-status'
 import { shortVersion } from './source-version'
@@ -13,6 +14,11 @@ const resources = [
   { kind: 'memory', label: '内存', width: 132 },
   { kind: 'disk', label: '磁盘', width: 132 },
 ] as const
+
+function versionText(server: StatusServer, full = false) {
+  const version = server.agent_version
+  return [server.arch, version && (full ? version : shortVersion(version))].filter(Boolean).join(' · ')
+}
 
 function dropRow(event: DragEvent) {
   if (!(event.target instanceof Element)) return
@@ -29,55 +35,57 @@ function dropRow(event: DragEvent) {
     @dragover="drag.over(node.id, $event)" @drop="dropRow">
     <el-table-column label="服务器" class-name="status-name" :fixed="compact ? false : 'left'" min-width="152">
       <template #default="{ row }">
-        <div :data-server-id="row.server.id">
+        <NodeStatusCellText :data-server-id="row.server.id" :primary="row.title" :secondary="row.subtitle">
           <strong>{{ row.title }}</strong>
-          <small v-if="row.subtitle" class="status-detail">{{ row.subtitle }}</small>
-        </div>
+        </NodeStatusCellText>
       </template>
     </el-table-column>
     <el-table-column label="状态" width="96">
       <template #default="{ row }">
-        <span class="status-state" :class="stateClass(row.server)">{{ stateText(row.server) }}</span>
-        <small v-if="!row.server.metrics && row.server.enabled && row.server.online" class="status-detail">{{ row.server.probe_received_at ? '采样已过期' : '等待采样' }}</small>
+        <NodeStatusCellText :primary="stateText(row.server)"
+          :secondary="!row.server.metrics && row.server.enabled && row.server.online ? (row.server.probe_received_at ? '采样已过期' : '等待采样') : undefined">
+          <span class="status-state" :class="stateClass(row.server)">{{ stateText(row.server) }}</span>
+        </NodeStatusCellText>
       </template>
     </el-table-column>
     <el-table-column v-for="resource in resources" :key="resource.kind" :label="resource.label" :min-width="resource.width">
-      <template #default="{ row }"><NodeUsageMeter :server="row.server" :kind="resource.kind" /></template>
+      <template #default="{ row }"><NodeUsageMeter :server="row.server" :kind="resource.kind" details-on-hover /></template>
     </el-table-column>
     <el-table-column label="出口 IP" min-width="180">
       <template #default="{ row }">
-        <template v-if="row.server.reported_ipv4 || row.server.reported_ipv6">
-          <span v-if="row.server.reported_ipv4">{{ row.server.reported_ipv4 }}</span>
-          <small v-if="row.server.reported_ipv6" class="status-detail">{{ row.server.reported_ipv6 }}</small>
-        </template>
-        <span v-else-if="exitIP(row.server)" title="控制连接 IP">{{ exitIP(row.server) }}</span>
-        <span v-else class="subtle">{{ row.server.tunnel_public_host || row.server.public_address || '—' }}</span>
+        <NodeStatusCellText v-if="row.server.reported_ipv4 || row.server.reported_ipv6"
+          :primary="row.server.reported_ipv4 || row.server.reported_ipv6"
+          :secondary="row.server.reported_ipv4 ? row.server.reported_ipv6 : undefined" />
+        <NodeStatusCellText v-else-if="exitIP(row.server)" :primary="exitIP(row.server)" primary-title="控制连接 IP" />
+        <NodeStatusCellText v-else class="subtle" :primary="row.server.tunnel_public_host || row.server.public_address || '—'" />
       </template>
     </el-table-column>
     <el-table-column label="速率" min-width="120">
       <template #default="{ row }">
-        <span title="上传">↑ {{ row.server.metrics?.network_ready ? num(row.server.metrics.tx_mbps) : '—' }}</span>
-        <small class="status-detail" title="下载">↓ {{ row.server.metrics?.network_ready ? num(row.server.metrics.rx_mbps) : '—' }} Mbps</small>
+        <NodeStatusCellText :primary="`↑ ${row.server.metrics?.network_ready ? num(row.server.metrics.tx_mbps) : '—'}`" primary-title="上传"
+          :secondary="`↓ ${row.server.metrics?.network_ready ? num(row.server.metrics.rx_mbps) : '—'} Mbps`" secondary-title="下载" />
       </template>
     </el-table-column>
     <el-table-column label="开机时长" min-width="128">
       <template #default="{ row }">
-        <span :title="row.server.boot_time ? `开机于 ${stamp(row.server.boot_time)}` : undefined">{{ uptimeText(row.server, now) }}</span>
-        <small v-if="row.server.boot_time" class="status-detail">{{ shortStamp(row.server.boot_time, now) }}</small>
+        <NodeStatusCellText :primary="uptimeText(row.server, now)" :secondary="row.server.boot_time ? shortStamp(row.server.boot_time, now) : undefined"
+          :primary-title="row.server.boot_time ? `开机于 ${stamp(row.server.boot_time)}` : undefined" />
       </template>
     </el-table-column>
     <el-table-column label="今日流量" min-width="120">
       <template #default="{ row }">
-        <span title="今日上传（UTC+8）">↑ {{ traffic(row.server.today_tx_bytes) }}</span>
-        <small class="status-detail" title="今日下载（UTC+8）">↓ {{ traffic(row.server.today_rx_bytes) }}</small>
+        <NodeStatusCellText :primary="`↑ ${traffic(row.server.today_tx_bytes)}`" primary-title="今日上传（UTC+8）"
+          :secondary="`↓ ${traffic(row.server.today_rx_bytes)}`" secondary-title="今日下载（UTC+8）" />
       </template>
     </el-table-column>
     <el-table-column label="信息" class-name="status-info" min-width="158">
       <template #default="{ row }">
-        <el-button link type="primary" title="信息 / 本地备注" :aria-label="`${row.title} 的信息与本地备注`" @click="emit('info', row.server)">信息</el-button>
-        <span :title="row.server.agent_version">{{ [row.server.arch, row.server.agent_version ? shortVersion(row.server.agent_version) : ''].filter(Boolean).join(' · ') }}</span>
-        <small v-if="row.note" class="status-detail" :title="row.note">{{ row.note }}</small>
-        <small v-else-if="row.server.platform" class="status-detail">{{ row.server.platform }}</small>
+        <NodeStatusCellText :primary="versionText(row.server)" :primary-title="row.server.agent_version" :full-primary="versionText(row.server, true)"
+          :secondary="row.note || row.server.platform">
+          <template #prefix>
+            <el-button link type="primary" title="信息 / 本地备注" :aria-label="`${row.title} 的信息与本地备注`" @click="emit('info', row.server)">信息</el-button>
+          </template>
+        </NodeStatusCellText>
       </template>
     </el-table-column>
     <el-table-column label="调整顺序" width="108" align="center">
@@ -89,7 +97,7 @@ function dropRow(event: DragEvent) {
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="操作" class-name="status-action-cell" fixed="right" :width="compact ? 124 : 184">
+    <el-table-column label="操作" class-name="status-action-cell" fixed="right" :width="compact ? 132 : 184">
       <template #default="{ row }">
         <NodeStatusActions :node="node" :server="row.server" :title="row.title" :busy="busy === row.server.id || busy === node.id" :info="false"
           @weight="emit('weight', row.server)" @info="emit('info', row.server)" @upgrade="emit('upgrade', row.server)" @remove="emit('remove', row.server)" />
@@ -100,7 +108,6 @@ function dropRow(event: DragEvent) {
 
 <style scoped>
 .status-table { width: 100%; font-variant-numeric: tabular-nums; }
-.status-detail { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
 .status-table strong { font-weight: 600; }
 .status-order { display: flex; justify-content: center; align-items: center; gap: 4px; }
 .status-order button { width: 24px; height: 24px; padding: 0; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
@@ -110,10 +117,10 @@ function dropRow(event: DragEvent) {
 .status-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .status-state.online { color: var(--el-color-success); }
 .status-state.offline { color: var(--el-color-danger); }
-.status-table :deep(.status-info .el-button) { margin-right: 4px; }
-.status-table :deep(.status-info .status-detail) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-table :deep(.status-info .el-button) { flex: none; margin-right: 4px; }
 .status-table :deep(.status-action-cell .cell) { padding-inline: 8px; }
-.status-table :deep(.status-actions) { gap: 4px 8px; }
+.status-table :deep(.status-actions) { gap: 0 6px; }
+.status-table :deep(.status-action) { line-height: 20px; padding-block: 0; }
 @media (max-width: 800px) {
   .status-table :deep(.status-actions) { display: grid; grid-template-columns: repeat(2, max-content); justify-items: start; }
 }

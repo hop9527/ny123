@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { StatusServer } from './api'
 import { level, num, percentOf } from './node-status'
 import { capacity } from './node-status-units'
@@ -8,7 +8,9 @@ const props = defineProps<{
   server: Pick<StatusServer, 'enabled' | 'online' | 'metrics'> & { cpu_cores?: number }
   kind: 'cpu' | 'memory' | 'disk' | 'swap'
   showLabel?: boolean
+  detailsOnHover?: boolean
 }>()
+const track = ref<HTMLElement>()
 const labels = { cpu: 'CPU', memory: '内存', disk: '磁盘', swap: 'Swap' }
 const sample = computed(() => {
   const { server, kind } = props
@@ -29,19 +31,21 @@ const sample = computed(() => {
     return { percent: percentOf(used, total), detail: capacity(used, total) }
   }
 })
+const hoverDetail = computed(() => props.detailsOnHover && sample.value?.percent != null ? sample.value.detail : '')
 </script>
 
 <template>
   <div class="usage-meter">
     <span v-if="showLabel" class="usage-label">{{ labels[kind] }}</span>
-    <div v-if="sample?.percent != null" class="usage-track" role="meter" :aria-label="labels[kind]"
+    <div v-if="sample?.percent != null" ref="track" class="usage-track" role="meter" :aria-label="labels[kind]" :tabindex="hoverDetail ? 0 : undefined"
       aria-valuemin="0" aria-valuemax="100" :aria-valuenow="sample.percent" :aria-valuetext="num(sample.percent) + '%'"
       :data-level="level(sample.percent)">
       <span class="usage-fill" aria-hidden="true" :style="{ width: sample.percent + '%' }"></span>
       <span class="usage-value">{{ num(sample.percent) }}%</span>
     </div>
     <span v-else class="usage-empty">—</span>
-    <small v-if="sample?.detail" class="usage-detail">{{ sample.detail }}</small>
+    <el-tooltip v-if="hoverDetail" virtual-triggering :virtual-ref="track" :content="hoverDetail" :trigger="['hover', 'focus']" placement="top" />
+    <small v-else-if="sample?.detail" class="usage-detail">{{ sample.detail }}</small>
   </div>
 </template>
 
