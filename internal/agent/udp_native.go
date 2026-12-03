@@ -118,6 +118,7 @@ func (e *Engine) startNativeUDP(node *pb.NodeConfig) error {
 	if err != nil {
 		return err
 	}
+	setUDPBuffers(conn, udpSharedBuffer)
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &nativeUDPListener{conn: conn, ctx: ctx, cancel: cancel, node: proto.Clone(node).(*pb.NodeConfig), peers: map[[16]byte]*nativePeer{}, handshakes: make(chan struct{}, 32), muxDials: make(chan struct{}, 32)}
 	l.envelope = envelope
@@ -375,6 +376,7 @@ func dialNativeDatagram(ctx, lifetime context.Context, r *pb.Rule, target string
 	if err != nil {
 		return nil, err
 	}
+	setUDPBuffers(socket, udpSharedBuffer)
 	id, err := randomNativeID()
 	if err != nil {
 		socket.Close()

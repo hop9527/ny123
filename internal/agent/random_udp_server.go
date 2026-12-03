@@ -58,6 +58,7 @@ func (e *Engine) startRandomUDP(node *pb.NodeConfig) error {
 	if err != nil {
 		return err
 	}
+	setUDPBuffers(socket, udpSharedBuffer)
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &randomUDPListener{e: e, node: proto.Clone(node).(*pb.NodeConfig), ctx: ctx, cancel: cancel, socket: socket, gate: gate, associations: map[[16]byte]*randomUDPAssociation{}, handshakes: map[[32]byte]*randomUDPHandshakeReply{}, slots: make(chan struct{}, 32), dials: make(chan struct{}, 32)}
 	e.randomUDP = l

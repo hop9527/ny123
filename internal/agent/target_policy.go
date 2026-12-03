@@ -19,6 +19,9 @@ func (e *Engine) dialTarget(ctx context.Context, network, address string) (net.C
 		c.Close()
 		return nil, errors.New("target rejected by administrator network policy")
 	}
+	if err == nil {
+		setTargetUDPBuffers(c)
+	}
 	return c, err
 }
 

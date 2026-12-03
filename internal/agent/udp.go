@@ -176,6 +176,7 @@ func (e *Engine) configureUDP(c *pb.ControlMessage) []string {
 			failures = append(failures, fmt.Sprintf("UDP rule %d: %v", id, err))
 			continue
 		}
+		setUDPBuffers(conn, udpSharedBuffer)
 		ctx, cancel := context.WithCancel(context.Background())
 		l := &udpListener{rule: r, runtime: newRuleRuntime(r), conn: conn, ctx: ctx, cancel: cancel, sessions: map[netip.AddrPort]*udpAssociation{}}
 		l.runtime.configureNode(e.nodeConfiguration())

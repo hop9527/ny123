@@ -241,6 +241,7 @@ func dialRandomUDPAssociation(ctx, lifetime context.Context, r *pb.Rule, queued 
 	if err != nil {
 		return nil, err
 	}
+	setUDPBuffers(socket, udpSharedBuffer)
 	success := false
 	defer func() {
 		if !success {
