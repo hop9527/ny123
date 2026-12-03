@@ -174,7 +174,7 @@ async function checkHoverLines(page, traffic, dark) {
   await traffic.getByText(/每小时累计流量/).waitFor();
   await plot.locator('svg text').filter({hasText:/GiB$/}).first().waitFor();
   const network=page.locator('.dashboard-network').first();
-  await network.getByText(/1\.50 Gbps/).waitFor();await network.getByText(/250\.00 kbps/).waitFor();
+  await network.getByText(/9.00 Mbps/).waitFor();await network.getByText(/7.00 Mbps/).waitFor();
   await plot.focus();await plot.press('ArrowRight');
   const tooltip=traffic.locator('.dashboard-chart-tooltip');
   await tooltip.getByText('256.00 KiB',{exact:true}).waitFor();

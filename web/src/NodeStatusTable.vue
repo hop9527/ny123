@@ -6,14 +6,14 @@ import NodeStatusBadge from './NodeStatusBadge.vue'
 import NodeStatusCellText from './NodeStatusCellText.vue'
 import NodeStatusFlag from './NodeStatusFlag.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
-import { exitIP, forwardedBandwidth, shortStamp, stamp, stateText, uptimeText, type StatusRow } from './node-status'
+import { exitIP, sampleBandwidth, shortStamp, stamp, stateText, uptimeText, type StatusRow } from './node-status'
 
 defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; compact: boolean }>()
 const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer] }>()
 const traffic = (value: number | null) => value == null ? '—' : bytes(value)
 const directions = [
-  { field: 'upload', label: '上传', icon: 'arrow-up' },
-  { field: 'download', label: '下载', icon: 'arrow-down' },
+  { field: 'tx_mbps', label: '上传', icon: 'arrow-up' },
+  { field: 'rx_mbps', label: '下载', icon: 'arrow-down' },
 ] as const
 const resources = [
   { kind: 'cpu', label: 'CPU', width: 108 },
@@ -41,13 +41,13 @@ const resources = [
         </NodeStatusCellText>
       </template>
     </el-table-column>
-    <el-table-column label="转发速率" width="152">
+    <el-table-column label="速率" width="152">
       <template #default="{ row }">
         <div v-for="direction in directions" :key="direction.field" class="status-rate">
           <span class="rate-direction" role="img" :aria-label="direction.label" :title="direction.label">
             <Icon :name="direction.icon" />
           </span>
-          <strong class="rate-value" :title="forwardedBandwidth(row.server.metrics, direction.field)">{{ forwardedBandwidth(row.server.metrics, direction.field) }}</strong>
+          <strong class="rate-value" :title="sampleBandwidth(row.server.metrics, direction.field)">{{ sampleBandwidth(row.server.metrics, direction.field) }}</strong>
         </div>
       </template>
     </el-table-column>
@@ -60,19 +60,19 @@ const resources = [
     <el-table-column v-for="resource in resources" :key="resource.kind" :label="resource.label" :min-width="resource.width">
       <template #default="{ row }"><NodeUsageMeter :server="row.server" :kind="resource.kind" table-cell /></template>
     </el-table-column>
-    <el-table-column label="出口 IP" min-width="180">
+    <el-table-column label="今日转发" min-width="130">
+      <template #default="{ row }">
+        <NodeStatusCellText :primary="`↑ ${traffic(row.server.today_tx_bytes)}`" primary-title="今日转发上传（UTC+8）"
+          :secondary="`↓ ${traffic(row.server.today_rx_bytes)}`" secondary-title="今日转发下载（UTC+8）" />
+      </template>
+    </el-table-column>
+    <el-table-column label="出口 IP" min-width="130">
       <template #default="{ row }">
         <NodeStatusCellText v-if="row.server.reported_ipv4 || row.server.reported_ipv6"
           :primary="row.server.reported_ipv4 || row.server.reported_ipv6"
           :secondary="row.server.reported_ipv4 ? row.server.reported_ipv6 : undefined" />
         <NodeStatusCellText v-else-if="exitIP(row.server)" :primary="exitIP(row.server)" primary-title="控制连接 IP" />
         <NodeStatusCellText v-else class="subtle" :primary="row.server.tunnel_public_host || row.server.public_address || '—'" />
-      </template>
-    </el-table-column>
-    <el-table-column label="今日转发" min-width="120">
-      <template #default="{ row }">
-        <NodeStatusCellText :primary="`↑ ${traffic(row.server.today_tx_bytes)}`" primary-title="今日转发上传（UTC+8）"
-          :secondary="`↓ ${traffic(row.server.today_rx_bytes)}`" secondary-title="今日转发下载（UTC+8）" />
       </template>
     </el-table-column>
     <el-table-column label="操作" class-name="status-action-cell" fixed="right" align="right" :width="compact ? 100 : 134">

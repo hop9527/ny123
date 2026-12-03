@@ -114,6 +114,55 @@ func TestSampledInterfacesIgnoreMissingNames(t *testing.T) {
 	}
 }
 
+func TestDirectionInterfaces(t *testing.T) {
+	all := map[string]netBytes{"test0": {}, "test1": {}, "lo": {}, "veth9": {}, "br-x": {}}
+	if got := directionInterfaces([]string{"test1"}, []string{"test0"}, all); !slices.Equal(got, []string{"test1"}) {
+		t.Fatal("direction list not used", got)
+	}
+	// Empty, missing or renamed names fall back to the shared list.
+	for _, configured := range [][]string{nil, {"gone0"}} {
+		if got := directionInterfaces(configured, []string{"test0"}, all); !slices.Equal(got, []string{"test0"}) {
+			t.Fatal("shared list not used", configured, got)
+		}
+	}
+	// With neither list usable, the default selection applies; the host's
+	// default route never uses these test names.
+	want := defaultInterfaces(all)
+	slices.Sort(want)
+	if got := directionInterfaces(nil, nil, all); !slices.Equal(got, want) {
+		t.Fatal("default selection not used", got, want)
+	}
+}
+
+func TestInterfaceRatesPerDirection(t *testing.T) {
+	all := map[string]netBytes{
+		"public0": {rx: 1000, tx: 10},
+		"inner0":  {rx: 20, tx: 500},
+	}
+	previous := map[string]netBytes{
+		"public0": {rx: 500, tx: 10},
+		"inner0":  {rx: 20, tx: 100},
+	}
+	// Download is what arrived on the public card, upload what left the
+	// internal one; the other direction of each card is ignored.
+	rx, tx, ready := interfaceRates(all, previous, []string{"public0"}, []string{"inner0"}, 2)
+	if !ready || rx != 0.002 || tx != 0.0016 {
+		t.Fatalf("directional rates %v %v %v", rx, tx, ready)
+	}
+	// A counter reset or a missing card makes the sample unusable.
+	reset := map[string]netBytes{"public0": all["public0"], "inner0": {rx: 20, tx: 50}}
+	if _, _, ready = interfaceRates(reset, previous, []string{"public0"}, []string{"inner0"}, 2); ready {
+		t.Fatal("counter reset reported a rate")
+	}
+	if _, _, ready = interfaceRates(all, previous, []string{"public0"}, []string{"gone0"}, 2); ready {
+		t.Fatal("missing card reported a rate")
+	}
+	// Without both directions there is nothing to report.
+	if _, _, ready = interfaceRates(all, previous, nil, []string{"inner0"}, 2); ready {
+		t.Fatal("empty direction reported a rate")
+	}
+}
+
 func TestDiskSpaceMatchesDF(t *testing.T) {
 	for _, c := range []struct {
 		blocks, free, avail, frsize, bsize uint64

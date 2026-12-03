@@ -448,12 +448,18 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 		LEFT JOIN node_ddns d ON d.node_id=n.id WHERE n.id=$1`, nodeID).Scan(&out.Node.UdpIdleTimeoutSeconds, &statusIPDue, &ddnsEnabled); e != nil {
 		return nil, e
 	}
-	var interfaces []byte
-	e = tx.QueryRow(ctx, `SELECT id,enabled AND (parent_node_id IS NULL OR EXISTS(SELECT 1 FROM nodes root WHERE root.id=nodes.parent_node_id AND root.enabled)),listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,tunnel_exit_enabled,tunnel_listen_host,tunnel_listen_port,tunnel_protocol FROM nodes WHERE id=$1`, nodeID).Scan(&out.Node.NodeId, &out.Node.Enabled, &out.Node.ListenHost, &out.Node.PortMin, &out.Node.PortMax, &out.Node.MaxConnections, &out.Node.DialTimeoutSeconds, &out.Node.IdleTimeoutSeconds, &out.Node.ProbeIntervalSeconds, &out.Node.DiskPath, &interfaces, &out.Node.TunnelExitEnabled, &out.Node.TunnelListenHost, &out.Node.TunnelListenPort, &out.Node.TunnelProtocol)
+	var interfaces, rxInterfaces, txInterfaces []byte
+	e = tx.QueryRow(ctx, `SELECT id,enabled AND (parent_node_id IS NULL OR EXISTS(SELECT 1 FROM nodes root WHERE root.id=nodes.parent_node_id AND root.enabled)),listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,probe_rx_interfaces,probe_tx_interfaces,tunnel_exit_enabled,tunnel_listen_host,tunnel_listen_port,tunnel_protocol FROM nodes WHERE id=$1`, nodeID).Scan(&out.Node.NodeId, &out.Node.Enabled, &out.Node.ListenHost, &out.Node.PortMin, &out.Node.PortMax, &out.Node.MaxConnections, &out.Node.DialTimeoutSeconds, &out.Node.IdleTimeoutSeconds, &out.Node.ProbeIntervalSeconds, &out.Node.DiskPath, &interfaces, &rxInterfaces, &txInterfaces, &out.Node.TunnelExitEnabled, &out.Node.TunnelListenHost, &out.Node.TunnelListenPort, &out.Node.TunnelProtocol)
 	if e != nil {
 		return nil, e
 	}
 	if e = json.Unmarshal(interfaces, &out.Node.NetworkInterfaces); e != nil {
+		return nil, e
+	}
+	if e = json.Unmarshal(rxInterfaces, &out.Node.ProbeRxInterfaces); e != nil {
+		return nil, e
+	}
+	if e = json.Unmarshal(txInterfaces, &out.Node.ProbeTxInterfaces); e != nil {
 		return nil, e
 	}
 	if r.Probe != nil && validProbe(r.Probe) {

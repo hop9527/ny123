@@ -1,11 +1,17 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 43
+const CurrentVersion int32 = 44
 
 // ForwardedTrafficVersion agents report the traffic they forward in each
 // probe (Probe.forwarded_*) and no longer send interface counters.
 const ForwardedTrafficVersion int32 = 43
+
+// DirectionalNICVersion agents read download (rx_mbps) from
+// NodeConfig.probe_rx_interfaces and upload (tx_mbps) from
+// probe_tx_interfaces, so servers whose ingress and egress use different
+// network cards report each direction from the right card.
+const DirectionalNICVersion int32 = 44
 
 // PanelTransportVersion agents accept ws:// and wss:// control endpoints (the
 // panel URL) and probe an advertised endpoint before switching to it.

@@ -235,6 +235,12 @@ message NodeConfig {
  bool client_tcp_brutal_enabled = 31;
  MuxConfig mux = 32;
  bool proxy_nyanpass_compat = 33;
+ // Interfaces whose receive counters feed rx_mbps (download), typically the
+ // public NIC. Empty falls back to network_interfaces.
+ repeated string probe_rx_interfaces = 34;
+ // Interfaces whose transmit counters feed tx_mbps (upload), typically the
+ // internal NIC. Empty falls back to network_interfaces.
+ repeated string probe_tx_interfaces = 35;
 }
 
 message IPRecoveryConfig {
@@ -356,6 +362,9 @@ message Probe {
  int64 memory_used = 4;
  int64 disk_total = 5;
  int64 disk_used = 6;
+ // Interface rates for each direction: rx_mbps is download (the interfaces in
+ // probe_rx_interfaces, usually the public NIC), tx_mbps upload
+ // (probe_tx_interfaces, usually the internal NIC).
  double rx_mbps = 7;
  double tx_mbps = 8;
  int64 tcp_connections = 9;

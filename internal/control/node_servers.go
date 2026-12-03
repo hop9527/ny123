@@ -18,6 +18,7 @@ import (
 // belong to each machine. Listener and transport settings belong to its logical node.
 const nodePolicyColumns = `listen_host,port_min,port_max,max_connections,dial_timeout_seconds,
 	idle_timeout_seconds,udp_idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,
+	probe_rx_interfaces,probe_tx_interfaces,
 	allow_direct,ingress_enabled,deny_udp_ingress_creation,tunnel_exit_enabled,tunnel_protocol,
 	tunnel_listen_host,tunnel_listen_port,ingress_rate,egress_rate,brutal_enabled,client_tcp_brutal_enabled,
 	bandwidth_up_mbps,bandwidth_down_mbps,mux_config,random_config,tls_config,tls_certificate,

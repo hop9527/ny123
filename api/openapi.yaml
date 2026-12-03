@@ -1188,7 +1188,7 @@ paths:
       summary: Physical servers attached to each managed node
       responses:
         '200':
-          description: "Each node includes id, name, enabled, ingress_enabled, tunnel_exit_enabled (server weights only matter on exit nodes) and servers. The original server comes first (primary=true) and retains its node ID. Each server has its own id, name, weight (0 = not used for forwarding), bound status, hostname, agent_version, protocol_version, update_supported, update_status ({generation, version, state queued|running|completed|failed|unconfirmed, error} or null), terminal_supported (root terminal helper installed), terminal (a terminal can be opened now: enabled, online, helper installed, protocol 42 or newer), deletable (a member server that is disabled or silent for 60 s), the last reported arch, platform, kernel, cpu_model and cpu_cores, configured and observed addresses, optional country_code (ISO 3166-1 alpha-2, IPinfo lookup of the first public reported IPv4, reported IPv6 or direct connection IP; omitted while the initial lookup is pending. On lookup failure the panel uses the previous result for that IP or its local country database), heartbeat, boot_time (probe sample time minus uptime), live metrics (the probe, including process_count, swap_total, swap_used and system_ready) and today's forwarded traffic in UTC+8 (the payload the Agent relays, not interface counters). Never-connected servers are marked bound=false. Metrics and boot_time are null when disabled, offline or stale."
+          description: "Each node includes id, name, enabled, ingress_enabled, tunnel_exit_enabled (server weights only matter on exit nodes) and servers. The original server comes first (primary=true) and retains its node ID. Each server has its own id, name, weight (0 = not used for forwarding), bound status, hostname, agent_version, protocol_version, update_supported, update_status ({generation, version, state queued|running|completed|failed|unconfirmed, error} or null), terminal_supported (root terminal helper installed), terminal (a terminal can be opened now: enabled, online, helper installed, protocol 42 or newer), deletable (a member server that is disabled or silent for 60 s), the last reported arch, platform, kernel, cpu_model and cpu_cores, configured and observed addresses, optional country_code (ISO 3166-1 alpha-2, IPinfo lookup of the first public reported IPv4, reported IPv6 or direct connection IP; omitted while the initial lookup is pending. On lookup failure the panel uses the previous result for that IP or its local country database), heartbeat, boot_time (probe sample time minus uptime), live metrics (the probe; rx_mbps and tx_mbps are the download and upload card rates, forwarded_* is relayed payload; also process_count, swap_total, swap_used and system_ready) and today's forwarded traffic in UTC+8 (the payload the Agent relays, not interface counters). Never-connected servers are marked bound=false. Metrics and boot_time are null when disabled, offline or stale."
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
   /admin/node-status/ws:
@@ -1619,6 +1619,8 @@ components:
         probe_interval_seconds: {type: integer}
         disk_path: {type: string}
         network_interfaces: {type: array, items: {type: string}}
+        probe_rx_interfaces: {type: array, items: {type: string}}
+        probe_tx_interfaces: {type: array, items: {type: string}}
 
     BillingCycle:
       type: string
@@ -1846,6 +1848,8 @@ components:
         probe_interval_seconds: {type: integer, minimum: 2, maximum: 60, default: 5}
         disk_path: {type: string, default: '/'}
         network_interfaces: {type: array, maxItems: 32, items: {type: string}, description: Empty selects default route interface}
+        probe_rx_interfaces: {type: array, maxItems: 32, items: {type: string}, description: Receive counters for rx_mbps (download), empty falls back to network_interfaces}
+        probe_tx_interfaces: {type: array, maxItems: 32, items: {type: string}, description: Transmit counters for tx_mbps (upload), empty falls back to network_interfaces}
     TunnelMux:
       type: object
       properties:
@@ -1900,7 +1904,7 @@ components:
     Probe:
       type: object
       nullable: true
-      description: Server-level Linux metrics. rx_mbps and tx_mbps measure the selected network interface; forwarded_* measure the payload the node relays. Neither is user billing traffic. Missing ready flags are false; omitted numeric counters are zero.
+      description: Server-level Linux metrics. rx_mbps is the receive rate of the download card and tx_mbps the transmit rate of the upload card; forwarded_* measure the payload the node relays. Neither is user billing traffic. Missing ready flags are false; omitted numeric counters are zero.
       properties:
         sampled_at: {type: integer, format: int64}
         cpu_percent: {type: number}
@@ -1908,8 +1912,8 @@ components:
         memory_used: {type: integer, format: int64}
         disk_total: {type: integer, format: int64}
         disk_used: {type: integer, format: int64}
-        rx_mbps: {type: number}
-        tx_mbps: {type: number}
+        rx_mbps: {type: number, description: Receive rate of the download card}
+        tx_mbps: {type: number, description: Transmit rate of the upload card}
         tcp_connections: {type: integer, format: int64}
         udp_sockets: {type: integer, format: int64}
         load1: {type: number}

@@ -117,21 +117,73 @@ func defaultInterfaces(all map[string]netBytes) []string {
 	return out
 }
 
-// sampledInterfaces returns the configured interfaces that exist, sorted. A
-// missing name, such as a renamed NIC, must not freeze traffic accounting for
-// the others; if none exists, the default selection applies.
-func sampledInterfaces(configured []string, all map[string]netBytes) []string {
+// existingInterfaces returns the configured interfaces that exist, sorted.
+func existingInterfaces(configured []string, all map[string]netBytes) []string {
 	var names []string
 	for _, name := range configured {
 		if _, ok := all[name]; ok {
 			names = append(names, name)
 		}
 	}
-	if len(names) == 0 {
-		names = defaultInterfaces(all)
-	}
 	sort.Strings(names)
 	return names
+}
+
+// sampledInterfaces returns the configured interfaces that exist, sorted. A
+// missing name, such as a renamed NIC, must not freeze traffic accounting for
+// the others; if none exists, the default selection applies.
+func sampledInterfaces(configured []string, all map[string]netBytes) []string {
+	if names := existingInterfaces(configured, all); len(names) > 0 {
+		return names
+	}
+	names := defaultInterfaces(all)
+	sort.Strings(names)
+	return names
+}
+
+// directionInterfaces selects the interfaces for one rate direction: the
+// direction's own list when any of its names exist, else the shared list, else
+// the default selection. A server whose ingress and egress use different
+// network cards lists the cards for each direction separately.
+func directionInterfaces(configured, shared []string, all map[string]netBytes) []string {
+	for _, list := range [][]string{configured, shared} {
+		if names := existingInterfaces(list, all); len(names) > 0 {
+			return names
+		}
+	}
+	return sampledInterfaces(nil, all)
+}
+
+// interfaceRates sums receive deltas over rxNames and transmit deltas over
+// txNames, so download and upload can come from different cards. Every named
+// interface needs a previous sample with non-decreasing counters; otherwise no
+// rate is reported for that sample.
+func interfaceRates(all, previous map[string]netBytes, rxNames, txNames []string, elapsed float64) (rxMbps, txMbps float64, ready bool) {
+	if elapsed <= 0 || len(rxNames) == 0 || len(txNames) == 0 {
+		return 0, 0, false
+	}
+	ready = true
+	sum := func(names []string, value func(netBytes) uint64) uint64 {
+		var total uint64
+		seen := map[string]bool{}
+		for _, name := range names {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			v, ok := all[name]
+			old, had := previous[name]
+			if !ok || !had || v.rx < old.rx || v.tx < old.tx {
+				ready = false
+				continue
+			}
+			total += value(v) - value(old)
+		}
+		return total
+	}
+	rx := sum(rxNames, func(v netBytes) uint64 { return v.rx })
+	tx := sum(txNames, func(v netBytes) uint64 { return v.tx })
+	return float64(rx) * 8 / elapsed / 1e6, float64(tx) * 8 / elapsed / 1e6, ready
 }
 
 // diskSpace reports usage as df does. Blocks reserved for root count as
@@ -261,35 +313,28 @@ func (s *Sampler) Sample(c *pb.NodeConfig) *pb.Probe {
 	s.sampleDiskIO(c.DiskPath, now, p)
 	if data, e := os.ReadFile("/proc/net/dev"); e == nil {
 		all := networkCounters(string(data))
-		names := sampledInterfaces(c.NetworkInterfaces, all)
-		p.NetworkCountersReady = len(names) > 0 && s.bootID != ""
+		rxNames := directionInterfaces(c.ProbeRxInterfaces, c.NetworkInterfaces, all)
+		txNames := directionInterfaces(c.ProbeTxInterfaces, c.NetworkInterfaces, all)
+		p.NetworkCountersReady = s.bootID != "" && len(rxNames) > 0 && len(txNames) > 0
 		elapsed := now.Sub(s.last).Seconds()
-		ready := !s.last.IsZero() && len(names) > 0
-		var rx, tx uint64
+		rxMbps, txMbps, ready := interfaceRates(all, s.network, rxNames, txNames, elapsed)
 		seen := map[string]bool{}
-		for _, name := range names {
-			if seen[name] {
-				continue
+		for _, names := range [][]string{rxNames, txNames} {
+			for _, name := range names {
+				if seen[name] {
+					continue
+				}
+				seen[name] = true
+				v, ok := all[name]
+				if ok && v.rx <= math.MaxInt64 && v.tx <= math.MaxInt64 {
+					p.NetworkCounters = append(p.NetworkCounters, &pb.InterfaceTraffic{Name: name, RxBytes: int64(v.rx), TxBytes: int64(v.tx)})
+				} else {
+					p.NetworkCountersReady = false
+				}
 			}
-			seen[name] = true
-			v, ok := all[name]
-			if ok && v.rx <= math.MaxInt64 && v.tx <= math.MaxInt64 {
-				p.NetworkCounters = append(p.NetworkCounters, &pb.InterfaceTraffic{Name: name, RxBytes: int64(v.rx), TxBytes: int64(v.tx)})
-			} else {
-				p.NetworkCountersReady = false
-			}
-			old, had := s.network[name]
-			if !ok || !had || v.rx < old.rx || v.tx < old.tx {
-				ready = false
-				continue
-			}
-			rx += v.rx - old.rx
-			tx += v.tx - old.tx
 		}
-		if ready && elapsed > 0 {
-			p.RxMbps = float64(rx) * 8 / elapsed / 1e6
-			p.TxMbps = float64(tx) * 8 / elapsed / 1e6
-			p.NetworkReady = true
+		if ready {
+			p.RxMbps, p.TxMbps, p.NetworkReady = rxMbps, txMbps, true
 		}
 		s.network = all
 		s.last = now

@@ -2200,8 +2200,14 @@ type NodeConfig struct {
 	ClientTcpBrutalEnabled bool                   `protobuf:"varint,31,opt,name=client_tcp_brutal_enabled,json=clientTcpBrutalEnabled,proto3" json:"client_tcp_brutal_enabled,omitempty"`
 	Mux                    *MuxConfig             `protobuf:"bytes,32,opt,name=mux,proto3" json:"mux,omitempty"`
 	ProxyNyanpassCompat    bool                   `protobuf:"varint,33,opt,name=proxy_nyanpass_compat,json=proxyNyanpassCompat,proto3" json:"proxy_nyanpass_compat,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Interfaces whose receive counters feed rx_mbps (download), typically the
+	// public NIC. Empty falls back to network_interfaces.
+	ProbeRxInterfaces []string `protobuf:"bytes,34,rep,name=probe_rx_interfaces,json=probeRxInterfaces,proto3" json:"probe_rx_interfaces,omitempty"`
+	// Interfaces whose transmit counters feed tx_mbps (upload), typically the
+	// internal NIC. Empty falls back to network_interfaces.
+	ProbeTxInterfaces []string `protobuf:"bytes,35,rep,name=probe_tx_interfaces,json=probeTxInterfaces,proto3" json:"probe_tx_interfaces,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *NodeConfig) Reset() {
@@ -2463,6 +2469,20 @@ func (x *NodeConfig) GetProxyNyanpassCompat() bool {
 		return x.ProxyNyanpassCompat
 	}
 	return false
+}
+
+func (x *NodeConfig) GetProbeRxInterfaces() []string {
+	if x != nil {
+		return x.ProbeRxInterfaces
+	}
+	return nil
+}
+
+func (x *NodeConfig) GetProbeTxInterfaces() []string {
+	if x != nil {
+		return x.ProbeTxInterfaces
+	}
+	return nil
 }
 
 type IPRecoveryConfig struct {
@@ -3534,44 +3554,47 @@ func (x *ACMEChallenge) GetExpiresUnix() int64 {
 }
 
 type Probe struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	SampledAt               int64                  `protobuf:"varint,1,opt,name=sampled_at,json=sampledAt,proto3" json:"sampled_at,omitempty"`
-	CpuPercent              float64                `protobuf:"fixed64,2,opt,name=cpu_percent,json=cpuPercent,proto3" json:"cpu_percent,omitempty"`
-	MemoryTotal             int64                  `protobuf:"varint,3,opt,name=memory_total,json=memoryTotal,proto3" json:"memory_total,omitempty"`
-	MemoryUsed              int64                  `protobuf:"varint,4,opt,name=memory_used,json=memoryUsed,proto3" json:"memory_used,omitempty"`
-	DiskTotal               int64                  `protobuf:"varint,5,opt,name=disk_total,json=diskTotal,proto3" json:"disk_total,omitempty"`
-	DiskUsed                int64                  `protobuf:"varint,6,opt,name=disk_used,json=diskUsed,proto3" json:"disk_used,omitempty"`
-	RxMbps                  float64                `protobuf:"fixed64,7,opt,name=rx_mbps,json=rxMbps,proto3" json:"rx_mbps,omitempty"`
-	TxMbps                  float64                `protobuf:"fixed64,8,opt,name=tx_mbps,json=txMbps,proto3" json:"tx_mbps,omitempty"`
-	TcpConnections          int64                  `protobuf:"varint,9,opt,name=tcp_connections,json=tcpConnections,proto3" json:"tcp_connections,omitempty"`
-	UdpSockets              int64                  `protobuf:"varint,10,opt,name=udp_sockets,json=udpSockets,proto3" json:"udp_sockets,omitempty"`
-	Load1                   float64                `protobuf:"fixed64,11,opt,name=load1,proto3" json:"load1,omitempty"`
-	Load5                   float64                `protobuf:"fixed64,12,opt,name=load5,proto3" json:"load5,omitempty"`
-	Load15                  float64                `protobuf:"fixed64,13,opt,name=load15,proto3" json:"load15,omitempty"`
-	CpuReady                bool                   `protobuf:"varint,14,opt,name=cpu_ready,json=cpuReady,proto3" json:"cpu_ready,omitempty"`
-	MemoryReady             bool                   `protobuf:"varint,15,opt,name=memory_ready,json=memoryReady,proto3" json:"memory_ready,omitempty"`
-	DiskReady               bool                   `protobuf:"varint,16,opt,name=disk_ready,json=diskReady,proto3" json:"disk_ready,omitempty"`
-	NetworkReady            bool                   `protobuf:"varint,17,opt,name=network_ready,json=networkReady,proto3" json:"network_ready,omitempty"`
-	ConnectionsReady        bool                   `protobuf:"varint,18,opt,name=connections_ready,json=connectionsReady,proto3" json:"connections_ready,omitempty"`
-	LoadReady               bool                   `protobuf:"varint,19,opt,name=load_ready,json=loadReady,proto3" json:"load_ready,omitempty"`
-	UptimeSeconds           int64                  `protobuf:"varint,20,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
-	UptimeReady             bool                   `protobuf:"varint,21,opt,name=uptime_ready,json=uptimeReady,proto3" json:"uptime_ready,omitempty"`
-	DiskReadBytesPerSecond  float64                `protobuf:"fixed64,22,opt,name=disk_read_bytes_per_second,json=diskReadBytesPerSecond,proto3" json:"disk_read_bytes_per_second,omitempty"`
-	DiskWriteBytesPerSecond float64                `protobuf:"fixed64,23,opt,name=disk_write_bytes_per_second,json=diskWriteBytesPerSecond,proto3" json:"disk_write_bytes_per_second,omitempty"`
-	DiskIoReady             bool                   `protobuf:"varint,24,opt,name=disk_io_ready,json=diskIoReady,proto3" json:"disk_io_ready,omitempty"`
-	DiskDevice              string                 `protobuf:"bytes,25,opt,name=disk_device,json=diskDevice,proto3" json:"disk_device,omitempty"`
-	BootId                  string                 `protobuf:"bytes,26,opt,name=boot_id,json=bootId,proto3" json:"boot_id,omitempty"`
-	NetworkCounters         []*InterfaceTraffic    `protobuf:"bytes,27,rep,name=network_counters,json=networkCounters,proto3" json:"network_counters,omitempty"`
-	NetworkCountersReady    bool                   `protobuf:"varint,28,opt,name=network_counters_ready,json=networkCountersReady,proto3" json:"network_counters_ready,omitempty"`
-	Arch                    string                 `protobuf:"bytes,29,opt,name=arch,proto3" json:"arch,omitempty"`
-	Platform                string                 `protobuf:"bytes,30,opt,name=platform,proto3" json:"platform,omitempty"`
-	Kernel                  string                 `protobuf:"bytes,31,opt,name=kernel,proto3" json:"kernel,omitempty"`
-	CpuCores                int32                  `protobuf:"varint,32,opt,name=cpu_cores,json=cpuCores,proto3" json:"cpu_cores,omitempty"`
-	ProcessCount            int64                  `protobuf:"varint,33,opt,name=process_count,json=processCount,proto3" json:"process_count,omitempty"`
-	SwapTotal               int64                  `protobuf:"varint,34,opt,name=swap_total,json=swapTotal,proto3" json:"swap_total,omitempty"`
-	SwapUsed                int64                  `protobuf:"varint,35,opt,name=swap_used,json=swapUsed,proto3" json:"swap_used,omitempty"`
-	SystemReady             bool                   `protobuf:"varint,36,opt,name=system_ready,json=systemReady,proto3" json:"system_ready,omitempty"`
-	CpuModel                string                 `protobuf:"bytes,37,opt,name=cpu_model,json=cpuModel,proto3" json:"cpu_model,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	SampledAt   int64                  `protobuf:"varint,1,opt,name=sampled_at,json=sampledAt,proto3" json:"sampled_at,omitempty"`
+	CpuPercent  float64                `protobuf:"fixed64,2,opt,name=cpu_percent,json=cpuPercent,proto3" json:"cpu_percent,omitempty"`
+	MemoryTotal int64                  `protobuf:"varint,3,opt,name=memory_total,json=memoryTotal,proto3" json:"memory_total,omitempty"`
+	MemoryUsed  int64                  `protobuf:"varint,4,opt,name=memory_used,json=memoryUsed,proto3" json:"memory_used,omitempty"`
+	DiskTotal   int64                  `protobuf:"varint,5,opt,name=disk_total,json=diskTotal,proto3" json:"disk_total,omitempty"`
+	DiskUsed    int64                  `protobuf:"varint,6,opt,name=disk_used,json=diskUsed,proto3" json:"disk_used,omitempty"`
+	// Interface rates for each direction: rx_mbps is download (the interfaces in
+	// probe_rx_interfaces, usually the public NIC), tx_mbps upload
+	// (probe_tx_interfaces, usually the internal NIC).
+	RxMbps                  float64             `protobuf:"fixed64,7,opt,name=rx_mbps,json=rxMbps,proto3" json:"rx_mbps,omitempty"`
+	TxMbps                  float64             `protobuf:"fixed64,8,opt,name=tx_mbps,json=txMbps,proto3" json:"tx_mbps,omitempty"`
+	TcpConnections          int64               `protobuf:"varint,9,opt,name=tcp_connections,json=tcpConnections,proto3" json:"tcp_connections,omitempty"`
+	UdpSockets              int64               `protobuf:"varint,10,opt,name=udp_sockets,json=udpSockets,proto3" json:"udp_sockets,omitempty"`
+	Load1                   float64             `protobuf:"fixed64,11,opt,name=load1,proto3" json:"load1,omitempty"`
+	Load5                   float64             `protobuf:"fixed64,12,opt,name=load5,proto3" json:"load5,omitempty"`
+	Load15                  float64             `protobuf:"fixed64,13,opt,name=load15,proto3" json:"load15,omitempty"`
+	CpuReady                bool                `protobuf:"varint,14,opt,name=cpu_ready,json=cpuReady,proto3" json:"cpu_ready,omitempty"`
+	MemoryReady             bool                `protobuf:"varint,15,opt,name=memory_ready,json=memoryReady,proto3" json:"memory_ready,omitempty"`
+	DiskReady               bool                `protobuf:"varint,16,opt,name=disk_ready,json=diskReady,proto3" json:"disk_ready,omitempty"`
+	NetworkReady            bool                `protobuf:"varint,17,opt,name=network_ready,json=networkReady,proto3" json:"network_ready,omitempty"`
+	ConnectionsReady        bool                `protobuf:"varint,18,opt,name=connections_ready,json=connectionsReady,proto3" json:"connections_ready,omitempty"`
+	LoadReady               bool                `protobuf:"varint,19,opt,name=load_ready,json=loadReady,proto3" json:"load_ready,omitempty"`
+	UptimeSeconds           int64               `protobuf:"varint,20,opt,name=uptime_seconds,json=uptimeSeconds,proto3" json:"uptime_seconds,omitempty"`
+	UptimeReady             bool                `protobuf:"varint,21,opt,name=uptime_ready,json=uptimeReady,proto3" json:"uptime_ready,omitempty"`
+	DiskReadBytesPerSecond  float64             `protobuf:"fixed64,22,opt,name=disk_read_bytes_per_second,json=diskReadBytesPerSecond,proto3" json:"disk_read_bytes_per_second,omitempty"`
+	DiskWriteBytesPerSecond float64             `protobuf:"fixed64,23,opt,name=disk_write_bytes_per_second,json=diskWriteBytesPerSecond,proto3" json:"disk_write_bytes_per_second,omitempty"`
+	DiskIoReady             bool                `protobuf:"varint,24,opt,name=disk_io_ready,json=diskIoReady,proto3" json:"disk_io_ready,omitempty"`
+	DiskDevice              string              `protobuf:"bytes,25,opt,name=disk_device,json=diskDevice,proto3" json:"disk_device,omitempty"`
+	BootId                  string              `protobuf:"bytes,26,opt,name=boot_id,json=bootId,proto3" json:"boot_id,omitempty"`
+	NetworkCounters         []*InterfaceTraffic `protobuf:"bytes,27,rep,name=network_counters,json=networkCounters,proto3" json:"network_counters,omitempty"`
+	NetworkCountersReady    bool                `protobuf:"varint,28,opt,name=network_counters_ready,json=networkCountersReady,proto3" json:"network_counters_ready,omitempty"`
+	Arch                    string              `protobuf:"bytes,29,opt,name=arch,proto3" json:"arch,omitempty"`
+	Platform                string              `protobuf:"bytes,30,opt,name=platform,proto3" json:"platform,omitempty"`
+	Kernel                  string              `protobuf:"bytes,31,opt,name=kernel,proto3" json:"kernel,omitempty"`
+	CpuCores                int32               `protobuf:"varint,32,opt,name=cpu_cores,json=cpuCores,proto3" json:"cpu_cores,omitempty"`
+	ProcessCount            int64               `protobuf:"varint,33,opt,name=process_count,json=processCount,proto3" json:"process_count,omitempty"`
+	SwapTotal               int64               `protobuf:"varint,34,opt,name=swap_total,json=swapTotal,proto3" json:"swap_total,omitempty"`
+	SwapUsed                int64               `protobuf:"varint,35,opt,name=swap_used,json=swapUsed,proto3" json:"swap_used,omitempty"`
+	SystemReady             bool                `protobuf:"varint,36,opt,name=system_ready,json=systemReady,proto3" json:"system_ready,omitempty"`
+	CpuModel                string              `protobuf:"bytes,37,opt,name=cpu_model,json=cpuModel,proto3" json:"cpu_model,omitempty"`
 	// Payload this Agent has relayed since it started counting: upload is what
 	// clients sent toward their targets, download what came back to them. An
 	// exit server counts the traffic its ingress servers relay through it.
@@ -4230,7 +4253,7 @@ const file_api_control_proto_rawDesc = "" +
 	"generation\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"\xda\v\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\xba\f\n" +
 	"\n" +
 	"NodeConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1f\n" +
@@ -4268,7 +4291,9 @@ const file_api_control_proto_rawDesc = "" +
 	"\x0ebrutal_enabled\x18\x1e \x01(\bR\rbrutalEnabled\x129\n" +
 	"\x19client_tcp_brutal_enabled\x18\x1f \x01(\bR\x16clientTcpBrutalEnabled\x12(\n" +
 	"\x03mux\x18  \x01(\v2\x16.nekopass.v1.MuxConfigR\x03mux\x122\n" +
-	"\x15proxy_nyanpass_compat\x18! \x01(\bR\x13proxyNyanpassCompat\"\x98\x04\n" +
+	"\x15proxy_nyanpass_compat\x18! \x01(\bR\x13proxyNyanpassCompat\x12.\n" +
+	"\x13probe_rx_interfaces\x18\" \x03(\tR\x11probeRxInterfaces\x12.\n" +
+	"\x13probe_tx_interfaces\x18# \x03(\tR\x11probeTxInterfaces\"\x98\x04\n" +
 	"\x10IPRecoveryConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1e\n" +
 	"\n" +
