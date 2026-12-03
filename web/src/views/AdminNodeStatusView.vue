@@ -222,7 +222,7 @@ function clearAll() {
                 <el-button size="small" :aria-label="`下移节点 ${group.node.name}`" :disabled="index === groups.length - 1" @click="moveNode(group.node.id, groups[index + 1].node.id)">下移</el-button>
               </el-button-group>
             </div>
-            <el-dropdown trigger="click" placement="bottom-end" :persistent="false" :disabled="busy === group.node.id">
+            <!-- <el-dropdown trigger="click" placement="bottom-end" :persistent="false" :disabled="busy === group.node.id">
               <el-button class="status-more" circle :aria-label="`${group.node.name}的更多操作`" title="更多操作" :loading="busy === group.node.id">
                 <span v-if="busy !== group.node.id" aria-hidden="true">⋯</span>
               </el-button>
@@ -234,7 +234,7 @@ function clearAll() {
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
-            </el-dropdown>
+            </el-dropdown> -->
           </div>
         </div>
         <Transition name="status-collapse">
