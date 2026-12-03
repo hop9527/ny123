@@ -13,27 +13,29 @@ import (
 	pb "github.com/nekopass/nekopass/internal/protocol"
 )
 
-func TestDashboardHourlySplitsPreserveBytesAndBoundStorage(t *testing.T) {
+func TestDashboardRateSplitsPreserveBytesAndBoundStorage(t *testing.T) {
 	end := time.Date(2026, 11, 10, 0, 0, 5, 0, probeLocation)
-	parts := splitDashboardHours(end.Add(-10*time.Second), end, 101, 203)
-	if len(parts) != 2 || parts[0].RX != 50 || parts[1].RX != 51 || parts[0].TX != 101 || parts[1].TX != 102 || parts[0].ObservedNS != int64(5*time.Second) {
-		t.Fatal(parts)
-	}
-	parts = splitDashboardHours(end.Add(-time.Second), end, math.MaxInt64, math.MaxInt64)
-	if len(parts) != 1 || parts[0].RX != math.MaxInt64 {
-		t.Fatal("large counters overflowed", parts)
-	}
-	parts = splitDashboardHours(end.Add(-40*24*time.Hour), end, 10000000, 20000000)
-	if len(parts) > 48 || len(parts) == 0 {
-		t.Fatal("unbounded hourly retention", len(parts))
-	}
-	for _, p := range parts {
-		if p.RX < 0 || p.TX < 0 || p.ObservedNS <= 0 || p.ObservedNS > int64(time.Hour) {
-			t.Fatal("invalid bucket", p)
+	for _, resolution := range [...]trafficResolution{hourlyTraffic, minuteTraffic} {
+		parts := resolution.split(end.Add(-10*time.Second), end, 101, 203)
+		if len(parts) != 2 || parts[0].RX != 50 || parts[1].RX != 51 || parts[0].TX != 101 || parts[1].TX != 102 || parts[0].ObservedNS != int64(5*time.Second) {
+			t.Fatal(parts)
 		}
-	}
-	if len(splitDashboardHours(end, end, 1, 1)) != 0 {
-		t.Fatal("zero duration manufactured a rate")
+		parts = resolution.split(end.Add(-time.Second), end, math.MaxInt64, math.MaxInt64)
+		if len(parts) != 1 || parts[0].RX != math.MaxInt64 {
+			t.Fatal("large counters overflowed", parts)
+		}
+		parts = resolution.split(end.Add(-40*24*time.Hour), end, 10000000, 20000000)
+		if len(parts) != resolution.retain || !parts[0].At.Equal(resolution.oldest(end)) {
+			t.Fatal("unexpected retention", resolution, len(parts))
+		}
+		for _, p := range parts {
+			if p.RX < 0 || p.TX < 0 || p.ObservedNS <= 0 || p.ObservedNS > int64(resolution.width) {
+				t.Fatal("invalid bucket", p)
+			}
+		}
+		if len(resolution.split(end, end, 1, 1)) != 0 {
+			t.Fatal("zero duration manufactured a rate")
+		}
 	}
 }
 
@@ -260,6 +262,88 @@ func TestAdminDashboardAuthorizationMoneyAndDurableTraffic(t *testing.T) {
 	apply(now.Add(time.Second))
 	if err := f.p.QueryRow(ctx, "SELECT sum(observed_ns)::bigint FROM node_probe_traffic_hourly WHERE node_id=$1", node).Scan(&observed); err != nil || observed != int64(6*time.Second) {
 		t.Fatal("probe replay duplicated hourly coverage", observed, err)
+	}
+}
+
+func TestDashboardMinuteForwardedTraffic(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+	base := time.Now().Truncate(time.Minute).Add(-10 * time.Minute)
+	node := func() int64 {
+		t.Helper()
+		var id int64
+		if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,probe_interval_seconds) VALUES($1,$2,5) RETURNING id", Secret(), Secret()).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = f.p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", id) })
+		return id
+	}
+	report := func(id int64, at time.Time, epoch, age, up, down int64) {
+		t.Helper()
+		tr, err := f.p.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tr.Rollback(ctx)
+		p := &pb.Probe{SampledAt: at.Unix(), ForwardedReady: true, ForwardedEpoch: epoch,
+			ForwardedSeconds: age, ForwardedUploadBytes: up, ForwardedDownloadBytes: down}
+		if err = acceptProbe(ctx, tr, id, p, at); err != nil {
+			t.Fatal(err)
+		}
+		if err = tr.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := node(), node()
+	report(a, base.Add(-3*time.Hour), 1, 5, 100, 200)
+	report(a, base, 1, 10805, 1000, 2000)
+	report(b, base.Add(time.Second), 2, 7200, 500, 250)
+	var n int
+	if err := f.p.QueryRow(ctx, "SELECT count(*) FROM node_probe_traffic_minute WHERE node_id IN ($1,$2)", a, b).Scan(&n); err != nil || n != 0 {
+		t.Fatal("stale retained minutes or fabricated outage history", n, err)
+	}
+	var total int64
+	if err := f.p.QueryRow(ctx, "SELECT total_bytes::bigint FROM node_probe_traffic_totals WHERE server_id=$1", a).Scan(&total); err != nil || total != 3000 {
+		t.Fatal("outage interrupted cumulative accounting", total, err)
+	}
+	report(a, base.Add(5*time.Second), 1, 10810, 5001000, 10002000)
+	report(a, base.Add(5*time.Second), 1, 10810, 5001000, 10002000) // Replay.
+	report(a, base.Add(10*time.Second), 3, 10, 1250000, 2500000)    // Overlapping session.
+	report(b, base.Add(11*time.Second), 2, 7210, 5000500, 2500250)
+	report(b, base.Add(2*time.Minute), 2, 7319, 5000500, 2500250) // Gap.
+	report(b, base.Add(2*time.Minute+time.Second), 2, 7320, 5000500, 2500250)
+	// A retained bucket older than the dashboard's 60-minute window.
+	if _, err := f.p.Exec(ctx, "INSERT INTO node_probe_traffic_minute(node_id,bucket_at,observed_ns) VALUES($1,$2,1)", a, base.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	w := f.request(f.admin, "admin/dashboard?range=1h", "GET", nil)
+	securityStatus(t, w, 200)
+	var d dashboardResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Range != "1h" || d.Unit != "mbps" || len(d.Traffic) > 60 {
+		t.Fatal("unexpected minute response", d.Range, d.Unit, len(d.Traffic))
+	}
+	end := d.Generated.Truncate(time.Minute)
+	points := make(map[int64]dashboardTrafficPoint)
+	var last int64
+	for _, p := range d.Traffic {
+		if p.At%60 != 0 || p.At <= last || p.At < end.Add(-59*time.Minute).Unix() || p.At > end.Unix() {
+			t.Fatal("out-of-window or unordered minute", p.At, end)
+		}
+		last, points[p.At] = p.At, p
+	}
+	active := points[base.Unix()]
+	if active.RX == nil || active.TX == nil || *active.RX != 12 || *active.TX != 9 {
+		t.Fatal("expected sum of server rates using distinct observation times", active)
+	}
+	if _, ok := points[base.Add(time.Minute).Unix()]; ok {
+		t.Fatal("offline minute produced a rate")
+	}
+	idle := points[base.Add(2*time.Minute).Unix()]
+	if idle.RX == nil || idle.TX == nil || *idle.RX != 0 || *idle.TX != 0 {
+		t.Fatal("observed idle minute did not return zero", idle)
 	}
 }
 

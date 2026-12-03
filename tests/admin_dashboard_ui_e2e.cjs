@@ -89,17 +89,19 @@ async function checkHoverLines(page, traffic, dark) {
   function dashboard(range){
    const now=Date.now(),at=Math.floor(now/1000),day=Math.floor((at+28800)/86400)*86400-28800;
    const metrics={sampled_at:at,cpu_ready:true,cpu_percent:18.4,memory_ready:true,memory_total:4*1024**3,memory_used:2*1024**3,disk_ready:true,disk_total:40*1024**3,disk_used:10*1024**3,network_ready:true,rx_mbps:7,tx_mbps:9,forwarded_ready:true,forwarded_download_mbps:.25,forwarded_upload_mbps:1500,uptime_ready:true,uptime_seconds:12*86400};
-   const hourly=range==='24h';
-   const length=hourly?25:range==='7d'?7:30;
-   const last=hourly?Math.floor(at/3600)*3600:day;
+   const rate=range==='1h'||range==='24h';
+   const step=range==='1h'?60:range==='24h'?3600:86400;
+   const length={ '1h':60, '24h':25, '7d':7, '30d':30 }[range];
+   const last=rate?Math.floor(at/step)*step:day;
    const traffic=Array.from({length},(_,i)=>{
-    const timestamp=last-(length-1-i)*(hourly?3600:86400);
-    if(!hourly)return {at:timestamp,rx:i===0?512*1024:(i+1)*1024**3,tx:(i+2)*1024**3};
+    const timestamp=last-(length-1-i)*step;
+    if(!rate)return {at:timestamp,rx:i===0?512*1024:(i+1)*1024**3,tx:(i+2)*1024**3};
+    if(range==='1h')return {at:timestamp,rx:.5+i,tx:2250+i};
     if(i===0)return {at:timestamp,rx:.25,tx:1500};
     if(i===2)return {at:timestamp,rx:null,tx:0};
     return {at:timestamp,rx:200+i*15+Math.sin(i)*90,tx:100+i*9+Math.sin(i)*40};
    });
-   return {generated_at:new Date(now+revision).toISOString(),timezone:'Asia/Shanghai',range,unit:range==='24h'?'mbps':'bytes',stats:{users:1284+revision,new_users:12,nodes:20,enabled_nodes:20,online_nodes:18,offline_nodes:2,rules:312,connections:8642,recharge_cents:128000,recharge_orders:24,waiting_tickets:empty?0:3,high_tickets:empty?0:1,medium_tickets:empty?0:1,low_tickets:empty?0:1,today_rx:864*1024**3,today_tx:1.02*1024**4,traffic_ready:!empty},traffic:empty?[]:traffic,nodes:empty?[]:['香港 01','香港 02','东京 01','新加坡 01','洛杉矶 01'].map((name,i)=>({id:i+1,name,enabled:true,online:i!==1,metrics:i===1?null:{...metrics,cpu_percent:18+i*9},history:Array.from({length:20},(_,j)=>({at:at-100+j*5,cpu:15+i*9+j/4+Math.sin(j)*3,memory:50+i+j/6,disk:25,disk_read:0,disk_write:0}))})),orders:empty?[]:[['recharge',10000,'paid'],['purchase',6000,'paid'],['renewal',12000,'paid'],['recharge',20000,'pending']].map((v,i)=>({id:i+1,order_no:'R-fixture-'+i,user_id:1024-i,username:'用户 #'+(1024-i),kind:v[0],amount_cents:v[1],status:v[2],created_at:new Date(now-i*3600000).toISOString()})),host:{...metrics,cpu_percent:12.6,memory_total:2*1024**3,memory_used:834*1024**2}};
+   return {generated_at:new Date(now+revision).toISOString(),timezone:'Asia/Shanghai',range,unit:rate?'mbps':'bytes',stats:{users:1284+revision,new_users:12,nodes:20,enabled_nodes:20,online_nodes:18,offline_nodes:2,rules:312,connections:8642,recharge_cents:128000,recharge_orders:24,waiting_tickets:empty?0:3,high_tickets:empty?0:1,medium_tickets:empty?0:1,low_tickets:empty?0:1,today_rx:864*1024**3,today_tx:1.02*1024**4,traffic_ready:!empty},traffic:empty?[]:traffic,nodes:empty?[]:['香港 01','香港 02','东京 01','新加坡 01','洛杉矶 01'].map((name,i)=>({id:i+1,name,enabled:true,online:i!==1,metrics:i===1?null:{...metrics,cpu_percent:18+i*9},history:Array.from({length:20},(_,j)=>({at:at-100+j*5,cpu:15+i*9+j/4+Math.sin(j)*3,memory:50+i+j/6,disk:25,disk_read:0,disk_write:0}))})),orders:empty?[]:[['recharge',10000,'paid'],['purchase',6000,'paid'],['renewal',12000,'paid'],['recharge',20000,'pending']].map((v,i)=>({id:i+1,order_no:'R-fixture-'+i,user_id:1024-i,username:'用户 #'+(1024-i),kind:v[0],amount_cents:v[1],status:v[2],created_at:new Date(now-i*3600000).toISOString()})),host:{...metrics,cpu_percent:12.6,memory_total:2*1024**3,memory_used:834*1024**2}};
   }
   await page.route('**/api/v1/**',async route=>{
    const url=new URL(route.request().url()),endpoint=url.pathname;requests.push(url.pathname+url.search);
@@ -123,6 +125,9 @@ async function checkHoverLines(page, traffic, dark) {
   const recharge=new URL(await page.getByTestId('dashboard-recharge').getAttribute('href'),base);assert.equal(recharge.searchParams.get('time_field'),'paid');assert.ok(recharge.searchParams.has('from'));
   assert.equal(await page.locator('.sidebar-pending-count').innerText(),'3');
   const traffic=page.getByTestId('dashboard-traffic-chart');
+  const periods=page.getByRole('group',{name:'流量时间范围'});
+  assert.deepEqual(await periods.getByRole('button').allTextContents(), ['近1小时','24 小时','7 天','30 天']);
+  assert.equal(await periods.getByRole('button',{name:'24 小时'}).getAttribute('aria-pressed'),'true');
   const plot=traffic.getByRole('img',{name:/全网上传下载流量趋势/});
   await plot.locator('svg path').first().waitFor({state:'attached'});
   assert.ok(await plot.getAttribute('_echarts_instance_'),'traffic chart uses ECharts');
@@ -148,6 +153,16 @@ async function checkHoverLines(page, traffic, dark) {
   await plot.press('ArrowLeft');await tooltip.getByText('290.73 Mbps',{exact:true}).waitFor();
   await plot.press('ArrowLeft');await tooltip.getByText('250.00 kbps',{exact:true}).waitFor();
   await plot.press('Escape');await tooltip.waitFor({state:'hidden'});
+  const lastHour = periods.getByRole('button',{name:'近1小时',exact:true});
+  await lastHour.click();
+  await traffic.getByText(/每分钟平均速率/).waitFor();
+  await page.waitForFunction(()=>!document.querySelector('.dashboard-chart-empty'));
+  assert.equal(await lastHour.getAttribute('aria-pressed'),'true');
+  await plot.focus();await plot.press('ArrowRight');
+  await tooltip.getByText('500.00 kbps',{exact:true}).waitFor();
+  await tooltip.getByText('2.25 Gbps',{exact:true}).waitFor();
+  await plot.press('ArrowRight');await tooltip.getByText('1.50 Mbps',{exact:true}).waitFor();
+  await plot.press('Escape');
   await page.getByRole('button',{name:'7 天',exact:true}).click();await traffic.getByText(/每日累计流量/).waitFor();
   await page.waitForFunction(()=>!document.querySelector('.dashboard-chart-empty'));
   await plot.locator('svg text').filter({hasText:/GiB$/}).first().waitFor();
@@ -158,9 +173,9 @@ async function checkHoverLines(page, traffic, dark) {
     page.getByRole('button',{name,exact:true}).click(),
    ]);
   }
-  assert.deepEqual(ranges,['24h','7d','30d','24h'],'each range change loads its data once');assert.equal(maxActive,1);
+  assert.deepEqual(ranges,['24h','1h','7d','30d','24h'],'each range change loads its data once');assert.equal(maxActive,1);
   revision=1;await page.getByRole('button',{name:'刷新',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-testid="dashboard-users"]')?.textContent.includes('1,285'));
-  assert.deepEqual(ranges,['24h','7d','30d','24h','24h'],'manual refresh reloads the selected range once');
+  assert.deepEqual(ranges,['24h','1h','7d','30d','24h','24h'],'manual refresh reloads the selected range once');
   const tickets=page.getByTestId('dashboard-tickets');
   assert.equal(await tickets.locator('.dashboard-count').innerText(),'3');
   assert.equal(await tickets.getByText('离线节点',{exact:true}).count(),0);

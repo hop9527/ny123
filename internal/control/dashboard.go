@@ -12,23 +12,34 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-type dashboardHour struct {
+type trafficResolution struct {
+	table  string
+	width  time.Duration
+	retain int
+}
+
+var (
+	hourlyTraffic = trafficResolution{"node_probe_traffic_hourly", time.Hour, 48}
+	minuteTraffic = trafficResolution{"node_probe_traffic_minute", time.Minute, 120}
+)
+
+func (r trafficResolution) oldest(end time.Time) time.Time {
+	return end.Truncate(r.width).Add(-time.Duration(r.retain-1) * r.width)
+}
+
+type dashboardBucket struct {
 	At                 time.Time
 	RX, TX, ObservedNS int64
 }
 
-// Hourly rates retain at most 48 buckets per node. Missing periods stay missing;
-// old daily totals are never expanded into an invented hourly traffic pattern.
-func splitDashboardHours(start, end time.Time, rx, tx int64) []dashboardHour {
+// Split a counter delta across its observed time, discarding the portion
+// older than the retention window. Cumulative rounding preserves byte totals.
+func (r trafficResolution) split(start, end time.Time, rx, tx int64) []dashboardBucket {
 	if !end.After(start) {
 		return nil
 	}
 	total := end.Sub(start)
-	hour := start.Truncate(time.Hour)
-	cutoff := end.Truncate(time.Hour).Add(-47 * time.Hour)
-	if hour.Before(cutoff) {
-		hour = cutoff
-	}
+	first := maxTime(start.Truncate(r.width), r.oldest(end))
 	proportion := func(n int64, d time.Duration) int64 {
 		if d <= 0 {
 			return 0
@@ -40,14 +51,12 @@ func splitDashboardHours(start, end time.Time, rx, tx int64) []dashboardHour {
 		v, _ := bits.Div64(hi, lo, uint64(total))
 		return int64(v)
 	}
-	result := []dashboardHour{}
-	for hour.Before(end) {
-		next := hour.Add(time.Hour)
-		left, right := maxTime(start, hour), minTime(end, next)
+	var result []dashboardBucket
+	for at := first; at.Before(end); at = at.Add(r.width) {
+		left, right := maxTime(start, at), minTime(end, at.Add(r.width))
 		if right.After(left) {
-			result = append(result, dashboardHour{hour, proportion(rx, right.Sub(start)) - proportion(rx, left.Sub(start)), proportion(tx, right.Sub(start)) - proportion(tx, left.Sub(start)), int64(right.Sub(left))})
+			result = append(result, dashboardBucket{at, proportion(rx, right.Sub(start)) - proportion(rx, left.Sub(start)), proportion(tx, right.Sub(start)) - proportion(tx, left.Sub(start)), int64(right.Sub(left))})
 		}
-		hour = next
 	}
 	return result
 }
@@ -126,8 +135,8 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 	if period == "" {
 		period = "24h"
 	}
-	if period != "24h" && period != "7d" && period != "30d" {
-		fail(w, 400, "时间范围须为 24h、7d 或 30d")
+	if period != "1h" && period != "24h" && period != "7d" && period != "30d" {
+		fail(w, 400, "时间范围须为 1h、24h、7d 或 30d")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -166,8 +175,15 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var rows pgx.Rows
-	if period == "24h" {
-		rows, err = tx.Query(ctx, `SELECT bucket_at,sum(rx_bytes::numeric*8000/observed_ns)::double precision,sum(tx_bytes::numeric*8000/observed_ns)::double precision FROM node_probe_traffic_hourly WHERE bucket_at>=$1 AND bucket_at<=$2 GROUP BY bucket_at ORDER BY bucket_at LIMIT 25`, now.Truncate(time.Hour).Add(-24*time.Hour), now)
+	if period == "1h" || period == "24h" {
+		resolution, count := hourlyTraffic, 25
+		if period == "1h" {
+			resolution, count = minuteTraffic, 60
+		}
+		end := now.Truncate(resolution.width)
+		start := end.Add(-time.Duration(count-1) * resolution.width)
+		rows, err = tx.Query(ctx, `SELECT bucket_at,sum(rx_bytes::numeric*8000/observed_ns)::double precision,sum(tx_bytes::numeric*8000/observed_ns)::double precision
+ FROM `+resolution.table+` WHERE bucket_at BETWEEN $1 AND $2 GROUP BY bucket_at ORDER BY bucket_at LIMIT $3`, start, end, count)
 	} else {
 		days := 7
 		if period == "30d" {
@@ -223,7 +239,7 @@ func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request) {
 		n.History = []probeHistoryPoint{}
 		if n.Online {
 			var p pb.Probe
-			if received != nil && !received.After(now) && now.Sub(*received) <= time.Duration(max(20, interval*2))*time.Second && json.Unmarshal(raw, &p) == nil {
+			if received != nil && !received.After(now) && now.Sub(*received) <= probeFreshness(interval) && json.Unmarshal(raw, &p) == nil {
 				n.Metrics = dashboardPublicProbe(&p)
 			}
 			if err = json.Unmarshal(history, &n.History); err != nil {

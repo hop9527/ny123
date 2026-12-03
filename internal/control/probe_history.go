@@ -91,13 +91,18 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
+func probeFreshness(interval int) time.Duration {
+	return time.Duration(max(20, 2*interval)) * time.Second
+}
+
 func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now time.Time) error {
 	// PostgreSQL timestamps retain microseconds. Use that same precision on
 	// both ends of the durable interval so repeated samples cannot add drift.
 	now = now.Truncate(time.Microsecond)
 	var previous []byte
 	var owner int64
-	if err := tx.QueryRow(ctx, "SELECT probe,COALESCE(parent_node_id,id) FROM nodes WHERE id=$1 FOR UPDATE", node).Scan(&previous, &owner); err != nil {
+	var interval int
+	if err := tx.QueryRow(ctx, "SELECT probe,COALESCE(parent_node_id,id),probe_interval_seconds FROM nodes WHERE id=$1 FOR UPDATE", node).Scan(&previous, &owner, &interval); err != nil {
 		return err
 	}
 	p = proto.Clone(p).(*pb.Probe)
@@ -114,7 +119,7 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 		return nil
 	}
 	if p.ForwardedReady {
-		if err := countForwarded(ctx, tx, node, owner, p, now); err != nil {
+		if err := countForwarded(ctx, tx, node, owner, p, now, probeFreshness(interval)); err != nil {
 			return err
 		}
 	}
@@ -158,8 +163,12 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, "DELETE FROM node_probe_traffic_hourly WHERE node_id=$1 AND bucket_at<$2", node, now.Truncate(time.Hour).Add(-47*time.Hour))
-	return err
+	for _, resolution := range [...]trafficResolution{hourlyTraffic, minuteTraffic} {
+		if _, err = tx.Exec(ctx, "DELETE FROM "+resolution.table+" WHERE node_id=$1 AND bucket_at<$2", node, resolution.oldest(now)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // forwardedSessions is how many counting sessions of a server keep their
@@ -169,10 +178,10 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 const forwardedSessions = 8
 
 // countForwarded adds the traffic a server forwarded since its counting
-// session last reported to the server's daily, hourly and lifetime totals.
+// session last reported to the server's traffic history and lifetime total.
 // Upload is stored as tx_bytes and download as rx_bytes: the columns keep the
 // direction the pages show as ↑ and ↓.
-func countForwarded(ctx context.Context, tx pgx.Tx, node, owner int64, p *pb.Probe, now time.Time) error {
+func countForwarded(ctx context.Context, tx pgx.Tx, node, owner int64, p *pb.Probe, now time.Time, maxMinuteGap time.Duration) error {
 	var upload, download int64
 	var start time.Time
 	err := tx.QueryRow(ctx, "SELECT upload_bytes,download_bytes,received_at FROM node_traffic_counters WHERE node_id=$1 AND epoch=$2", node, p.ForwardedEpoch).Scan(&upload, &download, &start)
@@ -232,18 +241,28 @@ func countForwarded(ctx context.Context, tx pgx.Tx, node, owner int64, p *pb.Pro
 			return err
 		}
 	}
-	for _, hour := range splitDashboardHours(start, now, down, up) {
-		// An hour nobody has measured yet takes this report's whole share of
-		// it; a measured one gains only the time after the latest report.
-		left, right := maxTime(start, hour.At), minTime(now, hour.At.Add(time.Hour))
-		unseen := max(0, right.Sub(maxTime(left, observedFrom)))
-		_, err = tx.Exec(ctx, `INSERT INTO node_probe_traffic_hourly(node_id,bucket_at,rx_bytes,tx_bytes,observed_ns) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(node_id,bucket_at) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_hourly.rx_bytes::numeric+excluded.rx_bytes)::bigint,tx_bytes=LEAST(9223372036854775807::numeric,node_probe_traffic_hourly.tx_bytes::numeric+excluded.tx_bytes)::bigint,observed_ns=LEAST(3600000000000,node_probe_traffic_hourly.observed_ns+$6)`, node, hour.At, hour.RX, hour.TX, hour.ObservedNS, int64(unseen))
-		if err != nil {
-			return err
+	var batch pgx.Batch
+	for _, resolution := range [...]trafficResolution{hourlyTraffic, minuteTraffic} {
+		// A cumulative counter spanning a reporting outage has no reliable
+		// minute-level rate. The next timely delta resumes minute observations.
+		if resolution.width == time.Minute && now.Sub(start) > maxMinuteGap {
+			continue
+		}
+		for _, bucket := range resolution.split(start, now, down, up) {
+			// A new bucket takes the whole interval. An existing one gains
+			// only the time after the last report from any session.
+			left, right := maxTime(start, bucket.At), minTime(now, bucket.At.Add(resolution.width))
+			unseen := max(0, right.Sub(maxTime(left, observedFrom)))
+			batch.Queue(`INSERT INTO `+resolution.table+` AS t(node_id,bucket_at,rx_bytes,tx_bytes,observed_ns) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT(node_id,bucket_at) DO UPDATE SET rx_bytes=LEAST(9223372036854775807::numeric,t.rx_bytes::numeric+excluded.rx_bytes)::bigint,
+ tx_bytes=LEAST(9223372036854775807::numeric,t.tx_bytes::numeric+excluded.tx_bytes)::bigint,observed_ns=LEAST($6::bigint,t.observed_ns+$7)`,
+				node, bucket.At, bucket.RX, bucket.TX, bucket.ObservedNS, int64(resolution.width), int64(unseen))
 		}
 	}
-	return nil
+	if batch.Len() == 0 {
+		return nil
+	}
+	return tx.SendBatch(ctx, &batch).Close()
 }
 
 type probeHistoryPoint struct {

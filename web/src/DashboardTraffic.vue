@@ -5,9 +5,10 @@ import EChart from './EChart.vue'
 import { bytes } from './api'
 import { bandwidthText } from './node-status'
 import { darkTheme } from './site'
-import { trafficBuckets, type DashboardPeriod, type TrafficPoint } from './dashboard-chart'
+import { dashboardPeriods, trafficBuckets, type DashboardPeriod, type TrafficPoint } from './dashboard-chart'
 
-const props = defineProps<{ points: TrafficPoint[]; period: DashboardPeriod; unit: 'mbps' | 'bytes'; at: number }>()
+const props = defineProps<{ points: TrafficPoint[]; period: DashboardPeriod; at: number }>()
+const range = computed(() => dashboardPeriods[props.period])
 const chart = ref<InstanceType<typeof EChart>>()
 const selected = ref<number | null>(null)
 const buckets = computed(() => trafficBuckets(props.points, props.period, props.at))
@@ -29,12 +30,12 @@ const focusText = computed(() => {
 })
 function time(at: number, full = false) {
   const ms = at * 1000
-  if (props.period !== '24h') return date.format(ms)
+  if (range.value.unit === 'bytes') return date.format(ms)
   return full ? date.format(ms) + ' ' + clock.format(ms) : clock.format(ms)
 }
 function amount(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '暂无采样'
-  return props.unit === 'bytes' ? bytes(value) : bandwidthText(value)
+  return range.value.unit === 'bytes' ? bytes(value) : bandwidthText(value)
 }
 
 const option = computed<EChartsOption>(() => ({
@@ -42,10 +43,10 @@ const option = computed<EChartsOption>(() => ({
   legend: { bottom: 0 },
   xAxis: {
     type: 'category', boundaryGap: false, data: buckets.value.map(point => time(point.at, true)),
-    axisLabel: { hideOverlap: true, formatter: value => props.period === '24h' ? value.slice(-5) : value },
+    axisLabel: { hideOverlap: true, formatter: value => range.value.unit === 'mbps' ? value.slice(-5) : value },
   },
   yAxis: {
-    type: 'value', min: 0, minInterval: props.unit === 'bytes' ? 1 : undefined,
+    type: 'value', min: 0, minInterval: range.value.unit === 'bytes' ? 1 : undefined,
     axisLabel: { formatter: amount },
   },
   tooltip: {
@@ -84,7 +85,7 @@ function key(event: KeyboardEvent) {
       <span v-if="!measured.length" class="dashboard-chart-empty">等待流量采样</span>
       <span class="sr-only" aria-live="polite">{{ focusText }}</span>
     </div>
-    <small class="dashboard-chart-caption">{{ period === '24h' ? '小时采样平均速率' : '每日累计流量' }} · UTC+8</small>
+    <small class="dashboard-chart-caption">{{ range.caption }} · UTC+8</small>
   </div>
 </template>
 

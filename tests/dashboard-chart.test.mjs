@@ -28,6 +28,22 @@ test('traffic series keep missing hours distinct from measured idle zeroes', () 
   assert.ok(days.every(point => point.rx === null && point.tx === null))
 })
 
+test('the last hour contains 60 minute buckets including the current minute across midnight', () => {
+  const now = Date.parse('2026-11-10T16:03:45.600Z') / 1000
+  const end = Date.parse('2026-11-10T16:03:00Z') / 1000
+  const start = end - 59 * 60
+  assert.deepEqual(dashboardDomain('1h', now), { start, end, step: 60 })
+  const series = trafficBuckets([
+    { at: start - 60, rx: 9, tx: 9 },
+    { at: start, rx: 1, tx: 2 },
+    { at: end, rx: 0, tx: 4 },
+  ], '1h', now)
+  assert.equal(series.length, 60)
+  assert.deepEqual(series[0], { at: start, rx: 1, tx: 2 })
+  assert.deepEqual(series.at(-2), { at: end - 60, rx: null, tx: null })
+  assert.deepEqual(series.at(-1), { at: end, rx: 0, tx: 4 })
+})
+
 test('spark lines retain gaps and reserve a readable scale for flat and percentage series', () => {
   assert.deepEqual(sparkSamples([Infinity, -1, null]), { samples: [null, null, null], min: 0, max: 1 })
   assert.deepEqual(sparkSamples([0, 0]), { samples: [0, 0], min: -1, max: 1 })

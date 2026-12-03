@@ -1,10 +1,18 @@
-export type DashboardPeriod = '24h' | '7d' | '30d'
+export const dashboardPeriods = {
+  '1h':  { label: '近1小时', step: 60, count: 60, unit: 'mbps', caption: '每分钟平均速率' },
+  '24h': { label: '24 小时', step: 3600, count: 25, unit: 'mbps', caption: '小时采样平均速率' },
+  '7d':  { label: '7 天', step: 86400, count: 7, unit: 'bytes', caption: '每日累计流量' },
+  '30d': { label: '30 天', step: 86400, count: 30, unit: 'bytes', caption: '每日累计流量' },
+} as const
+
+export type DashboardPeriod = keyof typeof dashboardPeriods
 export type TrafficPoint = { at: number; rx: number | null; tx: number | null }
 
 export function dashboardDomain(period: DashboardPeriod, now: number) {
-  const step = period === '24h' ? 3600 : 86400
-  const end = period === '24h' ? Math.floor(now / step) * step : Math.floor((now + 28800) / step) * step - 28800
-  return { start: end - (period === '24h' ? 24 : period === '7d' ? 6 : 29) * step, end, step }
+  const { step, count } = dashboardPeriods[period]
+  const utc8 = 8 * 3600
+  const end = Math.floor((now + utc8) / step) * step - utc8
+  return { start: end - (count - 1) * step, end, step }
 }
 
 function sample(value: number | null | undefined) {
