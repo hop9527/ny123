@@ -10,6 +10,37 @@ const server=http.createServer((req,res)=>{
  res.setHeader('Content-Type',({'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css','.svg':'image/svg+xml'})[path.extname(file)]||'application/octet-stream');fs.createReadStream(file).pipe(res);
 });
 
+async function checkHoverLines(page, traffic) {
+ const plot=traffic.getByRole('img',{name:/全网上传下载流量趋势/});
+ const tooltip=traffic.locator('.dashboard-chart-tooltip');
+ const colors=await traffic.locator('.dashboard-chart-legend i').evaluateAll(icons=>icons.map(icon=>getComputedStyle(icon).backgroundColor));
+ assert.equal(colors.length,2);
+ const lines=await plot.evaluate((host,colors)=>colors.map(color=>{
+  const path=[...host.querySelectorAll('svg path')].find(el=>getComputedStyle(el).stroke===color && el.getAttribute('d')?.includes('L'));
+  if(!path)throw new Error('Missing traffic line for '+color);
+  const point=path.getPointAtLength(path.getTotalLength()*.45).matrixTransform(path.getScreenCTM());
+  return {shape:path.getAttribute('d'),x:point.x,y:point.y};
+ }),colors);
+ async function strokes(){
+  return plot.evaluate(async(host,lines)=>{
+   await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+   const paths=[...host.querySelectorAll('svg path')];
+   return lines.map(line=>{
+    const path=paths.find(el=>el.getAttribute('d')===line.shape);
+    return path && getComputedStyle(path).stroke;
+   });
+  },lines);
+ }
+ for(const line of lines){
+  await page.mouse.move(line.x,line.y);
+  await tooltip.waitFor();
+  assert.deepEqual(await strokes(),colors,'both traffic lines stay visible on pointer hover');
+  await page.mouse.move(0,0);
+  await tooltip.waitFor({state:'hidden'});
+  assert.deepEqual(await strokes(),colors,'both traffic lines keep their colors when the pointer leaves');
+ }
+}
+
 (async()=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let browser;
  try{
@@ -47,6 +78,7 @@ const server=http.createServer((req,res)=>{
   assert.ok(await plot.getAttribute('_echarts_instance_'),'traffic chart uses ECharts');
   assert.equal(await page.locator('.dashboard-stats .dashboard-spark[_echarts_instance_] svg').count(),4);
   assert.equal(await page.locator('.dashboard-resource .dashboard-spark[_echarts_instance_] svg').count(),8);
+  await checkHoverLines(page,traffic);
   await plot.focus();await plot.press('ArrowRight');
   const tooltip=traffic.locator('.dashboard-chart-tooltip');
   await tooltip.getByText('200 Mbps',{exact:true}).waitFor();
@@ -68,7 +100,7 @@ const server=http.createServer((req,res)=>{
   for(const [priority,label]of [['high','高优先级'],['medium','中优先级'],['low','低优先级']])assert.ok((await tickets.getByRole('link',{name:new RegExp(label)}).getAttribute('href')).includes('priority='+priority));
   const output=path.resolve(__dirname,'../.local/dashboard-preview');fs.mkdirSync(output,{recursive:true});
   await page.screenshot({path:path.join(output,'desktop-dark.png'),fullPage:true});
-  await page.getByRole('button',{name:'切换浅色模式'}).click();await page.waitForTimeout(220);await page.screenshot({path:path.join(output,'desktop-light.png'),fullPage:true});
+  await page.getByRole('button',{name:'切换浅色模式'}).click();await page.waitForTimeout(220);await checkHoverLines(page,traffic);await page.screenshot({path:path.join(output,'desktop-light.png'),fullPage:true});
   await page.setViewportSize({width:390,height:1080});await page.waitForFunction(()=>document.querySelector('.sidebar').getBoundingClientRect().right<=1);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'mobile page overflow');await page.screenshot({path:path.join(output,'mobile.png'),fullPage:true});
   await page.setViewportSize({width:320,height:1080});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'small mobile page overflow');
   await page.setViewportSize({width:1440,height:1000});

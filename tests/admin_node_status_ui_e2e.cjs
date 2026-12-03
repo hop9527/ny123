@@ -179,6 +179,7 @@ async function main() {
   try {
     const {page, state, errors} = await openPage(browser);
     const hk = section(page, '香港出口'), tokyo = section(page, '东京入口');
+    const nodeNames = () => page.locator('section.status-node .status-toggle').allTextContents();
     await hk.locator('article.status-card').first().waitFor();
     const primaryCard = hk.locator('article[data-server-id="10"]');
     const cardColors = [
@@ -233,6 +234,12 @@ async function main() {
     assert.equal(await hkToggle.getAttribute('aria-expanded'), 'false');
     await hkBody.waitFor({state: 'hidden'});
     assert.equal(await hkBody.getAttribute('data-height-transition'), 'collapse');
+    assert.ok(await hk.getByRole('button', {name: '上移节点 香港出口'}).isDisabled());
+    await hk.getByRole('button', {name: '下移节点 香港出口'}).press('Enter');
+    assert.deepEqual(await nodeNames(), ['东京入口', '香港出口']);
+    assert.ok(await hk.getByRole('button', {name: '下移节点 香港出口'}).isDisabled());
+    assert.equal(await hkToggle.getAttribute('aria-expanded'), 'false', 'a group stays collapsed when moved');
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.sort')), null, 'server sorting is independent');
     const [firstHK, secondHK, offlineHK, disabledHK] = state.nodes[0].servers;
     firstHK.metrics.tx_mbps = 8.25;
     delete firstHK.metrics.rx_mbps;
@@ -267,11 +274,23 @@ async function main() {
     // The node filter.
     await choose(page, '按节点筛选', '东京入口');
     await hk.waitFor({state: 'detached'});
+    assert.equal(await tokyo.getByRole('group', {name: '东京入口 的节点排序'}).count(), 0);
     await page.getByText('共 2 个服务器，1 个在线').waitFor();
     // Weights only matter on exit nodes.
     assert.equal(await tokyo.getByRole('button', {name: /的权重/}).count(), 0);
     await choose(page, '按节点筛选', '所有分组');
     await hk.waitFor();
+    assert.deepEqual(await nodeNames(), ['东京入口', '香港出口']);
+    await hk.locator('.node-grip').dragTo(tokyo.locator('.status-node-head'));
+    assert.deepEqual(await nodeNames(), ['香港出口', '东京入口']);
+    await tokyo.getByRole('button', {name: '上移节点 东京入口'}).click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.nodeOrder')), '[12,10]');
+    state.nodes.unshift({id: 91, name: '新增节点', enabled: true, servers: []});
+    const added = section(page, '新增节点');
+    await added.waitFor();
+    assert.deepEqual(await nodeNames(), ['东京入口', '香港出口', '新增节点']);
+    state.nodes = state.nodes.filter(n => n.id !== 91);
+    await added.waitFor({state: 'detached'});
 
     // Terminals: a new-tab link when ready, the reason otherwise.
     const terminal = hk.getByRole('link', {name: '打开 hk-edge-1 的终端'});
@@ -405,6 +424,7 @@ async function main() {
     await page.reload();
     await table.waitFor();
     assert.deepEqual(await rows(), [24, 23, 10, 22]);
+    assert.deepEqual(await nodeNames(), ['东京入口', '香港出口'], 'server reordering and reload preserve the node order');
 
     // Deleting offline servers, one and then all of a node.
     // The dialogs say that a server whose Agent still runs joins again.
@@ -478,6 +498,9 @@ async function main() {
     assert.equal(new Set(lefts).size, 1, 'cards are not stacked in one column');
     // Cards follow the manual order and can be moved as well.
     assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22]);
+    await hk.getByRole('button', {name: '上移节点 香港出口'}).click();
+    assert.deepEqual(await nodeNames(), ['香港出口', '东京入口']);
+    await hk.getByRole('button', {name: '下移节点 香港出口'}).click();
     await hk.getByRole('button', {name: '下移 hk-edge-1'}).click();
     await until(async () => JSON.stringify(await idsOf(hk.locator('article.status-card'))) === '[22,10]', 'card moved down');
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[22,10]}');
@@ -488,6 +511,7 @@ async function main() {
     await settings.getByRole('button', {name: '清除本地偏好'}).click();
     await confirm(page, '清除本地偏好', '清除');
     await hk.locator('article[data-server-id="22"] .status-card-title strong').filter({hasText: 'hk-edge-2'}).waitFor();
+    assert.deepEqual(await nodeNames(), ['香港出口', '东京入口']);
     assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('nekopass.status.'))), []);
     assert.deepEqual(errors, []);
 

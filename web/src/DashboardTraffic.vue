@@ -63,6 +63,8 @@ const option = computed<EChartsOption>(() => ({
     name: line.name, type: 'line', data: buckets.value.map(point => point[line.key]), connectNulls: false,
     symbol: 'circle', showAllSymbol: true, symbolSize: 4,
     lineStyle: { color: line.color, width: 2 }, itemStyle: { color: line.color }, areaStyle: { color: line.color, opacity: 0.09 },
+    // ECharts cannot derive its default highlight color from a CSS variable.
+    emphasis: { lineStyle: { color: line.color }, itemStyle: { color: line.color }, areaStyle: { color: line.color } },
   })),
 }))
 

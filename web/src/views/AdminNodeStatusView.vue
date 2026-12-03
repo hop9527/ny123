@@ -11,7 +11,7 @@ import NodeStatusInfoDialog from '../NodeStatusInfoDialog.vue'
 import NodeStatusSettingsDialog from '../NodeStatusSettingsDialog.vue'
 import { useStatusFeed } from '../node-status-feed'
 import { useServerActions } from '../node-status-actions'
-import { clearPrefs, loadPrefs, moveServer, num, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, sortLabels, sortServers, useReorder, type StatusRow, type TitleMode } from '../node-status'
+import { clearPrefs, inSavedOrder, loadPrefs, moveItem, num, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, sortLabels, sortServers, useReorder, type StatusRow, type TitleMode } from '../node-status'
 
 // Servers of every node, like nyanpass' probe page: cards or a table, a node
 // filter, sorting, local notes and per-server actions. Preferences stay in
@@ -62,7 +62,8 @@ function summarizeServers(servers: StatusServer[]) {
 
 // A saved filter for a node that no longer exists shows all nodes.
 watch(nodes, list => { if (prefs.node && !list.some(n => n.id === prefs.node)) prefs.node = 0 })
-const groups = computed(() => (prefs.node ? nodes.value.filter(n => n.id === prefs.node) : nodes.value).map(node => ({
+const orderedNodes = computed(() => inSavedOrder(nodes.value, prefs.nodeOrder))
+const groups = computed(() => orderedNodes.value.filter(node => !prefs.node || node.id === prefs.node).map(node => ({
   node, summary: summarizeServers(node.servers), rows: sortServers(node.servers, prefs.sort, prefs.desc, prefs.order[node.id]).map(row),
 })))
 const totals = computed(() => {
@@ -93,10 +94,19 @@ function toggle(id: number) {
 function move(nodeID: number, from: number, to: number) {
   const group = groups.value.find(g => g.node.id === nodeID)
   if (!group || to < 0 || to >= group.rows.length) return
-  prefs.order = { ...prefs.order, [nodeID]: moveServer(group.rows.map(r => r.server), from, to) }
+  prefs.order = { ...prefs.order, [nodeID]: moveItem(group.rows.map(r => r.server), from, to) }
   prefs.sort = 'manual'
 }
 const drag = useReorder(move)
+
+function moveNode(fromID: number, toID: number) {
+  if (prefs.node) return
+  const current = orderedNodes.value
+  const from = current.findIndex(n => n.id === fromID), to = current.findIndex(n => n.id === toID)
+  if (from >= 0 && to >= 0 && from !== to) prefs.nodeOrder = moveItem(current, from, to)
+}
+// Group drags use their own scope and stable node IDs, even across a live refresh.
+const nodeDrag = useReorder((_, fromID, toID) => moveNode(fromID, toID))
 
 const actions = useServerActions(() => feed.refresh(), title)
 const busy = actions.busy
@@ -158,7 +168,7 @@ function clearAll() {
         <div class="status-controls">
           <el-select v-model="prefs.node" class="status-filter" aria-label="按节点筛选">
             <el-option :value="0" label="所有分组" />
-            <el-option v-for="n in nodes" :key="n.id" :value="n.id" :label="n.name" />
+            <el-option v-for="n in orderedNodes" :key="n.id" :value="n.id" :label="n.name" />
           </el-select>
           <el-radio-group v-model="prefs.view" aria-label="显示方式">
             <el-radio-button value="cards">卡片</el-radio-button>
@@ -174,7 +184,8 @@ function clearAll() {
       </header>
       <p class="status-summary">共 {{ totals.all }} 个服务器，{{ totals.online }} 个在线<span v-if="error" class="danger" role="alert"> · {{ error }}</span></p>
       <el-empty v-if="loaded && !nodes.length" description="尚未添加节点" />
-      <section v-for="group in groups" :key="group.node.id" class="surface status-node" :aria-label="group.node.name">
+      <section v-for="(group, index) in groups" :key="group.node.id" class="surface status-node" :aria-label="group.node.name"
+        @dragover="nodeDrag.over(0, $event)" @drop="nodeDrag.drop(0, group.node.id, $event)">
         <div class="status-node-head">
           <div class="status-node-title">
             <div class="status-node-identity">
@@ -197,6 +208,14 @@ function clearAll() {
             </div>
           </div>
           <div class="status-node-actions">
+            <div v-if="groups.length > 1" class="status-node-order" role="group" :aria-label="`${group.node.name} 的节点排序`">
+              <span class="node-grip" title="拖动调整节点顺序" draggable="true" aria-hidden="true"
+                @dragstart="nodeDrag.start(0, group.node.id, $event)" @dragend="nodeDrag.end()">⠿</span>
+              <el-button-group>
+                <el-button size="small" :aria-label="`上移节点 ${group.node.name}`" :disabled="index === 0" @click="moveNode(group.node.id, groups[index - 1].node.id)">上移</el-button>
+                <el-button size="small" :aria-label="`下移节点 ${group.node.name}`" :disabled="index === groups.length - 1" @click="moveNode(group.node.id, groups[index + 1].node.id)">下移</el-button>
+              </el-button-group>
+            </div>
             <el-button size="small" :loading="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-button>
             <el-button v-if="deletable(group.node)" size="small" type="danger" plain :disabled="busy === group.node.id" @click="actions.removeOffline(group.node)">删除已停用/离线服务器（{{ deletable(group.node) }}）</el-button>
           </div>
@@ -242,6 +261,9 @@ function clearAll() {
 .status-node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
 .status-node-title, .status-node-identity, .status-node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .status-node-actions :deep(.el-button + .el-button) { margin-inline-start: 0; }
+.status-node-order { display: inline-flex; align-items: center; gap: 3px; }
+.node-grip { padding: 2px 4px; color: var(--el-text-color-secondary); cursor: grab; user-select: none; font-size: 18px; line-height: 1; }
+.node-grip:active { cursor: grabbing; }
 .status-node-title { column-gap: 20px; max-width: 100%; }
 .status-node-title h2 { margin: 0; min-width: 0; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
 .status-node-title .subtle { font-size: 12px; }

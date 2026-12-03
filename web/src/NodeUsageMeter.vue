@@ -5,7 +5,7 @@ import { level, num, percentOf } from './node-status'
 import { capacity } from './node-status-units'
 
 const props = defineProps<{
-  server: StatusServer
+  server: Pick<StatusServer, 'enabled' | 'online' | 'metrics'> & { cpu_cores?: number }
   kind: 'cpu' | 'memory' | 'disk' | 'swap'
   showLabel?: boolean
 }>()

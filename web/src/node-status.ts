@@ -27,6 +27,7 @@ export type StatusPrefs = {
   title: TitleMode
   foreground: number
   background: number
+  nodeOrder: number[] // manual order of node groups
   order: Record<string, number[]> // manual order of server IDs per node
   notes: Record<string, string> // per server ID
 }
@@ -62,6 +63,7 @@ const isNote = (v: unknown): v is string => typeof v === 'string' && v.trim() !=
 
 export function loadPrefs(): StatusPrefs {
   const node = Number(read('node'))
+  const nodeOrder = readJSON('nodeOrder')
   return {
     view: choice<ViewMode>(read('view'), viewLabels, 'cards'),
     node: Number.isSafeInteger(node) && node > 0 ? node : 0,
@@ -70,6 +72,7 @@ export function loadPrefs(): StatusPrefs {
     title: choice<TitleMode>(read('title'), titleLabels, 'name'),
     foreground: interval(read('foreground'), intervalLimits.foreground),
     background: interval(read('background'), intervalLimits.background),
+    nodeOrder: isOrder(nodeOrder) ? nodeOrder : [],
     order: record(readJSON('order'), isOrder),
     notes: record(readJSON('notes'), isNote),
   }
@@ -83,7 +86,7 @@ function encode(value: StatusPrefs[keyof StatusPrefs]) {
 export type PrefsSnapshot = Record<keyof StatusPrefs, string | null>
 
 export function snapshotPrefs(p: StatusPrefs): PrefsSnapshot {
-  const defaults: StatusPrefs = { view: 'cards', node: 0, sort: 'default', desc: false, title: 'name', order: {}, notes: {},
+  const defaults: StatusPrefs = { view: 'cards', node: 0, sort: 'default', desc: false, title: 'name', nodeOrder: [], order: {}, notes: {},
     foreground: intervalLimits.foreground.fallback, background: intervalLimits.background.fallback }
   const out = {} as PrefsSnapshot
   for (const key of Object.keys(defaults) as (keyof StatusPrefs)[]) {
@@ -162,17 +165,20 @@ function bootKey(s: StatusServer) {
 
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 
+// Keep the incoming order for any IDs added since the last manual move.
+export function inSavedOrder<T extends { id: number }>(items: T[], order: number[]): T[] {
+  if (!order.length) return items.slice()
+  const rank = new Map(order.map((id, index) => [id, index]))
+  return items.slice().sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length))
+}
+
 // sortServers orders one node's servers. Default is the panel's order (the
 // original server first); manual follows the saved order with new servers
 // last; the others place servers without the value last in both directions.
 export function sortServers(servers: StatusServer[], mode: SortMode, desc: boolean, order: number[] = []): StatusServer[] {
+  if (mode === 'manual') return inSavedOrder(servers, order)
   const list = servers.map((server, index) => ({ server, index }))
   if (mode === 'default') return (desc ? list.reverse() : list).map(e => e.server)
-  if (mode === 'manual') {
-    const rank = new Map(order.map((id, i) => [id, i]))
-    const at = (id: number) => rank.get(id) ?? order.length
-    return list.sort((a, b) => at(a.server.id) - at(b.server.id) || a.index - b.index).map(e => e.server)
-  }
   const key = (s: StatusServer): number | string | undefined =>
     mode === 'hostname' ? s.hostname || s.name : mode === 'ipv4' ? ipv4Key(s.reported_ipv4) : mode === 'ipv6' ? ipv6Key(s.reported_ipv6) : bootKey(s)
   return list.sort((a, b) => {
@@ -185,9 +191,8 @@ export function sortServers(servers: StatusServer[], mode: SortMode, desc: boole
   }).map(e => e.server)
 }
 
-// moveServer returns the manual order after moving the server at index from
-// to index to in the list as shown.
-export function moveServer(shown: StatusServer[], from: number, to: number): number[] {
+// Move one node or server in the list as shown and return the new ID order.
+export function moveItem(shown: { id: number }[], from: number, to: number): number[] {
   const ids = shown.map(s => s.id)
   if (from < 0 || from >= ids.length || to < 0 || to >= ids.length) return ids
   const [id] = ids.splice(from, 1)

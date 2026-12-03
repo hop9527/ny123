@@ -79,7 +79,48 @@ const server=http.createServer((req,res)=>{
   await page.waitForFunction(()=>document.querySelector('.sidebar').getBoundingClientRect().right<=1);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'mobile overflow');
   await card.screenshot({path:path.resolve(__dirname,'../.local/probe-ui/mobile.png')});
+
+  const layouts=page.getByRole('radiogroup',{name:'显示方式'});
+  const requestedBeforeSwitch=historyRequests;
+  await layouts.getByText('表格',{exact:true}).click();
+  const tables=page.locator('.probe-group .probe-table.el-table');
+  assert.equal(await tables.count(),2,'one table per node group');
+  const table=tables.first();
+  const rows=table.locator('.el-table__body-wrapper tr.el-table__row');
+  assert.equal(await rows.count(),8);
+  assert.equal(await tables.nth(1).locator('.el-table__body-wrapper tr.el-table__row').count(),1,'same node in two groups');
+  const online=rows.filter({hasText:'探针测试节点'}),offline=rows.filter({hasText:'其他节点6'});
+  assert.equal(await online.getByRole('meter',{name:'CPU',exact:true}).getAttribute('aria-valuenow'),'72');
+  for(const value of ['18.75','12.5','3.00 GiB','2.00 GiB']) assert.ok((await online.innerText()).includes(value),value);
+  const columns=await table.locator('.el-table__header-wrapper th:not(.gutter)').allTextContents();
+  assert.equal((await offline.locator('td').nth(columns.indexOf('CPU')).innerText()).trim(),'—','offline CPU');
+  cpu=86;
+  await online.locator('[role="meter"][aria-label="CPU"][aria-valuenow="86"]').waitFor();
+  const details=online.getByRole('button',{name:'查看 探针测试节点 详情'});
+  await details.click();
+  const dialog=page.getByRole('dialog',{name:'节点详情',exact:true});
+  await dialog.getByText('86.00%',{exact:true}).waitFor();
+  for(const kind of ['cpu','memory','disk','io']) await dialog.getByTestId('probe-chart-'+kind).locator('[_echarts_instance_] svg').waitFor();
+  assert.equal(historyRequests,requestedBeforeSwitch,'views and details share the same history');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  for(const width of [390,320]){
+   await page.setViewportSize({width,height:900});
+   await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);
+   const pinned=await table.evaluate(async t=>{
+    const w=t.querySelector('.el-table__body-wrapper .el-scrollbar__wrap'),cell=w.querySelector('tbody .el-table-fixed-column--right');
+    const frame=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    w.scrollLeft=0;await frame();const start=cell.getBoundingClientRect().right;
+    w.scrollLeft=240;await frame();
+    return w.scrollLeft>0&&Math.abs(cell.getBoundingClientRect().right-start)<2&&Math.abs(start-w.getBoundingClientRect().right)<3;
+   });
+   assert.ok(pinned,'mobile detail action stays pinned at '+width);
+  }
+  await page.reload();await tables.first().waitFor();
+  await layouts.getByText('卡片',{exact:true}).click();await card.waitFor();
+  await page.reload();await card.waitFor();
+  assert.equal(await tables.count(),0,'card preference survives reload');
   assert.deepEqual(errors,[]);
-  console.log('PASS inline resource and dual-line disk trends, shared bounded history loading, live updates and mobile layout');
+  console.log('PASS card and table live updates, group rows, chart details, shared history, view persistence and mobile fixed actions');
  }finally{if(browser)await browser.close();await new Promise(resolve=>server.close(resolve))}
 })().catch(e=>{console.error(e);process.exitCode=1});

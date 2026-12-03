@@ -10,7 +10,7 @@ class MemoryStorage {
 const storage = new MemoryStorage()
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
 
-const { clearPrefs, loadPrefs, moveServer, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, sortServers, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
+const { clearPrefs, inSavedOrder, loadPrefs, moveItem, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, sortServers, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
 
 const server = (id, extra = {}) => ({ id, name: `server-${id}`, hostname: '', enabled: true, online: true, bound: true, terminal: false,
   reported_ipv4: '', reported_ipv6: '', peer_ip: '', boot_time: null, ...extra })
@@ -39,9 +39,22 @@ test('sorting keeps servers without the value last in both directions', () => {
 test('manual order follows the saved IDs and puts new servers last', () => {
   const list = [server(1), server(2), server(3), server(4)]
   assert.deepEqual(ids(sortServers(list, 'manual', true, [3, 99, 1])), [3, 1, 2, 4])
-  assert.deepEqual(moveServer(list, 3, 0), [4, 1, 2, 3])
-  assert.deepEqual(moveServer(list, 0, 2), [2, 3, 1, 4])
-  assert.deepEqual(moveServer(list, 0, 9), [1, 2, 3, 4])
+  assert.deepEqual(moveItem(list, 3, 0), [4, 1, 2, 3])
+  assert.deepEqual(moveItem(list, 0, 2), [2, 3, 1, 4])
+  assert.deepEqual(moveItem(list, 0, 9), [1, 2, 3, 4])
+})
+
+test('a saved node order survives inventory changes and is independent of member order', () => {
+  clearPrefs()
+  const nodes = [{ id: 8 }, { id: 40 }, { id: 15 }]
+  const nodeOrder = moveItem(nodes, 2, 0)
+  savePrefs({ ...loadPrefs(), nodeOrder, order: { 15: [37, 15] } })
+  const saved = loadPrefs()
+  assert.deepEqual(saved.order, { 15: [37, 15] })
+  assert.deepEqual(ids(inSavedOrder([{ id: 5 }, { id: 40 }, { id: 15 }, { id: 16 }], saved.nodeOrder)), [15, 40, 5, 16])
+  storage.setItem('nekopass.status.nodeOrder', '[15, "invalid"]')
+  assert.deepEqual(loadPrefs().nodeOrder, [])
+  clearPrefs()
 })
 
 test('titles follow the chosen priority and fall back to the name', () => {
@@ -78,7 +91,7 @@ test('times are shown in UTC+8', () => {
 test('preferences are validated, stored only when changed and cleared completely', () => {
   clearPrefs()
   const defaults = loadPrefs()
-  assert.deepEqual(defaults, { view: 'cards', node: 0, sort: 'default', desc: false, title: 'name', foreground: 2000, background: 10000, order: {}, notes: {} })
+  assert.deepEqual(defaults, { view: 'cards', node: 0, sort: 'default', desc: false, title: 'name', foreground: 2000, background: 10000, nodeOrder: [], order: {}, notes: {} })
   savePrefs(defaults)
   assert.deepEqual(Object.keys(storage), [], 'defaults are not stored')
   savePrefs({ ...defaults, view: 'table', sort: 'manual', desc: true, foreground: 1500, order: { 10: [3, 1] }, notes: { 22: '备用' } })
