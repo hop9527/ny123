@@ -508,6 +508,8 @@ async function main() {
       assert.equal(await icon.getAttribute('title'), direction);
       const svg = icon.locator('svg');
       assert.ok(await svg.isVisible());
+      const {width, height} = await svg.boundingBox();
+      assert.deepEqual([width, height], [12, 12], 'the compact direction icon must not stretch');
       rateIcons.push(await svg.innerHTML());
       assert.equal((await line.innerText()).trim(), value, 'only the numerical rate should be printed');
     }
@@ -589,10 +591,16 @@ async function main() {
     await exitAddresses.getByText('2001:db8::2', {exact: true}).waitFor();
     const fourActions = cell(table, 23, '操作').locator('.status-actions');
     assert.equal(await fourActions.locator('.status-action').count(), 4);
+    const inheritedInk = await fourActions.evaluate(el => getComputedStyle(el).color);
     for (const button of await fourActions.getByRole('button').all()) {
       assert.equal((await button.innerText()).trim(), '');
       assert.ok(await button.locator('svg').isVisible());
       assert.ok((await button.getAttribute('aria-label'))?.includes('hk-edge-3'));
+      if (await button.getAttribute('aria-disabled') !== 'true') {
+        await button.hover();
+        assert.deepEqual(await button.evaluate(el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]),
+          [inheritedInk, 'rgba(0, 0, 0, 0)'], 'active actions use table text color with a clear background');
+      }
     }
     await hoverDetails(fourActions.getByRole('button', {name:/打开.*终端/}), '服务器离线，无法打开终端');
     const weightIcon = fourActions.getByRole('button', {name:/调整.*权重/});

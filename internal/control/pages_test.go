@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestPageRoutesAndSafeReturns(t *testing.T) {
@@ -108,6 +109,22 @@ func TestPublicAppEntry(t *testing.T) {
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/index.html", nil))
 	if w.Code != http.StatusPermanentRedirect || w.Header().Get("Location") != "/" {
 		t.Fatalf("index.html: %d %v", w.Code, w.Header())
+	}
+}
+
+func TestPublicFavicon(t *testing.T) {
+	const icon = "\x00\x00\x01\x00icon"
+	files := fstest.MapFS{"favicon.ico": {Data: []byte(icon)}}
+	handler := New(nil).Handler(WebFiles(files))
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, "/favicon.ico", nil))
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/x-icon" || w.Header().Get("Cache-Control") != "public, no-cache" {
+			t.Fatalf("%s favicon: %d %v", method, w.Code, w.Header())
+		}
+		if method == http.MethodGet && w.Body.String() != icon || method == http.MethodHead && w.Body.Len() != 0 {
+			t.Fatalf("%s favicon: unexpected body %q", method, w.Body.String())
+		}
 	}
 }
 

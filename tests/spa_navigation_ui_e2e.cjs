@@ -22,7 +22,7 @@ const fixtures = {
   'tickets/config': { captcha_mode: 'off' },
   registration: { enabled: true, email_verification: false, captcha_mode: 'off', terms_url: termsURL },
 };
-const contentTypes = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.html': 'text/html; charset=utf-8' };
+const contentTypes = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.html': 'text/html; charset=utf-8' };
 // The simulated earlier build has its own asset URLs and has lost its orders chunk.
 let servePreviousEntry = false;
 const server = http.createServer((req, res) => {
@@ -38,7 +38,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(404);
     return res.end();
   }
-  const file = asset ? path.resolve(dist, '.' + assetPath) : path.join(dist, 'index.html');
+  const file = asset || pathname === '/favicon.ico' ? path.resolve(dist, '.' + assetPath) : path.join(dist, 'index.html');
   if (!file.startsWith(dist + path.sep) || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
     res.writeHead(404);
     return res.end();
@@ -47,7 +47,7 @@ const server = http.createServer((req, res) => {
     'Content-Type': contentTypes[path.extname(file)] || 'application/octet-stream',
     'Cache-Control': asset ? 'public, max-age=31536000, immutable' : 'no-store',
   });
-  if (!asset && servePreviousEntry) {
+  if (path.extname(file) === '.html' && servePreviousEntry) {
     return res.end(fs.readFileSync(file, 'utf8').replaceAll('/assets/', '/previous-assets/'));
   }
   fs.createReadStream(file).pipe(res);
@@ -135,7 +135,11 @@ async function verifyLoginView(browser, base) {
     const favicon = page.locator('link[rel="icon"]');
     const brand = page.getByRole('heading', {level:1,name:'fast_n3'});
     await page.goto(url.href);
-    let loginIcon;
+    const iconURL = base + '/favicon.ico';
+    const iconFile = await context.request.get(iconURL);
+    assert.equal(iconFile.status(), 200);
+    assert.deepEqual([...(await iconFile.body()).subarray(0, 4)], [0, 0, 1, 0]);
+    let loginLogo;
     for (const [width,height,theme] of [[1440,900,'light'],[1440,900,'dark'],[360,740,'light'],[360,740,'dark']]) {
       await page.setViewportSize({width,height});
       await page.getByRole('button',{name:theme==='light'?'切换浅色模式':'切换深色模式'}).click();
@@ -143,10 +147,10 @@ async function verifyLoginView(browser, base) {
       await brand.waitFor();
       await register.waitFor();
       assert.match(await page.title(), /fast_n3/i);
-      loginIcon = await favicon.evaluate(link => link.href);
+      assert.equal(await favicon.evaluate(link => link.href), iconURL);
       const logo = brand.locator('img');
       await logo.evaluate(img => img.decode());
-      assert.equal(await logo.evaluate(img => img.currentSrc), loginIcon);
+      loginLogo = await logo.evaluate(img => img.currentSrc);
       assert.equal(await page.locator('html').evaluate(el => el.classList.contains('dark')), theme === 'dark');
       assert.equal(await username.inputValue(), email);
       assert.equal(await password.getAttribute('type'), 'password');
@@ -169,10 +173,11 @@ async function verifyLoginView(browser, base) {
     }
     await register.click();
     await page.waitForURL(base + '/register');
-    assert.notEqual(await favicon.evaluate(link => link.href), loginIcon, 'register should restore the site icon');
+    assert.equal(await favicon.evaluate(link => link.href), iconURL);
+    assert.equal(await page.locator('.brand-logo--large').evaluate(async img => { await img.decode(); return img.currentSrc; }), loginLogo);
     await page.getByRole('link', {name:'已有账号，返回登录'}).click();
     await page.waitForURL(base + '/login');
-    assert.equal(await favicon.evaluate(link => link.href), loginIcon);
+    assert.equal(await favicon.evaluate(link => link.href), iconURL);
     await page.route('**/api/v1/registration', route => route.fulfill({json:{enabled:false}}));
     await Promise.all([
       page.waitForResponse(res => new URL(res.url()).pathname === '/api/v1/registration'),
@@ -193,6 +198,8 @@ async function verifyLoginView(browser, base) {
     await login.click();
     await page.waitForURL(base + next);
     await page.getByText('已从支付页面返回', {exact:false}).waitFor();
+    assert.equal(await favicon.evaluate(link => link.href), iconURL);
+    assert.equal(await page.locator('.topbar .brand-logo--small').evaluate(async img => { await img.decode(); return img.currentSrc; }), loginLogo);
     assert.deepEqual(requests, [{username:email,password:'fixture-invalid'},{username:email,password:'fixture-valid'}]);
     assert.deepEqual(errors, []);
   } finally {

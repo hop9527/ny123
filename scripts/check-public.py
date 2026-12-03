@@ -29,6 +29,7 @@ EXTENSIONS = {'.go', '.mod', '.sum', '.sql', '.proto', '.yaml', '.yml', '.md', '
 MAX_FILE = 2 * 1024 * 1024
 # Only these reviewed image bytes may be included in the public source archive.
 REVIEWED_IMAGES = {
+    'web/public/favicon.ico': {'c15eb6caf512defaddeb2f86fe0f47211c76e2da51930d36077b2f3efd2c17ae'},
     'web/src/assets/brand/login-tunnel.webp': {'621ae906f25859595516d5ce428b372a4b8b4862a9c62a9b22bc62055fe20552'},
 }
 # Reviewed build-only picomatch fork; keep unknown vendored files blocked.

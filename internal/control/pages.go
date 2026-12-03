@@ -126,6 +126,12 @@ func (s *Server) pages(static http.Handler) http.Handler {
 			static.ServeHTTP(w, r)
 			return
 		}
+		if r.URL.Path == "/favicon.ico" {
+			w.Header().Set("Cache-Control", "public, no-cache")
+			w.Header().Set("Content-Type", "image/x-icon")
+			static.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/version.json" {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json")

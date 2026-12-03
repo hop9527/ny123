@@ -109,7 +109,8 @@ function dropRow(event: DragEvent) {
 .status-grip { cursor: grab; color: var(--muted); padding: 0 4px; user-select: none; }
 .status-rate { display: flex; align-items: center; gap: 6px; line-height: 20px; text-align: left; }
 .rate-direction { display: inline-flex; flex: none; color: var(--el-text-color-regular); }
-.rate-direction .ui-icon { width: 15px; height: 15px; stroke-width: 2; }
+.rate-direction .ui-icon { flex: none; width: 12px; height: 12px; stroke-width: 2; }
 .rate-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
 .status-table :deep(.status-action-cell .cell) { padding-inline: 4px; }
+.status-table :deep(.status-action-cell.is-first-column) { border-inline-start: 0; --el-table-fixed-right-column: none; }
 </style>

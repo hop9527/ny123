@@ -5,15 +5,11 @@ import { ElMessageBox } from 'element-plus'
 import PageShell from './PageShell.vue'
 import { failedPage } from './router'
 import { loginBrand, site } from './site'
-import loginMark from './assets/brand/fast-n3-mark.svg?no-inline'
 
 const route = useRoute()
-const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
-const siteIcon = favicon?.href
 watchEffect(() => {
   const login = route.path === '/login'
   document.title = [route.meta.title, login ? loginBrand : site.name].filter(Boolean).join(' · ')
-  if (favicon && siteIcon) favicon.href = login ? loginMark : siteIcon
 })
 watch(() => route.meta.viewKey, () => ElMessageBox.close())
 function retry() { location.reload() }
