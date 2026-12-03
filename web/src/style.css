@@ -186,7 +186,7 @@ a { color: inherit; text-decoration: none; }
 .el-input-number { border-radius: 12px; overflow: hidden; }
 .el-dialog, .el-message-box { border-radius: 22px; border: 1px solid var(--border); box-shadow: 0 25px 100px #02071150; }
 .el-dialog__headerbtn { border-radius: 50%; }
-.el-overlay { backdrop-filter: blur(4px); }
+.el-overlay:not(.el-modal-dialog) { backdrop-filter: blur(4px); }
 .el-popper.is-light, .el-select-dropdown, .el-dropdown__popper, .el-picker-panel { border-radius: 13px; }
 .el-dropdown-menu { border-radius: 13px; padding: 7px; }
 .el-dropdown-menu__item, .el-select-dropdown__item { border-radius: 7px; }
