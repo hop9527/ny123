@@ -10,35 +10,17 @@ class MemoryStorage {
 const storage = new MemoryStorage()
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
 
-const { clearPrefs, inSavedOrder, loadPrefs, moveItem, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, sortServers, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
+const { clearPrefs, inSavedOrder, loadPrefs, moveItem, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
 
 const server = (id, extra = {}) => ({ id, name: `server-${id}`, hostname: '', enabled: true, online: true, bound: true, terminal: false,
   reported_ipv4: '', reported_ipv6: '', peer_ip: '', boot_time: null, ...extra })
 const ids = list => list.map(s => s.id)
 
-test('sorting keeps servers without the value last in both directions', () => {
-  const list = [
-    server(1, { hostname: 'edge-10', reported_ipv4: '203.0.113.10', reported_ipv6: '2001:db8::10', boot_time: '2026-11-20T00:00:00Z' }),
-    server(2, { hostname: 'edge-9', reported_ipv4: '203.0.113.9', boot_time: '2026-12-01T00:00:00Z' }),
-    server(3, { hostname: 'Edge-1', reported_ipv6: '2001:db8::1' }),
-    server(4, { reported_ipv4: '10.0.0.300', reported_ipv6: '::1' }),
-  ]
-  assert.deepEqual(ids(sortServers(list, 'default', false)), [1, 2, 3, 4])
-  assert.deepEqual(ids(sortServers(list, 'default', true)), [4, 3, 2, 1])
-  assert.deepEqual(ids(sortServers(list, 'ipv4', false)), [2, 1, 3, 4])
-  assert.deepEqual(ids(sortServers(list, 'ipv4', true)), [1, 2, 3, 4])
-  assert.deepEqual(ids(sortServers(list, 'ipv6', false)), [4, 3, 1, 2])
-  assert.deepEqual(ids(sortServers(list, 'ipv6', true)), [1, 3, 4, 2])
-  assert.deepEqual(ids(sortServers(list, 'boot', false)), [1, 2, 3, 4])
-  assert.deepEqual(ids(sortServers(list, 'boot', true)), [2, 1, 3, 4])
-  // Host names compare naturally and fall back to the server name.
-  assert.deepEqual(ids(sortServers(list, 'hostname', false)), [3, 2, 1, 4])
-  assert.deepEqual(ids(list), [1, 2, 3, 4], 'the input order is kept')
-})
-
 test('manual order follows the saved IDs and puts new servers last', () => {
   const list = [server(1), server(2), server(3), server(4)]
-  assert.deepEqual(ids(sortServers(list, 'manual', true, [3, 99, 1])), [3, 1, 2, 4])
+  assert.deepEqual(ids(inSavedOrder(list, [])), [1, 2, 3, 4])
+  assert.deepEqual(ids(inSavedOrder(list, [3, 99, 1])), [3, 1, 2, 4])
+  assert.deepEqual(ids(list), [1, 2, 3, 4], 'the incoming order stays intact')
   assert.deepEqual(moveItem(list, 3, 0), [4, 1, 2, 3])
   assert.deepEqual(moveItem(list, 0, 2), [2, 3, 1, 4])
   assert.deepEqual(moveItem(list, 0, 9), [1, 2, 3, 4])
@@ -91,15 +73,14 @@ test('times are shown in UTC+8', () => {
 test('preferences are validated, stored only when changed and cleared completely', () => {
   clearPrefs()
   const defaults = loadPrefs()
-  assert.deepEqual(defaults, { view: 'cards', node: 0, sort: 'default', desc: false, title: 'name', foreground: 2000, background: 10000, nodeOrder: [], order: {}, notes: {} })
+  assert.deepEqual(defaults, { view: 'cards', node: 0, title: 'name', foreground: 2000, background: 10000, nodeOrder: [], order: {}, notes: {} })
   savePrefs(defaults)
   assert.deepEqual(Object.keys(storage), [], 'defaults are not stored')
-  savePrefs({ ...defaults, view: 'table', sort: 'manual', desc: true, foreground: 1500, order: { 10: [3, 1] }, notes: { 22: '备用' } })
-  assert.deepEqual(Object.keys(storage).sort(), ['nekopass.status.desc', 'nekopass.status.foreground', 'nekopass.status.notes', 'nekopass.status.order', 'nekopass.status.sort', 'nekopass.status.view'])
-  assert.deepEqual(loadPrefs(), { ...defaults, view: 'table', sort: 'manual', desc: true, foreground: 1500, order: { 10: [3, 1] }, notes: { 22: '备用' } })
+  savePrefs({ ...defaults, view: 'table', foreground: 1500, order: { 10: [3, 1] }, notes: { 22: '备用' } })
+  assert.deepEqual(Object.keys(storage).sort(), ['nekopass.status.foreground', 'nekopass.status.notes', 'nekopass.status.order', 'nekopass.status.view'])
+  assert.deepEqual(loadPrefs(), { ...defaults, view: 'table', foreground: 1500, order: { 10: [3, 1] }, notes: { 22: '备用' } })
   // Edited or stale values fall back to the defaults.
   storage.setItem('nekopass.status.view', 'grid')
-  storage.setItem('nekopass.status.sort', '__proto__')
   storage.setItem('nekopass.status.node', '-4')
   storage.setItem('nekopass.status.foreground', '10')
   storage.setItem('nekopass.status.background', '1e9')
@@ -107,17 +88,23 @@ test('preferences are validated, stored only when changed and cleared completely
   storage.setItem('nekopass.status.notes', '{"22":"ok","23":"","24":7}')
   storage.setItem('nekopass.status.title', '{')
   const repaired = loadPrefs()
-  assert.deepEqual(repaired, { ...defaults, desc: true, order: { 12: [5, 6] }, notes: { 22: 'ok' } })
+  assert.deepEqual(repaired, { ...defaults, order: { 12: [5, 6] }, notes: { 22: 'ok' } })
   storage.setItem('unrelated', 'kept')
   clearPrefs()
   assert.deepEqual(Object.keys(storage), ['unrelated'])
 })
 
-test('IPv6 addresses sort by value, not by digit runs', () => {
-  const list = ['2409:8a00::1', '240e:1::1', '2408:8000::1', '2A01:4F8::1', '2400:cb00::1'].map((ip, i) => server(i + 1, { reported_ipv6: ip }))
-  const order = sortServers(list, 'ipv6', false).map(s => s.reported_ipv6)
-  assert.deepEqual(order, ['2400:cb00::1', '2408:8000::1', '2409:8a00::1', '240e:1::1', '2A01:4F8::1'])
-  assert.deepEqual(sortServers(list, 'ipv6', true).map(s => s.reported_ipv6), [...order].reverse())
+test('legacy automatic sort preferences leave saved server order intact', () => {
+  clearPrefs()
+  storage.setItem('nekopass.status.sort', 'hostname')
+  storage.setItem('nekopass.status.desc', '1')
+  storage.setItem('nekopass.status.order', '{"10":[24,10]}')
+  const saved = loadPrefs()
+  assert.equal('sort' in saved || 'desc' in saved, false)
+  assert.deepEqual(ids(inSavedOrder([server(10), server(22), server(24)], saved.order[10])), [24, 10, 22])
+  clearPrefs()
+  assert.equal(storage.getItem('nekopass.status.sort'), null)
+  assert.equal(storage.getItem('nekopass.status.desc'), null)
 })
 
 test('saving in one tab keeps notes and orders saved in another', () => {

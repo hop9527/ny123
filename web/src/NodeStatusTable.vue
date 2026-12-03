@@ -35,7 +35,7 @@ function dropRow(event: DragEvent) {
     @dragover="drag.over(node.id, $event)" @drop="dropRow">
     <el-table-column label="服务器" class-name="status-name" :fixed="compact ? false : 'left'" min-width="152">
       <template #default="{ row }">
-        <NodeStatusCellText :data-server-id="row.server.id" :primary="row.title" :secondary="row.subtitle">
+        <NodeStatusCellText :data-server-id="row.server.id" :primary="row.title">
           <strong>{{ row.title }}</strong>
         </NodeStatusCellText>
       </template>

@@ -5,11 +5,9 @@ import type { StatusServer, StatusUpdate } from './api'
 
 export const prefPrefix = 'nekopass.status.'
 export type ViewMode = 'cards' | 'table'
-export type SortMode = 'default' | 'manual' | 'hostname' | 'ipv4' | 'ipv6' | 'boot'
 export type TitleMode = 'name' | 'hostname' | 'note' | 'ip'
 
 export const viewLabels: Record<ViewMode, string> = { cards: '卡片', table: '表格' }
-export const sortLabels: Record<SortMode, string> = { default: '默认', manual: '手动', hostname: '主机名', ipv4: 'IPv4', ipv6: 'IPv6', boot: '启动时间' }
 export const titleLabels: Record<TitleMode, string> = { name: '服务器名称', hostname: '主机名', note: '本地备注', ip: '出口 IP' }
 // Refresh intervals in milliseconds. Foreground: the window has focus;
 // background: visible without focus. A hidden tab does not refresh.
@@ -22,8 +20,6 @@ export const noteLimit = 200
 export type StatusPrefs = {
   view: ViewMode
   node: number // 0: all nodes
-  sort: SortMode
-  desc: boolean
   title: TitleMode
   foreground: number
   background: number
@@ -67,8 +63,6 @@ export function loadPrefs(): StatusPrefs {
   return {
     view: choice<ViewMode>(read('view'), viewLabels, 'cards'),
     node: Number.isSafeInteger(node) && node > 0 ? node : 0,
-    sort: choice<SortMode>(read('sort'), sortLabels, 'default'),
-    desc: read('desc') === '1',
     title: choice<TitleMode>(read('title'), titleLabels, 'name'),
     foreground: interval(read('foreground'), intervalLimits.foreground),
     background: interval(read('background'), intervalLimits.background),
@@ -79,14 +73,14 @@ export function loadPrefs(): StatusPrefs {
 }
 
 function encode(value: StatusPrefs[keyof StatusPrefs]) {
-  return typeof value === 'object' ? JSON.stringify(value) : typeof value === 'boolean' ? (value ? '1' : '0') : String(value)
+  return typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
 
 // The stored form of each preference; null for a default value.
 export type PrefsSnapshot = Record<keyof StatusPrefs, string | null>
 
 export function snapshotPrefs(p: StatusPrefs): PrefsSnapshot {
-  const defaults: StatusPrefs = { view: 'cards', node: 0, sort: 'default', desc: false, title: 'name', nodeOrder: [], order: {}, notes: {},
+  const defaults: StatusPrefs = { view: 'cards', node: 0, title: 'name', nodeOrder: [], order: {}, notes: {},
     foreground: intervalLimits.foreground.fallback, background: intervalLimits.background.fallback }
   const out = {} as PrefsSnapshot
   for (const key of Object.keys(defaults) as (keyof StatusPrefs)[]) {
@@ -144,51 +138,16 @@ export function serverSubtitle(s: StatusServer, title: string) {
   return s.hostname && s.hostname !== s.name ? s.hostname : ''
 }
 
-function ipv4Key(ip = '') {
-  const parts = ip.split('.')
-  if (parts.length !== 4 || !parts.every(p => /^\d{1,3}$/.test(p) && Number(p) < 256)) return undefined
-  return parts.reduce((n, p) => n * 256 + Number(p), 0)
-}
-
-function ipv6Key(ip = '') {
-  if (!ip.includes(':')) return undefined
-  const [head, tail = ''] = ip.split('::')
-  const left = head ? head.split(':') : [], right = tail ? tail.split(':') : []
-  const groups = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left
-  return groups.length === 8 ? groups.map(g => g.toLowerCase().padStart(4, '0')).join('') : undefined
-}
-
 function bootKey(s: StatusServer) {
   const t = s.boot_time ? Date.parse(s.boot_time) : NaN
   return Number.isNaN(t) ? undefined : t
 }
-
-const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 
 // Keep the incoming order for any IDs added since the last manual move.
 export function inSavedOrder<T extends { id: number }>(items: T[], order: number[]): T[] {
   if (!order.length) return items.slice()
   const rank = new Map(order.map((id, index) => [id, index]))
   return items.slice().sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length))
-}
-
-// sortServers orders one node's servers. Default is the panel's order (the
-// original server first); manual follows the saved order with new servers
-// last; the others place servers without the value last in both directions.
-export function sortServers(servers: StatusServer[], mode: SortMode, desc: boolean, order: number[] = []): StatusServer[] {
-  if (mode === 'manual') return inSavedOrder(servers, order)
-  const list = servers.map((server, index) => ({ server, index }))
-  if (mode === 'default') return (desc ? list.reverse() : list).map(e => e.server)
-  const key = (s: StatusServer): number | string | undefined =>
-    mode === 'hostname' ? s.hostname || s.name : mode === 'ipv4' ? ipv4Key(s.reported_ipv4) : mode === 'ipv6' ? ipv6Key(s.reported_ipv6) : bootKey(s)
-  return list.sort((a, b) => {
-    const x = key(a.server), y = key(b.server)
-    if (x === undefined || y === undefined) return x === y ? a.index - b.index : x === undefined ? 1 : -1
-    // IPv6 keys are fixed-width hex: a numeric collator would read "2a01"
-    // as the number 2 and place it before "2400".
-    const c = typeof x !== 'string' ? x - (y as number) : mode === 'ipv6' ? (x < String(y) ? -1 : x > String(y) ? 1 : 0) : collator.compare(x, String(y))
-    return (desc ? -c : c) || a.index - b.index
-  }).map(e => e.server)
 }
 
 // Move one node or server in the list as shown and return the new ID order.

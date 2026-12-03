@@ -108,7 +108,7 @@ async function mockPanel(context, {socket = true} = {}) {
     ws.onMessage(message => {
       if (message !== 'pull') return;
       state.pulls++;
-      ws.send(JSON.stringify(state.nodes));
+      ws.send(JSON.stringify(state.feedError ? {error: state.feedError} : state.nodes));
     });
   });
   return state;
@@ -116,6 +116,9 @@ async function mockPanel(context, {socket = true} = {}) {
 
 async function openPage(browser, options) {
   const context = await browser.newContext({viewport: {width: 1366, height: 900}});
+  if (options?.preferences) await context.addInitScript(preferences => {
+    for (const [key, value] of Object.entries(preferences)) localStorage.setItem('nekopass.status.' + key, value);
+  }, options.preferences);
   const state = await mockPanel(context, options);
   const page = await context.newPage();
   const errors = [];
@@ -155,9 +158,11 @@ async function bandwidth(node, upload, download) {
 async function usageMeter(container, label, value, level) {
   const meter = container.getByRole('meter', {name: label, exact: true});
   await meter.waitFor();
-  assert.equal(await meter.getAttribute('aria-valuenow'), String(value));
+  const measured = await meter.getAttribute('aria-valuenow');
+  assert.ok(measured !== null && Math.abs(Number(measured) - value) < 1e-8, label + ' meter reading');
   assert.equal(await meter.getAttribute('data-level'), level);
   await meter.getByText(value + '%', {exact: true}).waitFor();
+  assert.ok((await meter.boundingBox()).height >= 26, label + ' meter should be taller than the old 22px track');
   const fill = meter.locator('.usage-fill');
   await until(() => fill.evaluate((bar, percent) => {
     const width = bar.parentElement.getBoundingClientRect().width;
@@ -213,8 +218,12 @@ async function main() {
     // Live data comes over the WebSocket; nothing polls.
     await page.getByRole('status').filter({hasText: '实时连接'}).waitFor();
     assert.ok(state.pulls >= 1 && state.gets === 0, `pulls ${state.pulls}, GETs ${state.gets}`);
-    await page.getByText('共 6 个服务器，3 个在线').waitFor();
-    assert.equal(await hk.getByText('2 / 4 台在线').count(), 1);
+    assert.equal(await page.locator('.status-summary').count(), 0);
+    assert.equal(await page.getByText('共 6 个服务器，3 个在线').count(), 0);
+    const controls = page.locator('.status-controls');
+    assert.equal(await controls.getByRole('combobox', {name: '排序方式'}).count(), 0);
+    assert.equal(await controls.getByRole('button', {name: /^(升序|降序)/}).count(), 0);
+    assert.equal(await controls.getByRole('button', {name: '刷新', exact: true}).count(), 0);
     assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24]);
     await bandwidth(hk, '5 Mbps', '3 Mbps');
     await bandwidth(tokyo, '2.5 Mbps', '1.5 Mbps');
@@ -236,6 +245,12 @@ async function main() {
     await setIntervals(1000);
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.background')), '1000');
     await until(() => state.pulls >= scheduled + 3, 'the shorter interval applied to the scheduled pull', 5000);
+    state.feedError = '节点数据暂时不可用';
+    const feedAlert = page.getByRole('alert').filter({hasText: state.feedError});
+    await feedAlert.waitFor();
+    assert.equal(await hk.locator('article.status-card').count(), 4, 'a feed error preserves the last inventory');
+    state.feedError = '';
+    await feedAlert.waitFor({state: 'hidden'});
 
     // The collapsed title still follows fresh samples. Cached offline, disabled
     // and not-ready rates must not contribute to the sum.
@@ -257,7 +272,7 @@ async function main() {
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口']);
     assert.ok(await hk.getByRole('button', {name: '下移节点 香港出口'}).isDisabled());
     assert.equal(await hkToggle.getAttribute('aria-expanded'), 'false', 'a group stays collapsed when moved');
-    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.sort')), null, 'server sorting is independent');
+    assert.deepEqual(await idsOf(hk.locator('article.status-card')), [10, 22, 23, 24], 'moving a group preserves server order');
     const [firstHK, secondHK, offlineHK, disabledHK] = state.nodes[0].servers;
     firstHK.metrics.tx_mbps = 8.25;
     delete firstHK.metrics.rx_mbps;
@@ -293,7 +308,7 @@ async function main() {
     await choose(page, '按节点筛选', '东京入口');
     await hk.waitFor({state: 'detached'});
     assert.equal(await tokyo.getByRole('group', {name: '东京入口 的节点排序'}).count(), 0);
-    await page.getByText('共 2 个服务器，1 个在线').waitFor();
+    assert.deepEqual(await nodeNames(), ['东京入口']);
     // Weights only matter on exit nodes.
     assert.equal(await tokyo.getByRole('button', {name: /的权重/}).count(), 0);
     await choose(page, '按节点筛选', '所有分组');
@@ -303,10 +318,27 @@ async function main() {
     assert.deepEqual(await nodeNames(), ['香港出口', '东京入口']);
     await tokyo.getByRole('button', {name: '上移节点 东京入口'}).click();
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.nodeOrder')), '[12,10]');
-    state.nodes.unshift({id: 91, name: '新增节点', enabled: true, servers: []});
+    const samples = [[10,35,55], [75,85,95]];
+    state.nodes.unshift({id: 91, name: '新增节点', enabled: true, servers: samples.map(([cpu,memory,disk], i) =>
+      server(91 + i, '颜色样本' + i, {metrics: {...metrics(), cpu_percent: cpu, memory_total: 100, memory_used: memory, disk_total: 100, disk_used: disk}}))});
     const added = section(page, '新增节点');
     await added.waitFor();
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口', '新增节点']);
+    const activeTheme = () => page.locator('html').evaluate(el => el.classList.contains('dark') ? '深色' : '浅色');
+    const palettes = [];
+    for (const nextTheme of ['浅色', '深色']) {
+      const colors = [];
+      for (const [index, readings] of samples.entries()) {
+        const card = added.locator('article.status-card').nth(index);
+        for (const [metric, value] of Object.entries({CPU: readings[0], 内存: readings[1], 磁盘: readings[2]})) {
+          colors.push(await usageMeter(card, metric, value, value > 90 ? 'danger' : value > 80 ? 'warning' : 'normal'));
+        }
+      }
+      assert.equal(new Set(colors.map(c => c.join(','))).size, 6, 'six visible usage colors on ' + await activeTheme());
+      palettes.push(colors);
+      await page.getByRole('button', {name: '切换' + nextTheme + '模式'}).click();
+    }
+    assert.notDeepEqual(palettes[0], palettes[1], 'the resource fills adapt to the active theme');
     state.nodes = state.nodes.filter(n => n.id !== 91);
     await added.waitFor({state: 'detached'});
 
@@ -367,8 +399,17 @@ async function main() {
     await until(() => state.writes.length === 4, 'upgrade request');
     assert.deepEqual(state.writes[3], ['POST', 'admin/nodes/22/update', {version: panelVersion}]);
     await hk.getByRole('button', {name: '升级 hk-edge-2 的节点端'}).filter({hasText: '升级中'}).waitFor();
-    await hk.getByRole('button', {name: '升级所有服务器'}).click();
+    const more = hk.getByRole('button', {name: /更多操作/});
+    const upgradeAll = page.getByRole('menuitem', {name: '升级所有服务器', exact: true});
+    assert.equal(await hk.getByRole('button', {name: '升级所有服务器'}).count(), 0);
+    assert.equal(await upgradeAll.isVisible(), false);
+    await more.click();
+    await upgradeAll.click();
     await page.getByRole('dialog', {name: '升级所有服务器'}).getByText(/1 台服务器.*另有 3 台/).waitFor();
+    await confirm(page, '升级所有服务器', '取消');
+    assert.equal(state.writes.length, 4, 'cancelling a bulk upgrade sends no update');
+    await more.click();
+    await upgradeAll.click();
     await confirm(page, '升级所有服务器', '全部升级');
     await until(() => state.writes.length === 5, 'upgrade of the whole node');
     assert.deepEqual(state.writes[4], ['POST', 'admin/nodes/10/update', {version: panelVersion}]);
@@ -380,7 +421,7 @@ async function main() {
     await page.locator('.el-message').filter({hasText: '服务器离线，请上线后升级'}).waitFor();
     assert.equal(state.writes.length, 5);
 
-    // The table and its sort orders; servers without the value come last.
+    // The table shares the card order and resource colors.
     await page.locator('.el-radio-button').filter({hasText: '表格'}).click();
     const table = hk.locator('.el-table.status-table');
     await table.waitFor();
@@ -430,13 +471,12 @@ async function main() {
     const secondServer = state.nodes[0].servers.find(s => s.id === 22);
     Object.assign(secondServer, {reported_ipv6: longIPv6, hostname: longName});
     const nameCell = cell(table, 22, '服务器');
-    await nameCell.getByText(longName, {exact: true}).waitFor();
     await exitAddresses.getByText(longIPv6, {exact: true}).waitFor();
+    assert.equal((await nameCell.innerText()).trim(), 'hk-edge-2', 'server column contains only the preferred name');
     await atMostTwoLines(nameCell);
     await atMostTwoLines(exitAddresses);
     await hoverDetails(exitAddresses.locator('.status-cell-text'), '203.0.113.2', longIPv6);
-    await hoverDetails(nameCell.locator('.status-cell-text'), 'hk-edge-2', longName);
-    secondServer.name = longName; // No subtitle: one long value may use both lines.
+    secondServer.name = longName;
     await until(async () => await nameCell.locator('strong').textContent() === longName, 'long primary name');
     await atMostTwoLines(nameCell);
     await hoverDetails(nameCell.locator('.status-cell-text'), longName);
@@ -454,28 +494,14 @@ async function main() {
       });
       assert.ok(actionsFit, 'all four actions must fit in two lines at ' + width);
     }
-    await choose(page, '排序方式', '排序：IPv4');
-    await sorted([22, 10, 23, 24], 'IPv4 ascending');
-    await page.getByRole('button', {name: '升序，点击改为降序'}).click();
-    await sorted([10, 22, 23, 24], 'IPv4 descending');
-    await choose(page, '排序方式', '排序：启动时间');
-    await sorted([22, 10, 23, 24], 'latest boot first');
-    await choose(page, '排序方式', '排序：主机名');
-    await sorted([24, 23, 22, 10], 'host names descending');
-    await page.getByRole('button', {name: '降序，点击改为升序'}).click();
-    await choose(page, '排序方式', '排序：IPv6');
-    await sorted([23, 22, 10, 24], 'IPv6 ascending');
-    // Moving a server switches to the manual order, kept in this browser.
-    await hk.getByRole('button', {name: '上移 hk-edge-1'}).click();
-    await sorted([23, 10, 22, 24], 'moved up');
-    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.sort')), 'manual');
-    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[23,10,22,24]}');
-    assert.ok(await page.getByRole('button', {name: /^(升序|降序)，/}).isDisabled());
-    await serverRow(table, 24).locator('.status-grip').dragTo(serverRow(table, 23));
-    await sorted([24, 23, 10, 22], 'dragged to the top');
+    await hk.getByRole('button', {name: '上移 hk-edge-3'}).click();
+    await sorted([10, 23, 22, 24], 'moved up');
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.order')), '{"10":[10,23,22,24]}');
+    await serverRow(table, 24).locator('.status-grip').dragTo(serverRow(table, 10));
+    await sorted([24, 10, 23, 22], 'dragged to the top');
     await page.reload();
     await table.waitFor();
-    assert.deepEqual(await rows(), [24, 23, 10, 22]);
+    assert.deepEqual(await rows(), [24, 10, 23, 22]);
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口'], 'server reordering and reload preserve the node order');
 
     // Deleting offline servers, one and then all of a node.
@@ -484,12 +510,20 @@ async function main() {
     await page.getByRole('dialog', {name: '删除服务器'}).getByText(/hk-edge-3.*作为新服务器重新加入/).waitFor();
     await confirm(page, '删除服务器', '删除');
     await serverRow(table, 23).waitFor({state: 'detached'});
-    await hk.getByRole('button', {name: '删除已停用/离线服务器（1）'}).click();
+    const removeOffline = page.getByRole('menuitem', {name: '删除已停用/离线服务器（1）', exact: true});
+    assert.equal(await removeOffline.isVisible(), false);
+    await more.click();
+    await removeOffline.click();
     await page.getByRole('dialog', {name: '删除已停用或离线的服务器'}).getByText(/hk-edge-4.*作为新服务器重新加入/).waitFor();
     await confirm(page, '删除已停用或离线的服务器', '全部删除');
     await serverRow(table, 24).waitFor({state: 'detached'});
     assert.deepEqual(state.writes.filter(w => w[0] === 'DELETE'), [['DELETE', 'admin/nodes/10/servers/23'], ['DELETE', 'admin/nodes/10/servers/24']]);
-    assert.equal(await hk.getByRole('button', {name: /删除/}).count(), 0);
+    await more.click();
+    await upgradeAll.waitFor();
+    assert.equal(await page.getByRole('menuitem', {name: /删除/}).count(), 0, 'bulk delete is absent when there are no eligible servers');
+    await page.waitForFunction(() => document.activeElement?.closest('[role="menu"]'));
+    await page.keyboard.press('Escape');
+    await upgradeAll.waitFor({state: 'hidden'});
 
     // Details and a note kept only in this browser; the note can title the server.
     await hk.getByRole('button', {name: 'hk-edge-2 的信息与本地备注'}).click();
@@ -507,8 +541,7 @@ async function main() {
     await settings.getByRole('button', {name: '保存', exact: true}).click();
     await settings.waitFor({state: 'hidden'});
     const named = serverRow(table, 22).locator('.status-name');
-    assert.equal(await named.locator('strong').innerText(), '备用线路');
-    assert.equal(await named.locator('small').first().innerText(), 'hk-edge-2');
+    assert.equal((await named.innerText()).trim(), '备用线路');
     assert.equal(await serverRow(table, 10).locator('.status-name strong').innerText(), 'hk-edge-1');
 
     // A hidden tab pulls nothing; it pulls again once visible.
@@ -568,10 +601,12 @@ async function main() {
     assert.deepEqual(errors, []);
 
     // Without the WebSocket the page polls with GET and keeps reconnecting.
-    const fallback = await openPage(browser, {socket: false});
+    const fallback = await openPage(browser, {socket: false, preferences: {sort: 'hostname', desc: '1', order: '{"12":[30,12]}'}});
     const fallbackHK = section(fallback.page, '香港出口');
     await fallbackHK.locator('article.status-card').first().waitFor();
     await fallback.page.getByRole('status').filter({hasText: '轮询刷新'}).waitFor();
+    assert.deepEqual(await idsOf(fallbackHK.locator('article.status-card')), [10,22,23,24], 'legacy sorting does not change the default order');
+    assert.deepEqual(await idsOf(section(fallback.page, '东京入口').locator('article.status-card')), [30,12], 'legacy manual order is still honored');
     const gets = fallback.state.gets;
     assert.ok(gets >= 1 && fallback.state.pulls === 0, `GETs ${gets}, pulls ${fallback.state.pulls}`);
     await until(() => fallback.state.sockets >= 2, 'reconnect attempt');

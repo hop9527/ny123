@@ -11,7 +11,7 @@ import NodeStatusInfoDialog from '../NodeStatusInfoDialog.vue'
 import NodeStatusSettingsDialog from '../NodeStatusSettingsDialog.vue'
 import { useStatusFeed } from '../node-status-feed'
 import { useServerActions } from '../node-status-actions'
-import { clearPrefs, inSavedOrder, loadPrefs, moveItem, num, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, sortLabels, sortServers, useReorder, type StatusRow, type TitleMode } from '../node-status'
+import { clearPrefs, inSavedOrder, loadPrefs, moveItem, num, prefPrefix, savePrefs, serverSubtitle, serverTitle, snapshotPrefs, useReorder, type StatusRow, type TitleMode } from '../node-status'
 
 // Servers of every node, like nyanpass' probe page: cards or a table, a node
 // filter, sorting, local notes and per-server actions. Preferences stay in
@@ -64,14 +64,8 @@ function summarizeServers(servers: StatusServer[]) {
 watch(nodes, list => { if (prefs.node && !list.some(n => n.id === prefs.node)) prefs.node = 0 })
 const orderedNodes = computed(() => inSavedOrder(nodes.value, prefs.nodeOrder))
 const groups = computed(() => orderedNodes.value.filter(node => !prefs.node || node.id === prefs.node).map(node => ({
-  node, summary: summarizeServers(node.servers), rows: sortServers(node.servers, prefs.sort, prefs.desc, prefs.order[node.id]).map(row),
+  node, summary: summarizeServers(node.servers), rows: inSavedOrder(node.servers, prefs.order[node.id] ?? []).map(row),
 })))
-const totals = computed(() => {
-  return groups.value.reduce((total, group) => ({
-    all: total.all + group.node.servers.length,
-    online: total.online + group.summary.online,
-  }), { all: 0, online: 0 })
-})
 const liveText = computed(() => paused.value ? '页面在后台，已暂停刷新' : mode.value === 'socket' ? '实时连接' : mode.value === 'polling' ? '轮询刷新' : '正在连接')
 const updatedText = computed(() => updated.value ? new Date(updated.value).toLocaleTimeString('zh-CN', { hour12: false }) : '')
 
@@ -90,12 +84,10 @@ function toggle(id: number) {
   collapsed.value = next
 }
 
-// Moving a server switches to the manual order, starting from the order shown.
 function move(nodeID: number, from: number, to: number) {
   const group = groups.value.find(g => g.node.id === nodeID)
   if (!group || to < 0 || to >= group.rows.length) return
   prefs.order = { ...prefs.order, [nodeID]: moveItem(group.rows.map(r => r.server), from, to) }
-  prefs.sort = 'manual'
 }
 const drag = useReorder(move)
 
@@ -158,7 +150,7 @@ function clearAll() {
 </script>
 
 <template>
-  <PageContent :loading="!loaded && !error" :error="loaded ? '' : error">
+  <PageContent :loading="!loaded && !error" :error="error">
     <div class="status-page">
       <header class="status-toolbar">
         <div class="status-heading">
@@ -174,15 +166,9 @@ function clearAll() {
             <el-radio-button value="cards">卡片</el-radio-button>
             <el-radio-button value="table">表格</el-radio-button>
           </el-radio-group>
-          <el-select v-model="prefs.sort" class="status-sort" aria-label="排序方式">
-            <el-option v-for="(label, value) in sortLabels" :key="value" :value="value" :label="`排序：${label}`" />
-          </el-select>
-          <el-button :disabled="prefs.sort === 'manual'" :aria-label="prefs.desc ? '降序，点击改为升序' : '升序，点击改为降序'" @click="prefs.desc = !prefs.desc">{{ prefs.desc ? '降序' : '升序' }}</el-button>
           <el-button aria-label="设置" @click="settingsOpen = true"><Icon name="settings" />设置</el-button>
-          <el-button aria-label="刷新" @click="feed.refresh()"><Icon name="refresh" />刷新</el-button>
         </div>
       </header>
-      <p class="status-summary">共 {{ totals.all }} 个服务器，{{ totals.online }} 个在线<span v-if="error" class="danger" role="alert"> · {{ error }}</span></p>
       <el-empty v-if="loaded && !nodes.length" description="尚未添加节点" />
       <section v-for="(group, index) in groups" :key="group.node.id" class="surface status-node" :aria-label="group.node.name"
         @dragover="nodeDrag.over(0, $event)" @drop="nodeDrag.drop(0, group.node.id, $event)">
@@ -213,8 +199,19 @@ function clearAll() {
                 <el-button size="small" :aria-label="`下移节点 ${group.node.name}`" :disabled="index === groups.length - 1" @click="moveNode(group.node.id, groups[index + 1].node.id)">下移</el-button>
               </el-button-group>
             </div>
-            <el-button size="small" :loading="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-button>
-            <el-button v-if="deletable(group.node)" size="small" type="danger" plain :disabled="busy === group.node.id" @click="actions.removeOffline(group.node)">删除已停用/离线服务器（{{ deletable(group.node) }}）</el-button>
+            <el-dropdown trigger="click" placement="bottom-end" :persistent="false" :disabled="busy === group.node.id">
+              <el-button class="status-more" circle :aria-label="`${group.node.name}的更多操作`" title="更多操作" :loading="busy === group.node.id">
+                <span v-if="busy !== group.node.id" aria-hidden="true">⋯</span>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item :disabled="busy === group.node.id" @click="actions.upgradeNode(group.node)">升级所有服务器</el-dropdown-item>
+                  <el-dropdown-item v-if="deletable(group.node)" :disabled="busy === group.node.id" divided @click="actions.removeOffline(group.node)">
+                    <span class="danger">删除已停用/离线服务器（{{ deletable(group.node) }}）</span>
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </div>
         <Transition name="status-collapse">
@@ -225,8 +222,8 @@ function clearAll() {
                 @upgrade="s => actions.upgradeServer(s)" @remove="s => actions.removeServer(group.node, s)" />
               <div v-else class="status-cards">
                 <NodeStatusCard v-for="(r, i) in group.rows" :key="r.server.id" :node="group.node" :server="r.server" :title="r.title" :subtitle="r.subtitle" :note="r.note"
-                  :manual="prefs.sort === 'manual'" :first="i === 0" :last="i === group.rows.length - 1" :busy="busy === r.server.id || busy === group.node.id" :now="now"
-                  :draggable="prefs.sort === 'manual'" @dragstart="drag.start(group.node.id, i, $event)" @dragover="drag.over(group.node.id, $event)"
+                  :manual="group.rows.length > 1" :first="i === 0" :last="i === group.rows.length - 1" :busy="busy === r.server.id || busy === group.node.id" :now="now"
+                  :draggable="group.rows.length > 1" @dragstart="drag.start(group.node.id, i, $event)" @dragover="drag.over(group.node.id, $event)"
                   @drop="drag.drop(group.node.id, i, $event)" @dragend="drag.end()" @move="(d: number) => move(group.node.id, i, i + d)"
                   @weight="editWeight(group.node, r.server)" @info="showInfo(group.node, r.server)" @upgrade="actions.upgradeServer(r.server)" @remove="actions.removeServer(group.node, r.server)" />
               </div>
@@ -253,8 +250,7 @@ function clearAll() {
 .status-live.polling::before { background: var(--el-color-warning); }
 .status-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .status-filter { width: 180px; }
-.status-sort { width: 150px; }
-.status-summary { margin: -4px 0 0; font-size: 13px; color: var(--muted); }
+.status-more { font-size: 20px; }
 .status-node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
 .status-node-title, .status-node-identity, .status-node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .status-node-actions :deep(.el-button + .el-button) { margin-inline-start: 0; }
@@ -292,8 +288,8 @@ function clearAll() {
 @media (max-width: 600px) {
   .status-page { gap: 12px; }
   .status-heading h1 { font-size: 21px; }
-  .status-controls { width: 100%; }
-  .status-filter, .status-sort { width: calc(50% - 4px); }
+  .status-controls { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; }
+  .status-filter { width: 100%; }
   .status-cards { padding: 10px; gap: 10px; }
   .status-node-head { padding: 10px 12px; }
   .status-node-title, .status-node-bandwidth { width: 100%; }
