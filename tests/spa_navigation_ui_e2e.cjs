@@ -168,6 +168,12 @@ async function verifyLoginView(browser, base) {
       await logo.evaluate(img => img.decode());
       loginLogo = await logo.evaluate(img => img.currentSrc);
       assert.equal(await page.locator('html').evaluate(el => el.classList.contains('dark')), theme === 'dark');
+      if (theme === 'dark') {
+        for (const selector of ['html', '.sign-in']) {
+          assert.equal(await page.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(24, 27, 28)');
+        }
+        assert.equal((await page.locator('meta[name="theme-color"]').getAttribute('content')).toLowerCase(), '#181b1c');
+      }
       assert.equal(await username.inputValue(), email);
       assert.equal(await password.getAttribute('type'), 'password');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, theme+' '+width+'px overflow');

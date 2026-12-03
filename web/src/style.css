@@ -26,14 +26,14 @@
   --probe-io-write: var(--probe-memory);
 }
 :root.dark {
-  color-scheme: dark; color: #dce7f7; background: #0b1322;
-  --page-bg: #0b1322; --surface: #131f32; --header-bg: #101b2d;
+  color-scheme: dark; color: #dce7f7; background: var(--page-bg);
+  --page-bg: #181B1C; --surface: #131f32; --header-bg: #101b2d;
   --border: #253650; --muted: #97abc5;
   --el-color-primary: #78afff; --el-color-primary-dark-2: #5b9aff;
   --el-color-primary-light-3: #578bce; --el-color-primary-light-5: #355b8d;
   --el-color-primary-light-7: #254267; --el-color-primary-light-8: #203654;
   --el-color-primary-light-9: #192d49;
-  --el-bg-color: #131f32; --el-bg-color-page: #0b1322; --el-bg-color-overlay: #19273d;
+  --el-bg-color: #131f32; --el-bg-color-page: var(--page-bg); --el-bg-color-overlay: #19273d;
   --el-fill-color: #21314b; --el-fill-color-blank: #131f32;
   --el-fill-color-light: #18273e; --el-fill-color-lighter: #1b2e47;
   --el-fill-color-dark: #2c4262; --el-fill-color-darker: #35547a;
@@ -159,7 +159,7 @@ a { color: inherit; text-decoration: none; }
 .user-search { max-width: 280px; margin-bottom: 18px; }
 .user-pagination { margin-top: 20px; }
 .loading { min-height: 100vh; display: grid; place-items: center; color: var(--muted); }
-.login-page { min-height: 100vh; display: grid; place-items: center; background: var(--el-color-primary-light-9); padding: 24px; }
+.login-page { min-height: 100vh; display: grid; place-items: center; background: var(--page-bg); padding: 24px; }
 .login-card { width: 380px; max-width: 100%; padding: 30px; }
 .login-card h1 { margin: 0 0 12px; font-size: 26px; }
 .login-card form { margin-top: 25px; }
@@ -219,11 +219,9 @@ a { color: inherit; text-decoration: none; }
   --el-table-text-color: var(--el-text-color-primary);
   --el-table-row-hover-bg-color: #f0f5fa;
 }
-:root:not(.dark) .login-page { background: var(--page-bg); }
 .dark .surface { box-shadow: 0 8px 30px #02071120; }
 .dark .topbar { background: linear-gradient(110deg, #111f35, #111c2e); }
 .dark .topbar-brand a { color: #98c2ff; }
-.dark .sidebar { background: #0f1a2c; }
 .dark .sidebar :is(button, a).active { background: linear-gradient(100deg, #1a3457, #182c48); color: #a4ccff; }
 .dark .sidebar :is(button, a):hover { color: #c5ddff; }
 .dark .rules-titlebar, .dark .section-header { background: #16243a; }
@@ -239,7 +237,6 @@ a { color: inherit; text-decoration: none; }
 .dark .rule-status.active { color: #9cc7ff; }
 .dark .el-dialog, .dark .el-message-box { background: #142238; }
 .dark .el-dialog__title { color: #dbeaff; }
-.dark .login-page { background: radial-gradient(ellipse at 20% 10%, #18376380, transparent 55%), radial-gradient(ellipse at 90% 90%, #15305b66, transparent 45%), #0b1322; }
 .dark .login-card { border-color: #304968; box-shadow: 0 25px 90px #0005; }
 .dark .login-card h1 { color: #98c2ff; }
 

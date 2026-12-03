@@ -82,7 +82,7 @@ func safeNext(raw string, isAdmin bool) string {
 	return u.RequestURI()
 }
 
-var pageErrorTemplate = template.Must(template.New("error").Parse(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Code}} · Nekopass</title><style>body{margin:0;background:#0b1322;color:#dce7f7;font:15px system-ui;min-height:100vh;display:grid;place-items:center}.card{max-width:460px;padding:36px;border:1px solid #253650;border-radius:22px;background:#131f32;margin:20px}h1{color:#98c2ff}p{line-height:1.8}a{color:#98c2ff}</style></head><body><main class="card"><h1>{{.Code}}</h1><p>{{.Message}}</p><a href="/">返回主页</a></main></body></html>`))
+var pageErrorTemplate = template.Must(template.New("error").Parse(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Code}} · Nekopass</title><style>body{margin:0;background:#181B1C;color:#dce7f7;font:15px system-ui;min-height:100vh;display:grid;place-items:center}.card{max-width:460px;padding:36px;border:1px solid #253650;border-radius:22px;background:#131f32;margin:20px}h1{color:#98c2ff}p{line-height:1.8}a{color:#98c2ff}</style></head><body><main class="card"><h1>{{.Code}}</h1><p>{{.Message}}</p><a href="/">返回主页</a></main></body></html>`))
 
 func pageError(w http.ResponseWriter, r *http.Request, code int, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

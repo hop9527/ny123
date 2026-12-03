@@ -13,5 +13,5 @@ export function applyTheme(dark: boolean) {
  darkTheme.value = dark
  document.documentElement.classList.toggle('dark', dark)
  localStorage.setItem('nekopass-theme-v3', dark ? 'dark' : 'light')
- document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#101b2d' : '#ffffff')
+ document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? getComputedStyle(document.documentElement).getPropertyValue('--page-bg').trim() : '#ffffff')
 }

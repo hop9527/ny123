@@ -82,7 +82,7 @@ async function login() {
   color: var(--ink);
 }
 .dark .sign-in {
-  --paper: #181b1c;
+  --paper: var(--page-bg);
   --ink: #f2f2ec;
   --secondary: #c5c8bf;
   --line: #535a56;
