@@ -196,13 +196,10 @@ function clearAll() {
               <span class="subtle">{{ group.summary.online }} / {{ group.node.servers.length }} 台在线</span>
             </div>
             <div class="status-node-bandwidth" role="group" aria-label="实时带宽汇总">
-              <div class="bandwidth-caption">实时带宽汇总<small v-if="group.summary.measured && group.summary.measured < group.summary.online">{{ group.summary.measured }}/{{ group.summary.online }} 台已采样</small></div>
               <div class="bandwidth-rate" title="上传合计">
-                <span class="bandwidth-label">上传</span>
                 <span class="bandwidth-value"><span class="bandwidth-up" aria-hidden="true">↑ </span><strong>{{ group.summary.measured ? num(group.summary.tx) : '—' }}</strong><small v-if="group.summary.measured"> Mbps</small></span>
               </div>
               <div class="bandwidth-rate" title="下载合计">
-                <span class="bandwidth-label">下载</span>
                 <span class="bandwidth-value"><span class="bandwidth-down" aria-hidden="true">↓ </span><strong>{{ group.summary.measured ? num(group.summary.rx) : '—' }}</strong><small v-if="group.summary.measured"> Mbps</small></span>
               </div>
             </div>
@@ -267,11 +264,11 @@ function clearAll() {
 .status-node-title { column-gap: 20px; max-width: 100%; }
 .status-node-title h2 { margin: 0; min-width: 0; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
 .status-node-title .subtle { font-size: 12px; }
-.status-node-bandwidth { display: grid; grid-template-columns: auto repeat(2, minmax(5.5rem, 1fr)); align-items: center; gap: 0 12px; max-width: 100%; box-sizing: border-box; padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--el-fill-color-light); }
+.status-node-bandwidth { display: grid; grid-template-columns: auto repeat(1, minmax(5.5rem, 1fr)); align-items: center; gap: 0 12px; max-width: 100%; box-sizing: border-box; padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--el-fill-color-light); }
 .bandwidth-caption, .bandwidth-label { color: var(--el-text-color-regular); font-size: 12px; line-height: 1.4; }
 .bandwidth-caption { font-weight: 600; }
 .bandwidth-caption small { display: block; margin-top: 2px; color: var(--el-text-color-secondary); font-weight: 400; }
-.bandwidth-rate { min-width: 0; padding-inline-start: 12px; border-inline-start: 1px solid var(--el-border-color); }
+.bandwidth-rate { min-width: 0; }
 .bandwidth-label, .bandwidth-value { display: block; }
 .bandwidth-value { color: var(--el-text-color-primary); line-height: 1.3; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .bandwidth-value strong { font-size: 17px; font-weight: 650; }
