@@ -42,7 +42,10 @@ func run() error {
 	showVersion := flag.Bool("version", false, "show build version")
 	flag.Parse()
 	if *showVersion {
-		fmt.Printf("nekopass %s %s/%s\n", release.Version, runtime.GOOS, runtime.GOARCH)
+		// The protocol version travels with the build version so a deployed
+		// revision can be matched to the capability set it advertises without
+		// reading the source at that commit.
+		fmt.Printf("nekopass %s %s/%s protocol=%d\n", release.Version, runtime.GOOS, runtime.GOARCH, pb.CurrentVersion)
 		return nil
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

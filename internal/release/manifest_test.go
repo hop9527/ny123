@@ -35,16 +35,21 @@ func TestLatestReadsPublishedManifest(t *testing.T) {
 		name, body, date string
 		status           int
 		ok               bool
+		protocol         int32
 	}{
-		{"published", `{"version":"` + commit + `","published_at":"` + date + `","url":"https://invalid.example"}`, date, 200, true},
-		{"minimal", `{"version":"` + commit + `"}`, "", 200, true},
-		{"missing", "", "", 404, false},
-		{"redirect", "", "", 302, false},
-		{"invalid commit", `{"version":"a1b2c3"}`, "", 200, false},
-		{"uppercase", `{"version":"` + strings.ToUpper(commit) + `"}`, "", 200, false},
-		{"release tag", `{"version":"v0.20.4"}`, "", 200, false},
-		{"bad date", `{"version":"` + commit + `","published_at":"invalid"}`, "", 200, false},
-		{"too large", `{"version":"` + commit + `"}` + strings.Repeat(" ", 4096), "", 200, false},
+		{"published", `{"version":"` + commit + `","published_at":"` + date + `","url":"https://invalid.example"}`, date, 200, true, 0},
+		{"minimal", `{"version":"` + commit + `"}`, "", 200, true, 0},
+		{"protocol", `{"version":"` + commit + `","protocol_version":44}`, "", 200, true, 44},
+		{"zero protocol", `{"version":"` + commit + `","protocol_version":0}`, "", 200, false, 0},
+		{"negative protocol", `{"version":"` + commit + `","protocol_version":-1}`, "", 200, false, 0},
+		{"fractional protocol", `{"version":"` + commit + `","protocol_version":44.5}`, "", 200, false, 0},
+		{"missing", "", "", 404, false, 0},
+		{"redirect", "", "", 302, false, 0},
+		{"invalid commit", `{"version":"a1b2c3"}`, "", 200, false, 0},
+		{"uppercase", `{"version":"` + strings.ToUpper(commit) + `"}`, "", 200, false, 0},
+		{"release tag", `{"version":"v0.20.4"}`, "", 200, false, 0},
+		{"bad date", `{"version":"` + commit + `","published_at":"invalid"}`, "", 200, false, 0},
+		{"too large", `{"version":"` + commit + `"}` + strings.Repeat(" ", 4096), "", 200, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +70,7 @@ func TestLatestReadsPublishedManifest(t *testing.T) {
 			if (err == nil) != tc.ok {
 				t.Fatalf("unexpected validity: %v", err)
 			}
-			if tc.ok && (info.Version != commit || info.PublishedAt != tc.date || info.URL != c.URL) {
+			if tc.ok && (info.Version != commit || info.PublishedAt != tc.date || info.URL != c.URL || info.ProtocolVersion != tc.protocol) {
 				t.Fatalf("unexpected update: %+v", info)
 			}
 		})

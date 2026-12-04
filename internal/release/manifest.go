@@ -54,6 +54,9 @@ type Info struct {
 	Version     string `json:"version"`
 	URL         string `json:"url"`
 	PublishedAt string `json:"published_at"`
+	// ProtocolVersion is the capability version the published build advertises.
+	// It is optional: manifests written before it existed carry no such field.
+	ProtocolVersion int32 `json:"protocol_version,omitempty"`
 }
 type Client struct {
 	HTTP *http.Client
@@ -88,8 +91,9 @@ func (c *Client) Latest(ctx context.Context) (Info, error) {
 		return Info{}, errors.New("站点版本文件读取失败或过大")
 	}
 	var raw struct {
-		Version     string `json:"version"`
-		PublishedAt string `json:"published_at"`
+		Version         string `json:"version"`
+		PublishedAt     string `json:"published_at"`
+		ProtocolVersion *int32 `json:"protocol_version"`
 	}
 	if json.Unmarshal(data, &raw) != nil || !ValidCommit(raw.Version) {
 		return Info{}, errors.New("站点版本文件格式或提交号无效")
@@ -99,5 +103,12 @@ func (c *Client) Latest(ctx context.Context) (Info, error) {
 			return Info{}, errors.New("站点版本文件中的发布时间无效")
 		}
 	}
-	return Info{Version: raw.Version, URL: c.URL, PublishedAt: raw.PublishedAt}, nil
+	info := Info{Version: raw.Version, URL: c.URL, PublishedAt: raw.PublishedAt}
+	if raw.ProtocolVersion != nil {
+		if *raw.ProtocolVersion < 1 {
+			return Info{}, errors.New("站点版本文件中的协议版本无效")
+		}
+		info.ProtocolVersion = *raw.ProtocolVersion
+	}
+	return info, nil
 }

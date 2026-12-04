@@ -18,6 +18,7 @@ NAME = 'nekopass-source-update'
 REQUEST = STATE / 'source-update-request.json'
 RESULT = STATE / 'source-update-result.json'
 SHA = re.compile(r'[a-f0-9]{40}')
+PROTOCOL = re.compile(r'protocol=([0-9]{1,9})')
 ASSETS = {'install-agent.sh', 'nekopass-agent-linux-amd64', 'nekopass-agent-linux-arm64'}
 
 
@@ -75,10 +76,30 @@ def atomic(path, text, mode):
         pathlib.Path(name).unlink(missing_ok=True)
 
 
+def deployed_protocol(web):
+    """The capability version the installed panel advertises, if it reports one.
+
+    Older binaries print no protocol field and newer manifests may omit it, so
+    the value is optional everywhere: when it cannot be read the manifest keeps
+    exactly the shape it had before the field existed.
+    """
+    try:
+        binary = trusted(pathlib.Path(web).parent / 'bin' / 'nekopass')
+        out = subprocess.run([str(binary), '-version'], capture_output=True, text=True, timeout=30)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    match = PROTOCOL.search(out.stdout) if out.returncode == 0 else None
+    return int(match.group(1)) if match else None
+
+
 def publish_version(site, web, commit):
     if not SHA.fullmatch(commit) or trusted(RECEIPT).read_text().strip() != commit:
         raise ValueError('Only the deployed commit can be published')
-    text = json.dumps({'version': commit}) + '\n'
+    fields = {'version': commit}
+    protocol = deployed_protocol(web)
+    if protocol is not None:
+        fields['protocol_version'] = protocol
+    text = json.dumps(fields) + '\n'
     targets = []
     for folder in dict.fromkeys((web, site)):
         path = trusted(folder, directory=True) / 'version.json'

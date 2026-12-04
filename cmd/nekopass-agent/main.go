@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/nekopass/nekopass/internal/agent"
+	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/release"
 	"github.com/nekopass/nekopass/internal/terminal"
 )
@@ -37,7 +38,9 @@ func run() error {
 		release.Version = version
 	}
 	if *showVersion {
-		fmt.Printf("nekopass-agent %s %s/%s\n", release.Version, runtime.GOOS, runtime.GOARCH)
+		// The protocol version travels with the build version so a running node
+		// can be matched to the capability set it advertises.
+		fmt.Printf("nekopass-agent %s %s/%s protocol=%d\n", release.Version, runtime.GOOS, runtime.GOARCH, pb.CurrentVersion)
 		return nil
 	}
 	if *terminalHelper {
