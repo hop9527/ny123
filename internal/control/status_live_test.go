@@ -118,3 +118,43 @@ func TestStatusSocketAnswersOnSample(t *testing.T) {
 		t.Fatalf("%d inventory reads", calls)
 	}
 }
+
+// The inventory shows the interface rates of the sample held in memory, not
+// the row the previous sample wrote.
+func TestLiveStatusMetricsReplacesStoredSample(t *testing.T) {
+	now := time.Now()
+	live := newLiveSamples()
+	live.store(5, liveSample{Data: json.RawMessage(`{"tx_mbps":9.5,"rx_mbps":4.25,"network_ready":true}`), At: now, SampledAt: 500})
+	server := &Server{statusLive: live}
+
+	member := statusServer{ID: 5, Enabled: true, Online: true,
+		Metrics: json.RawMessage(`{"tx_mbps":1,"rx_mbps":2,"network_ready":true}`)}
+	server.liveStatusMetrics(&member, now)
+	if string(member.Metrics) != `{"tx_mbps":9.5,"rx_mbps":4.25,"network_ready":true}` {
+		t.Fatalf("stored sample kept: %s", member.Metrics)
+	}
+	if member.ProbeReceived == nil || !member.ProbeReceived.Equal(now) {
+		t.Fatalf("probe time %v, want %v", member.ProbeReceived, now)
+	}
+
+	// A disabled or offline server never shows the in-memory rate.
+	for _, change := range []func(*statusServer){
+		func(s *statusServer) { s.Enabled = false },
+		func(s *statusServer) { s.Online = false },
+		func(s *statusServer) { s.ID = 6 },
+	} {
+		member := statusServer{ID: 5, Enabled: true, Online: true, Metrics: json.RawMessage(`{"tx_mbps":1}`)}
+		change(&member)
+		server.liveStatusMetrics(&member, now)
+		if string(member.Metrics) != `{"tx_mbps":1}` || member.ProbeReceived != nil {
+			t.Fatalf("stale or foreign sample shown: %s %v", member.Metrics, member.ProbeReceived)
+		}
+	}
+
+	// The window applies here too: an old sample is not a live rate.
+	old := statusServer{ID: 5, Enabled: true, Online: true, Metrics: json.RawMessage(`{"tx_mbps":1}`)}
+	server.liveStatusMetrics(&old, now.Add(liveSampleWindow))
+	if string(old.Metrics) != `{"tx_mbps":1}` {
+		t.Fatalf("expired sample shown: %s", old.Metrics)
+	}
+}

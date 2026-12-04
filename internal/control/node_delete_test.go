@@ -226,3 +226,106 @@ func TestForceDeleteNodeArchivesUsageWithoutRefundingQuota(t *testing.T) {
 		t.Fatal("archived traffic spilled into a new quota epoch", after)
 	}
 }
+
+// A node that is gone cannot be told to switch off: its operator removes it
+// while it is disabled=false, and the removal must still go through.
+func TestDeleteOfflineNodeWithoutDisablingIt(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	var node int64
+	if err := f.p.QueryRow(ctx, `INSERT INTO nodes(name,token_hash,enabled,last_seen,applied_revision,config_revision)
+ VALUES($1,$2,true,now()-interval '1 hour',1,100) RETURNING id`, Secret(), Hash(Secret())).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node) })
+	securityStatus(t, f.request(f.admin, fmt.Sprintf("admin/nodes/%d", node), "DELETE", nil), 200)
+}
+
+// The first server cannot be removed on its own, so a node that has added
+// servers can only be cleaned up by deleting it with them. They must all be
+// gone or switched off first.
+func TestDeleteNodeRemovesItsOfflineServers(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	var node, gone, stopped, running int64
+	if err := f.p.QueryRow(ctx, `INSERT INTO nodes(name,token_hash,enabled,last_seen,applied_revision,config_revision)
+ VALUES($1,$2,true,now()-interval '1 hour',1,100) RETURNING id`, Secret(), Hash(Secret())).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	servers := []*int64{&gone, &stopped, &running}
+	states := []string{"true,now()-interval '2 hours'", "false,now()", "true,now()"}
+	for i, id := range servers {
+		if err := f.p.QueryRow(ctx, `INSERT INTO nodes(parent_node_id,name,token_hash,enabled,last_seen) VALUES($1,$2,$3,`+states[i]+`) RETURNING id`,
+			node, Secret(), Hash(Secret())).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node) })
+	path := fmt.Sprintf("admin/nodes/%d", node)
+
+	// A connected, enabled server keeps the node: deleting must not drop a
+	// machine that is serving traffic right now.
+	w := f.request(f.admin, path, "DELETE", nil)
+	securityStatus(t, w, 409)
+	if !strings.Contains(w.Body.String(), "已启用且在线的服务器") {
+		t.Fatalf("missing online-server explanation: %s", w.Body.String())
+	}
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET last_seen=now()-interval '2 hours' WHERE id=$1", running); err != nil {
+		t.Fatal(err)
+	}
+	securityStatus(t, f.request(f.admin, path, "DELETE", nil), 200)
+	var left int
+	if err := f.p.QueryRow(ctx, "SELECT count(*) FROM nodes WHERE id=ANY($1)", []int64{node, gone, stopped, running}).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d rows left after deleting the node: %v", left, err)
+	}
+}
+
+// The status page decides which nodes offer a delete button from this flag,
+// so it must follow the servers: one that is still running keeps the node.
+func TestStatusNodeRemovableFollowsItsServers(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	var node int64
+	if err := f.p.QueryRow(ctx, `INSERT INTO nodes(name,token_hash,enabled,last_seen) VALUES($1,$2,true,now()-interval '1 hour') RETURNING id`,
+		Secret(), Hash(Secret())).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node) })
+	var server int64
+	if err := f.p.QueryRow(ctx, `INSERT INTO nodes(parent_node_id,name,token_hash,enabled,last_seen) VALUES($1,$2,$3,true,now()-interval '2 hours') RETURNING id`,
+		node, Secret(), Hash(Secret())).Scan(&server); err != nil {
+		t.Fatal(err)
+	}
+	removable := func() bool {
+		t.Helper()
+		nodes, err := f.s.loadNodeStatus(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range nodes {
+			if n.ID == node {
+				return n.Removable
+			}
+		}
+		t.Fatal("node missing from the inventory")
+		return false
+	}
+	if !removable() {
+		t.Fatal("a node whose servers are all gone is not removable")
+	}
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET last_seen=now() WHERE id=$1", server); err != nil {
+		t.Fatal(err)
+	}
+	if removable() {
+		t.Fatal("a node with a running server offered deletion")
+	}
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET enabled=false WHERE id=$1", node); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.p.Exec(ctx, "UPDATE nodes SET last_seen=now()-interval '2 hours' WHERE id=$1", server); err != nil {
+		t.Fatal(err)
+	}
+	if !removable() {
+		t.Fatal("a stopped node whose servers are gone is not removable")
+	}
+}

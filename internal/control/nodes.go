@@ -4,15 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5"
-	"github.com/nekopass/nekopass/internal/billing"
-	"github.com/nekopass/nekopass/internal/store"
-	"github.com/nekopass/nekopass/internal/tunnel"
 	"net"
 	"net/http"
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nekopass/nekopass/internal/billing"
+	"github.com/nekopass/nekopass/internal/store"
+	"github.com/nekopass/nekopass/internal/tunnel"
 )
 
 type NodeInput struct {
@@ -186,7 +187,7 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 		fail(w, 400, "UDP 空闲超时须为 10–3600 秒")
 		return
 	}
-	if v.Name == "" || len(v.Name) > 80 || len(v.Notes) > 4000 || (v.PublicAddress != "" && !ValidTarget(v.PublicAddress)) || net.ParseIP(v.ListenHost) == nil || v.PortMin < 1024 || v.PortMax > 65535 || v.PortMin > v.PortMax || v.MaxConnections < 0 || v.MaxConnections > 1000000 || v.DialTimeoutSeconds < 1 || v.DialTimeoutSeconds > 120 || v.IdleTimeoutSeconds < 10 || v.IdleTimeoutSeconds > 86400 || v.ProbeIntervalSeconds < 2 || v.ProbeIntervalSeconds > 60 || !path.IsAbs(v.DiskPath) || len(v.DiskPath) > 512 || len(v.NetworkInterfaces) > 32 || len(v.ProbeRxInterfaces) > 32 || len(v.ProbeTxInterfaces) > 32 || len(v.GroupIDs) > 1000 || len(v.AllowedIngressIDs) > 1000 || !tunnel.Valid(v.TunnelProtocol) || net.ParseIP(v.TunnelListenHost) == nil || (v.TunnelListenPort != 0 && (v.TunnelListenPort < 1 || v.TunnelListenPort > 65535)) || (v.TunnelPublicHost != "" && !ValidTarget(v.TunnelPublicHost)) || (v.TunnelExitEnabled && v.TunnelListenPort == 0) {
+	if v.Name == "" || len(v.Name) > 80 || len(v.Notes) > 4000 || (v.PublicAddress != "" && !ValidTarget(v.PublicAddress)) || net.ParseIP(v.ListenHost) == nil || v.PortMin < 1024 || v.PortMax > 65535 || v.PortMin > v.PortMax || v.MaxConnections < 0 || v.MaxConnections > 1000000 || v.DialTimeoutSeconds < 1 || v.DialTimeoutSeconds > 120 || v.IdleTimeoutSeconds < 10 || v.IdleTimeoutSeconds > 86400 || v.ProbeIntervalSeconds < 1 || v.ProbeIntervalSeconds > 60 || !path.IsAbs(v.DiskPath) || len(v.DiskPath) > 512 || len(v.NetworkInterfaces) > 32 || len(v.ProbeRxInterfaces) > 32 || len(v.ProbeTxInterfaces) > 32 || len(v.GroupIDs) > 1000 || len(v.AllowedIngressIDs) > 1000 || !tunnel.Valid(v.TunnelProtocol) || net.ParseIP(v.TunnelListenHost) == nil || (v.TunnelListenPort != 0 && (v.TunnelListenPort < 1 || v.TunnelListenPort > 65535)) || (v.TunnelPublicHost != "" && !ValidTarget(v.TunnelPublicHost)) || (v.TunnelExitEnabled && v.TunnelListenPort == 0) {
 		fail(w, 400, "节点配置参数无效")
 		return
 	}
@@ -469,15 +470,6 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, e)
 		return
 	}
-	var children bool
-	if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM nodes WHERE parent_node_id=$1)", id).Scan(&children); e != nil {
-		s.dbError(w, e)
-		return
-	}
-	if children {
-		fail(w, 409, "请先停用并移除该节点下的附加服务器")
-		return
-	}
 	var enabled, online, synchronized, hasRules, hasLedger bool
 	e = tx.QueryRow(ctx, `SELECT enabled,COALESCE(last_seen>now()-interval '12 seconds',false),applied_revision>=config_revision,
  EXISTS(SELECT 1 FROM rules WHERE node_id=$1 OR egress_node_id=$1),
@@ -491,8 +483,12 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, e)
 		return
 	}
-	if enabled {
-		fail(w, 409, "请先停用节点，再执行删除")
+	// A running node must be switched off first, so its Agent learns about the
+	// removal and stops forwarding. A node that is offline cannot be reached to
+	// receive that change: an operator removing a machine that is gone decides
+	// by deleting it, and the check below still refuses one that is connected.
+	if enabled && online {
+		fail(w, 409, "请先停用节点，或等它离线后再删除")
 		return
 	}
 	if hasRules {
@@ -503,9 +499,33 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "节点仍在线，请等待停用配置同步后再删除")
 		return
 	}
-	if hasLedger && !force {
+	// The first server cannot be removed on its own, so the servers of a
+	// deleted node go with it. Only those that are switched off or gone may
+	// be, so a machine that still runs is never dropped silently.
+	servers, e := removableServersOf(ctx, tx, id)
+	if errors.Is(e, errServerOnline) {
+		fail(w, 409, "节点下仍有已启用且在线的服务器，请先停用它们，或等它们离线 1 分钟后再删除节点")
+		return
+	}
+	if e != nil {
+		s.dbError(w, e)
+		return
+	}
+	// Usage recorded against any of the servers is archived with them, so
+	// the operator confirms its removal once, whatever holds it.
+	ledger := hasLedger
+	for _, server := range servers {
+		ledger = ledger || server.ledger
+	}
+	if ledger && !force {
 		writeJSON(w, 409, map[string]any{"error": "此节点有历史用量或额度授权，请二次确认强制删除；已用流量和未归还额度会保留", "code": "node_delete_confirmation_required"})
 		return
+	}
+	for _, server := range servers {
+		if e = deleteNodeRow(ctx, tx, server.id, current(r).ID, server.ledger); e != nil {
+			s.dbError(w, e)
+			return
+		}
 	}
 	if e = deleteNodeRow(ctx, tx, id, current(r).ID, hasLedger); e != nil {
 		s.dbError(w, e)
@@ -517,6 +537,42 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
+
+// removableServer is one of a node's added servers, with the accounting that
+// must be archived before its row goes.
+type removableServer struct {
+	id     int64
+	ledger bool
+}
+
+// removableServersOf lists the added servers of a node, refusing while one is
+// still enabled and connected: deleting a node must not drop a machine that
+// is serving traffic right now.
+func removableServersOf(ctx context.Context, tx pgx.Tx, node int64) ([]removableServer, error) {
+	rows, err := tx.Query(ctx, `SELECT id,enabled,COALESCE(last_seen>now()-interval '12 seconds',false),
+ EXISTS(SELECT 1 FROM grants g WHERE g.node_id=nodes.id) OR EXISTS(SELECT 1 FROM rule_usage u WHERE u.node_id=nodes.id)
+ FROM nodes WHERE parent_node_id=$1 ORDER BY id FOR UPDATE`, node)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	servers := []removableServer{}
+	for rows.Next() {
+		var server removableServer
+		var enabled, online bool
+		if err = rows.Scan(&server.id, &enabled, &online, &server.ledger); err != nil {
+			return nil, err
+		}
+		if enabled && online {
+			return nil, errServerOnline
+		}
+		servers = append(servers, server)
+	}
+	return servers, rows.Err()
+}
+
+// errServerOnline is answered as a conflict: the node still runs a server.
+var errServerOnline = errors.New("a server of this node is still online")
 
 // deleteNodeRow deletes one server row, a node's or one of its servers'. With
 // a ledger (grants, rule counters) the accounting is archived first.

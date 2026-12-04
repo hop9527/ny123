@@ -92,3 +92,38 @@ func (l *liveSamples) watch() (<-chan struct{}, func()) {
 		})
 	}
 }
+
+// metricsFrame is the one-second push of the status page: the newest sample
+// of every server, without a database query. The page merges it into the
+// inventory it already has, so charts and rates move every second while the
+// row and the inventory keep their slower pace.
+func (l *liveSamples) metricsFrame(now time.Time) string {
+	if l == nil {
+		return ""
+	}
+	type sample struct {
+		Metrics json.RawMessage `json:"metrics"`
+		At      int64           `json:"at"`
+	}
+	l.mu.Lock()
+	frame := struct {
+		Type    string           `json:"type"`
+		At      int64            `json:"at"`
+		Servers map[int64]sample `json:"servers"`
+	}{Type: "metrics", At: now.UnixMilli(), Servers: map[int64]sample{}}
+	for id, kept := range l.samples {
+		if kept.At.After(now) || now.Sub(kept.At) >= liveSampleWindow {
+			continue
+		}
+		frame.Servers[id] = sample{Metrics: kept.Data, At: kept.At.UnixMilli()}
+	}
+	l.mu.Unlock()
+	if len(frame.Servers) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(frame)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}

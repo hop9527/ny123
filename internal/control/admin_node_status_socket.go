@@ -26,6 +26,9 @@ const (
 var (
 	statusIdleTimeout  = 120 * time.Second // closed after this long without a pull
 	statusAuthInterval = 30 * time.Second  // the viewer's credentials are checked again
+	// statusPushInterval paces the sample push. Zero disables it, which the
+	// tests of the pull protocol use to keep their timing exact.
+	statusPushInterval = time.Second
 )
 
 func (s *Server) adminNodeStatusSocket(w http.ResponseWriter, r *http.Request) {
@@ -39,9 +42,9 @@ func (s *Server) adminNodeStatusSocket(w http.ResponseWriter, r *http.Request) {
 		// Agent reports instead of at its next pull.
 		wake, unwatch := s.statusLive.watch()
 		defer unwatch()
-		serveStatusSocketWake(ws, func(ctx context.Context) (string, bool) {
+		serveStatusSocketPush(ws, func(ctx context.Context) (string, bool) {
 			return s.statusAnswer(ctx, viewer, &checked, every)
-		}, wake)
+		}, wake, func() string { return s.statusLive.metricsFrame(time.Now()) })
 	})
 }
 
@@ -88,6 +91,14 @@ func serveStatusSocket(ws *wsconn.Conn, answer func(context.Context) (message st
 // sample is answered like a pull, so a viewer sees it without asking. Answers
 // keep the same minimum pace, so a burst of samples yields one answer.
 func serveStatusSocketWake(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool), wake <-chan struct{}) {
+	serveStatusSocketPush(ws, answer, wake, nil)
+}
+
+// serveStatusSocketPush adds the paced sample push: metrics is asked for a
+// message every statusPushInterval, and its answer is sent as it is. A nil
+// metrics, or a zero interval, keeps the socket answering pulls and samples
+// only. The push never queries the database.
+func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool), wake <-chan struct{}, metrics func() string) {
 	pulls := make(chan struct{}, 1)
 	gone := make(chan struct{})
 	var lastPull atomic.Int64
@@ -122,6 +133,12 @@ func serveStatusSocketWake(ws *wsconn.Conn, answer func(context.Context) (messag
 	idleTimeout := statusIdleTimeout
 	idle := time.NewTimer(idleTimeout)
 	defer idle.Stop()
+	var push <-chan time.Time
+	if metrics != nil && statusPushInterval > 0 {
+		ticker := time.NewTicker(statusPushInterval)
+		defer ticker.Stop()
+		push = ticker.C
+	}
 	var answered time.Time
 	for {
 		select {
@@ -135,6 +152,16 @@ func serveStatusSocketWake(ws *wsconn.Conn, answer func(context.Context) (messag
 			return
 		case <-pulls:
 		case <-wake:
+		case <-push:
+			// The samples of every server, straight from memory: no query,
+			// and no effect on the pull pace used for whole answers.
+			if message := metrics(); message != "" {
+				_ = ws.SetWriteDeadline(time.Now().Add(statusWriteTimeout))
+				if wsconn.SendText(ws, message) != nil {
+					return
+				}
+			}
+			continue
 		}
 		if wait := statusPullInterval - time.Since(answered); wait > 0 {
 			timer := time.NewTimer(wait)

@@ -191,3 +191,64 @@ func TestProbeBootTime(t *testing.T) {
 		}
 	}
 }
+
+// statusSocketServerPush serves serveStatusSocketPush with a metrics source,
+// as the real status socket does for the one-second sample push.
+func statusSocketServerPush(t *testing.T, answer func() (string, bool), metrics func() string) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true, MaxMessage: 64}, func(ws *wsconn.Conn) {
+			serveStatusSocketPush(ws, func(context.Context) (string, bool) { calls.Add(1); return answer() }, nil, metrics)
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
+}
+
+// A viewer that never pulls still receives the samples: the push carries the
+// metrics of every server without reading the inventory.
+func TestStatusSocketPushesSamplesWithoutPulls(t *testing.T) {
+	saved := statusPushInterval
+	statusPushInterval = 40 * time.Millisecond
+	t.Cleanup(func() { statusPushInterval = saved })
+	srv, calls := statusSocketServerPush(t, func() (string, bool) { return "[]", true },
+		func() string { return `{"type":"metrics","at":1,"servers":{}}` })
+	ws := dialStatus(t, srv)
+	for range 2 {
+		message, err := receiveStatus(ws, 3*time.Second)
+		if err != nil || !strings.Contains(message, `"type":"metrics"`) {
+			t.Fatalf("pushed message %q: %v", message, err)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("%d inventory reads for a page that only followed pushes", calls.Load())
+	}
+}
+
+// The push is the newest sample of every server; one that went stale is left
+// out, so a page never shows an old sample as live.
+func TestMetricsFrameFollowsFreshSamples(t *testing.T) {
+	live := newLiveSamples()
+	now := time.Now()
+	live.store(7, liveSample{Data: json.RawMessage(`{"cpu_percent":12}`), At: now, SampledAt: now.Unix()})
+	live.store(9, liveSample{Data: json.RawMessage(`{"cpu_percent":99}`), At: now.Add(-2 * liveSampleWindow), SampledAt: now.Unix()})
+	frame := live.metricsFrame(now)
+	var pushed struct {
+		Type    string `json:"type"`
+		Servers map[string]struct {
+			Metrics struct {
+				CPU float64 `json:"cpu_percent"`
+			} `json:"metrics"`
+		} `json:"servers"`
+	}
+	if err := json.Unmarshal([]byte(frame), &pushed); err != nil {
+		t.Fatalf("frame %q: %v", frame, err)
+	}
+	if pushed.Type != "metrics" || len(pushed.Servers) != 1 || pushed.Servers["7"].Metrics.CPU != 12 {
+		t.Fatalf("frame %q", frame)
+	}
+	if empty := (*liveSamples)(nil).metricsFrame(now); empty != "" {
+		t.Fatalf("nil store produced %q", empty)
+	}
+}

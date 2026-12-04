@@ -72,6 +72,9 @@ type statusNode struct {
 	Ingress bool           `json:"ingress_enabled"`
 	Exit    bool           `json:"tunnel_exit_enabled"`
 	Servers []statusServer `json:"servers"`
+	// Removable: every server of the node is switched off or has been gone
+	// for statusDeletableAfter, so deleting the node drops no running machine.
+	Removable bool `json:"removable"`
 }
 
 // statusDeletableAfter is how long a member server must have been silent
@@ -111,7 +114,9 @@ const nodeStatusQuery = `WITH servers AS (
 	LEFT JOIN LATERAL (SELECT true AS ready FROM node_traffic_counters WHERE node_id=n.id LIMIT 1) pc ON true
 	LEFT JOIN node_probe_traffic_daily d ON d.node_id=n.id AND d.day=(now() AT TIME ZONE 'Asia/Shanghai')::date
 )
-SELECT owner.id, owner.name, owner.enabled, owner.ingress_enabled, owner.tunnel_exit_enabled, to_jsonb(s)
+SELECT owner.id, owner.name, owner.enabled, owner.ingress_enabled, owner.tunnel_exit_enabled, to_jsonb(s),
+ COALESCE((SELECT bool_and(NOT (m.enabled AND COALESCE(m.last_seen>now()-interval '12 seconds',false)))
+  FROM nodes m WHERE COALESCE(m.parent_node_id,m.id)=owner.id), false) AS removable
 FROM servers s JOIN nodes owner ON owner.id=s.owner_id
 ORDER BY owner.id,(s.id=owner.id) DESC,s.id`
 
@@ -172,6 +177,24 @@ func probeBootTime(metrics json.RawMessage) *time.Time {
 	return &boot
 }
 
+// liveStatusMetrics replaces a server's stored sample with the newest one the
+// panel holds in memory: the status page shows the interface rates of the
+// sample that just arrived, instead of the row the previous one wrote. The
+// server must still be enabled and online, so a sample left over from a
+// connection that ended is never shown as a live rate.
+func (s *Server) liveStatusMetrics(member *statusServer, now time.Time) {
+	if !member.Enabled || !member.Online {
+		return
+	}
+	sample, ok := s.statusLive.fresh(member.ID, now)
+	if !ok {
+		return
+	}
+	member.Metrics = sample.Data
+	received := sample.At
+	member.ProbeReceived = &received
+}
+
 // loadNodeStatus reads the inventory the status page shows, from the
 // database and the connected-Agent registry.
 func (s *Server) loadNodeStatus(ctx context.Context) ([]statusNode, error) {
@@ -184,21 +207,14 @@ func (s *Server) loadNodeStatus(ctx context.Context) ([]statusNode, error) {
 	for rows.Next() {
 		var node statusNode
 		var member statusServer
-		if err = rows.Scan(&node.ID, &node.Name, &node.Enabled, &node.Ingress, &node.Exit, &member); err != nil {
+		if err = rows.Scan(&node.ID, &node.Name, &node.Enabled, &node.Ingress, &node.Exit, &member, &node.Removable); err != nil {
 			return nil, err
 		}
 		member.PublicAddress = configuredStatusAddress(member.PublicAddress)
 		member.TunnelHost = configuredStatusAddress(member.TunnelHost)
 		member.ReportedIPv4 = observedStatusIP(member.ReportedIPv4)
 		member.ReportedIPv6 = observedStatusIP(member.ReportedIPv6)
-		// A connected server's newest sample is held in memory: the page shows
-		// it without waiting for its next pull to read the row back. The SQL
-		// check above still decides whether a stale row is shown at all.
-		if sample, ok := s.statusLive.fresh(member.ID, time.Now()); ok && member.Enabled && member.Online {
-			member.Metrics = sample.Data
-			received := sample.At
-			member.ProbeReceived = &received
-		}
+		s.liveStatusMetrics(&member, time.Now())
 		member.BootTime = probeBootTime(member.Metrics)
 		if ip, ok := s.statusPeers.Load(member.ID); ok {
 			member.PeerIP = *ip.(*string)

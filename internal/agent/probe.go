@@ -2,10 +2,11 @@ package agent
 
 import (
 	"context"
+	"time"
+
 	"github.com/nekopass/nekopass/internal/probe"
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"google.golang.org/protobuf/proto"
-	"time"
 )
 
 func defaultNodeConfig() *pb.NodeConfig {
@@ -25,7 +26,7 @@ func (e *Engine) collectProbe(ctx context.Context) {
 		if p := sampler.Sample(c); p != nil {
 			e.publishProbe(p, &forwarded, time.Now())
 		}
-		interval := max(int32(2), c.ProbeIntervalSeconds)
+		interval := max(int32(1), c.ProbeIntervalSeconds)
 		select {
 		case <-ctx.Done():
 			return

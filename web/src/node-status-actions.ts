@@ -2,7 +2,7 @@
 // upgrading a server's node client and deleting offline servers.
 import { h, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, type StatusNode, type StatusServer } from './api'
+import { api, APIError, type StatusNode, type StatusServer } from './api'
 import { copyText } from './clipboard'
 import { isSourceVersion, shortVersion, type UpdateInfo } from './source-version'
 import { updating } from './node-status'
@@ -121,6 +121,44 @@ export function useServerActions(refresh: () => void, title: (s: StatusServer) =
     }
   }
 
+  // removeNode deletes a node whose servers are all stopped or gone. The
+  // panel asks again when the node has usage history to keep, so the removal
+  // of accounting is never silent.
+  async function removeNode(node: StatusNode) {
+    const gone = node.servers.filter(s => !s.enabled || !s.online)
+    busy.value = node.id
+    try {
+      await ElMessageBox.confirm(`删除节点「${node.name}」及其 ${gone.length} 台已停用或离线的服务器（${gone.map(title).join('、')}）？它们的密钥随即失效，用量记录归档保留。若服务器上的 Agent 仍在运行，它会尝试用对接命令重新加入；要彻底移除，请先在服务器上卸载 Agent。`,
+        '删除节点', { confirmButtonText: '删除节点', cancelButtonText: '取消', type: 'warning' })
+      await deleteNode(node.id, false)
+    } catch (e) {
+      if (e instanceof APIError && e.code === 'node_delete_confirmation_required') {
+        await confirmForcedDelete(node, e.message)
+        return
+      }
+      failed(e)
+    } finally {
+      busy.value = 0
+    }
+  }
+
+  // confirmForcedDelete is the second confirmation of a node that has traffic
+  // and quota grants recorded against it.
+  async function confirmForcedDelete(node: StatusNode, message: string) {
+    try {
+      await ElMessageBox.confirm(message, '节点有历史用量', { confirmButtonText: '仍要删除', cancelButtonText: '取消', type: 'warning' })
+      await deleteNode(node.id, true)
+    } catch (e) {
+      failed(e)
+    }
+  }
+
+  async function deleteNode(id: number, force: boolean) {
+    await api(`admin/nodes/${id}${force ? '?force=true' : ''}`, 'DELETE', {})
+    ElMessage.success('节点已删除')
+    refresh()
+  }
+
   function report(done: number, errors: string[]) {
     if (!errors.length) {
       ElMessage.success(`已删除 ${done} 台服务器`)
@@ -130,5 +168,5 @@ export function useServerActions(refresh: () => void, title: (s: StatusServer) =
       { confirmButtonText: '知道了' }).catch(() => undefined)
   }
 
-  return { busy, upgradeServer, removeServer, removeOffline }
+  return { busy, upgradeServer, removeServer, removeOffline, removeNode }
 }

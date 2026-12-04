@@ -9,20 +9,12 @@ export type TitleMode = 'name' | 'hostname' | 'note' | 'ip'
 
 export const viewLabels: Record<ViewMode, string> = { cards: '卡片', table: '表格' }
 export const titleLabels: Record<TitleMode, string> = { name: '服务器名称', hostname: '主机名', note: '本地备注', ip: '出口 IP' }
-// Refresh intervals in milliseconds. Foreground: the window has focus;
-// background: visible without focus. A hidden tab does not refresh.
-export const intervalLimits = {
-  foreground: { min: 1000, max: 600000, fallback: 2000 },
-  background: { min: 1000, max: 3600000, fallback: 10000 },
-}
 export const noteLimit = 200
 
 export type StatusPrefs = {
   view: ViewMode
   node: number // 0: all nodes
   title: TitleMode
-  foreground: number
-  background: number
   nodeOrder: number[] // manual order of node groups
   order: Record<string, number[]> // manual order of server IDs per node
   notes: Record<string, string> // per server ID
@@ -43,10 +35,6 @@ function readJSON(key: string): unknown {
 function choice<T extends string>(value: string | null, options: Record<T, string>, fallback: T): T {
   return value !== null && Object.hasOwn(options, value) ? value as T : fallback
 }
-function interval(value: string | null, limits: { min: number; max: number; fallback: number }) {
-  const n = Number(value)
-  return value !== null && Number.isInteger(n) && n >= limits.min && n <= limits.max ? n : limits.fallback
-}
 function record<T>(value: unknown, valid: (v: unknown) => v is T): Record<string, T> {
   const out: Record<string, T> = {}
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -64,8 +52,6 @@ export function loadPrefs(): StatusPrefs {
     view: choice<ViewMode>(read('view'), viewLabels, 'cards'),
     node: Number.isSafeInteger(node) && node > 0 ? node : 0,
     title: choice<TitleMode>(read('title'), titleLabels, 'name'),
-    foreground: interval(read('foreground'), intervalLimits.foreground),
-    background: interval(read('background'), intervalLimits.background),
     nodeOrder: isOrder(nodeOrder) ? nodeOrder : [],
     order: record(readJSON('order'), isOrder),
     notes: record(readJSON('notes'), isNote),
@@ -80,8 +66,7 @@ function encode(value: StatusPrefs[keyof StatusPrefs]) {
 export type PrefsSnapshot = Record<keyof StatusPrefs, string | null>
 
 export function snapshotPrefs(p: StatusPrefs): PrefsSnapshot {
-  const defaults: StatusPrefs = { view: 'cards', node: 0, title: 'name', nodeOrder: [], order: {}, notes: {},
-    foreground: intervalLimits.foreground.fallback, background: intervalLimits.background.fallback }
+  const defaults: StatusPrefs = { view: 'cards', node: 0, title: 'name', nodeOrder: [], order: {}, notes: {} }
   const out = {} as PrefsSnapshot
   for (const key of Object.keys(defaults) as (keyof StatusPrefs)[]) {
     const value = encode(p[key])

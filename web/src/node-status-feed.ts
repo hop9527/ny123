@@ -1,22 +1,35 @@
 // Live data of the node status page. The page pulls the inventory over
 // /api/v1/admin/node-status/ws: it sends "pull", the panel answers with the
 // same JSON as GET /api/v1/admin/node-status, and the next pull follows one
-// interval after the answer. While the socket is unavailable the page polls
-// with GET and reconnects with backoff. Nothing is fetched while the tab is
-// hidden.
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { api, type StatusNode } from './api'
+// interval after the answer. Between answers the panel pushes {"type":
+// "metrics",...} every second with the newest sample of each server, which the
+// page merges in place, so rates and gauges move every second while the
+// inventory keeps its own slower pace. While the socket is unavailable the
+// page polls with GET and reconnects with backoff. Nothing is fetched while
+// the tab is hidden.
+import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { api, type Probe, type StatusNode } from './api'
 
 export type FeedMode = 'connecting' | 'socket' | 'polling'
 
 const connectTimeout = 8000 // a socket that does not open in time is given up
 const answerTimeout = 15000 // a pull without an answer ends the socket
-// The panel closes a socket that is silent for 120 s; with a longer refresh
-// interval the page says it is still there between pulls.
+// The panel closes a socket that is silent for 120 s; the page says it is
+// still there now and then.
 const keepaliveInterval = 50000
+// The inventory (servers, states, weights, notes) is read this often; the
+// samples themselves arrive pushed every second.
+const inventoryInterval = 2000
 const maxBackoff = 60000
 
-export function useStatusFeed(intervals: () => { foreground: number; background: number }) {
+// metricsFrame is the pushed sample of each server, keyed by server ID.
+type MetricsFrame = {
+  type: 'metrics'
+  at: number
+  servers?: Record<string, { metrics?: Probe | null; at?: number }>
+}
+
+export function useStatusFeed() {
   const nodes = shallowRef<StatusNode[]>([])
   const loaded = ref(false)
   const error = ref('')
@@ -35,15 +48,44 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let keepaliveTimer: ReturnType<typeof setInterval> | undefined
+  // The frame of each server the page already drew, so a sample is not merged
+  // twice and the list is not rebuilt while nothing new arrived.
+  const appliedAt = new Map<number, number>()
 
-  const delay = () => document.hasFocus() ? intervals().foreground : intervals().background
+  // mergeMetrics replaces the samples of the listed servers, keeping every
+  // other field of the inventory it already has.
+  function mergeMetrics(frame: MetricsFrame) {
+    const servers = frame.servers
+    if (!servers || !nodes.value.length) return
+    let touched = false
+    const next = nodes.value.map(node => {
+      let changed = false
+      const members = node.servers.map(server => {
+        const entry = servers[String(server.id)]
+        if (!entry || !entry.metrics) return server
+        const at = entry.at ?? 0
+        if (appliedAt.get(server.id) === at) return server
+        appliedAt.set(server.id, at)
+        changed = touched = true
+        return { ...server, metrics: entry.metrics, probe_received_at: at ? new Date(at).toISOString() : server.probe_received_at }
+      })
+      return changed ? { ...node, servers: members } : node
+    })
+    if (touched) {
+      nodes.value = next
+      updated.value = frame.at || Date.now()
+    }
+  }
 
   function accept(data: unknown) {
     if (Array.isArray(data)) {
       nodes.value = data as StatusNode[]
+      appliedAt.clear()
       loaded.value = true
       error.value = ''
       updated.value = Date.now()
+    } else if (data && typeof data === 'object' && (data as MetricsFrame).type === 'metrics') {
+      mergeMetrics(data as MetricsFrame)
     } else if (data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string') {
       error.value = (data as { error: string }).error
     }
@@ -76,12 +118,19 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
     }
     ws.onmessage = event => {
       if (socket !== ws || typeof event.data !== 'string') return
-      waiting = false
-      // Only a socket that answers counts as working: one that a proxy
-      // accepts and drops keeps backing off.
-      failures = 0
-      clearTimeout(answerTimer)
-      try { accept(JSON.parse(event.data)) } catch { /* not JSON: ignore */ }
+      let data: unknown
+      try { data = JSON.parse(event.data) } catch { return }
+      // A pushed sample answers nothing: the pull in flight is still waiting.
+      const pushed = !!data && typeof data === 'object' && (data as MetricsFrame).type === 'metrics'
+      if (!pushed) {
+        waiting = false
+        // Only a socket that answers counts as working: one that a proxy
+        // accepts and drops keeps backing off.
+        failures = 0
+        clearTimeout(answerTimer)
+      }
+      accept(data)
+      if (pushed) return
       if (again) {
         again = false
         pull()
@@ -121,7 +170,7 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
 
   function schedulePull() {
     clearTimeout(pullTimer)
-    if (open && !document.hidden) pullTimer = setTimeout(pull, delay())
+    if (open && !document.hidden) pullTimer = setTimeout(pull, inventoryInterval)
   }
 
   async function poll() {
@@ -138,7 +187,7 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
       polling = false
       // A refresh asked for while the socket pull is waiting is that pull's.
       if (!open && !disposed && !document.hidden) {
-        pollTimer = setTimeout(poll, again ? 0 : delay())
+        pollTimer = setTimeout(poll, again ? 0 : inventoryInterval)
         again = false
       }
     }
@@ -170,19 +219,15 @@ export function useStatusFeed(intervals: () => { foreground: number; background:
     if (!polling) void poll()
   }
 
-  // The interval follows window focus; reschedule the next fetch.
   function focusChanged() {
     if (document.hidden) return
     if (open) {
       if (!waiting) schedulePull()
     } else if (!polling) {
       clearTimeout(pollTimer)
-      pollTimer = setTimeout(poll, delay())
+      pollTimer = setTimeout(poll, inventoryInterval)
     }
   }
-
-  // New intervals apply to the fetch already scheduled too.
-  watch(() => { const v = intervals(); return `${v.foreground}/${v.background}` }, focusChanged)
 
   onMounted(() => {
     document.addEventListener('visibilitychange', visibility)

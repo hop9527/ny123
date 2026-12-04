@@ -30,7 +30,7 @@ function prefsChanged(e: StorageEvent) {
 }
 onMounted(() => window.addEventListener('storage', prefsChanged))
 onBeforeUnmount(() => window.removeEventListener('storage', prefsChanged))
-const feed = useStatusFeed(() => ({ foreground: prefs.foreground, background: prefs.background }))
+const feed = useStatusFeed()
 const { nodes, loaded, error, mode, updated, paused } = feed
 const now = ref(Date.now())
 // Uptimes show minutes; data refreshes re-render more often anyway.
@@ -152,7 +152,7 @@ function saveNote(value: string) {
   else delete notes[id]
   prefs.notes = notes
 }
-const settings = computed(() => ({ view: prefs.view, foreground: prefs.foreground, background: prefs.background, title: prefs.title }))
+const settings = computed(() => ({ view: prefs.view, title: prefs.title }))
 function saveSettings(value: typeof settings.value) {
   Object.assign(prefs, value)
   ElMessage.success('设置已保存在此浏览器')
@@ -219,18 +219,21 @@ function clearAll() {
                 <el-button size="small" :aria-label="`下移节点 ${group.node.name}`" :disabled="index === groups.length - 1" @click="moveNode(group.node.id, groups[index + 1].node.id)">下移</el-button>
               </el-button-group>
             </div>
-            <!-- <el-dropdown trigger="click" placement="bottom-end" :persistent="false" :disabled="busy === group.node.id">
+            <el-dropdown v-if="deletable(group.node)" trigger="click" placement="bottom-end" :persistent="false" :disabled="busy === group.node.id">
               <el-button class="status-more" circle :aria-label="`${group.node.name}的更多操作`" title="更多操作" :loading="busy === group.node.id">
                 <span v-if="busy !== group.node.id" aria-hidden="true">⋯</span>
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item v-if="deletable(group.node)" :disabled="busy === group.node.id" divided @click="actions.removeOffline(group.node)">
+                  <el-dropdown-item :disabled="busy === group.node.id" @click="actions.removeOffline(group.node)">
                     <span class="danger">删除已停用/离线服务器（{{ deletable(group.node) }}）</span>
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
-            </el-dropdown> -->
+            </el-dropdown>
+            <el-button v-if="group.node.removable" type="danger" plain size="small"
+              :loading="busy === group.node.id" :aria-label="`删除已离线节点 ${group.node.name}`"
+              @click="actions.removeNode(group.node)">删除节点</el-button>
           </div>
         </div>
         <Transition name="status-collapse">

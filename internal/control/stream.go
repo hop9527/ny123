@@ -27,6 +27,10 @@ import (
 const GrantWindow int64 = 256 << 20
 const MaxControlMessageBytes = 16 << 20
 
+// probePersistInterval is how often a server's probe row is rewritten while
+// the status page still follows every sample through memory.
+const probePersistInterval = 5 * time.Second
+
 type StreamServer struct {
 	pb.UnimplementedControlServer
 	Server *Server
@@ -141,6 +145,9 @@ func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presente
 	// The Agent repeats its latest probe sample until the next one is taken.
 	// An identical sample changes nothing, so skip its row lock and decoding.
 	var lastProbe *pb.Probe
+	// A sample is shown as soon as it arrives, but written to the row at most
+	// this often: a one-second sample rate must not multiply database writes.
+	var lastPersist time.Time
 	directIP := peerIP
 	publishIP := directIP != ""
 	for {
@@ -166,8 +173,21 @@ func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presente
 			return s.rejectReport(ctx, conn, node.ID, codes.InvalidArgument, "invalid report", nil)
 		}
 		probe := report.Probe
-		if lastProbe != nil && proto.Equal(probe, lastProbe) {
+		fresh := probe != nil && (lastProbe == nil || !proto.Equal(probe, lastProbe))
+		// The page reads this copy, so it shows the sample that just arrived
+		// without waiting for a pull to read the row below.
+		if fresh && validProbe(probe) {
+			if data, err := publicProbeJSON(probe); err == nil {
+				s.Server.statusLive.store(node.ID, liveSample{Data: data, At: time.Now(), SampledAt: probe.SampledAt})
+			}
+		}
+		// Persistence is paced: an unchanged sample, or one that arrived before
+		// the row's next write, is not stored again. Forwarded traffic is
+		// cumulative, so the next stored sample carries the skipped counters.
+		if report.Probe != nil && (!fresh || time.Since(lastPersist) < probePersistInterval) {
 			report.Probe = nil
+		} else if report.Probe != nil {
+			lastPersist = time.Now()
 		}
 		result, e := s.exchangeWithCredential(ctx, conn, node.ID, report, Hash(presentedToken))
 		if e != nil {
@@ -177,14 +197,6 @@ func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presente
 			return s.rejectReport(ctx, conn, node.ID, codes.FailedPrecondition, publicOperationError(e), e)
 		}
 		lastProbe = probe
-		// A new sample is shown at once, without waiting for a page pull to
-		// read the row the transaction above just wrote. The same check that
-		// guarded the write guards the copy kept in memory.
-		if report.Probe != nil && validProbe(probe) {
-			if data, err := publicProbeJSON(probe); err == nil {
-				s.Server.statusLive.store(node.ID, liveSample{Data: data, At: time.Now(), SampledAt: probe.SampledAt})
-			}
-		}
 		if publishIP {
 			s.Server.statusPeers.Store(node.ID, &directIP)
 			defer s.Server.statusPeers.CompareAndDelete(node.ID, &directIP)
