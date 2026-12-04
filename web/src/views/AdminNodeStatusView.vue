@@ -219,21 +219,26 @@ function clearAll() {
                 <el-button size="small" :aria-label="`下移节点 ${group.node.name}`" :disabled="index === groups.length - 1" @click="moveNode(group.node.id, groups[index + 1].node.id)">下移</el-button>
               </el-button-group>
             </div>
-            <el-dropdown v-if="deletable(group.node)" trigger="click" placement="bottom-end" :persistent="false" :disabled="busy === group.node.id">
+            <el-dropdown v-if="group.node.removable || deletable(group.node)" trigger="click" placement="bottom-end"
+              :persistent="false" :disabled="busy === group.node.id">
               <el-button class="status-more" circle :aria-label="`${group.node.name}的更多操作`" title="更多操作" :loading="busy === group.node.id">
                 <span v-if="busy !== group.node.id" aria-hidden="true">⋯</span>
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item :disabled="busy === group.node.id" @click="actions.removeOffline(group.node)">
+                  <el-dropdown-item v-if="deletable(group.node)" :disabled="busy === group.node.id"
+                    @click="actions.removeOffline(group.node)">
                     <span class="danger">删除已停用/离线服务器（{{ deletable(group.node) }}）</span>
+                  </el-dropdown-item>
+                  <!-- A node is removable once none of its servers is enabled and
+                       online: its machines are stopped or gone. -->
+                  <el-dropdown-item v-if="group.node.removable" :disabled="busy === group.node.id"
+                    @click="actions.removeNode(group.node)">
+                    <span class="danger">删除节点（连同它已离线的服务器）</span>
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-button v-if="group.node.removable" type="danger" plain size="small"
-              :loading="busy === group.node.id" :aria-label="`删除已离线节点 ${group.node.name}`"
-              @click="actions.removeNode(group.node)">删除节点</el-button>
           </div>
         </div>
         <Transition name="status-collapse">
