@@ -44,7 +44,7 @@ async function clear() {
         <span class="field-tip">所选内容为空时显示服务器名称。</span>
       </el-form-item>
       <el-form-item label="性能数据推送间隔（毫秒）">
-        <el-input-number v-model="form.pushInterval" :min="pushIntervalLimits.min" :max="pushIntervalLimits.max" :step="500" step-strictly
+        <el-input-number v-model="form.pushInterval" :min="pushIntervalLimits.min" :max="pushIntervalLimits.max" :step="500"
           aria-label="性能数据推送间隔（毫秒）" />
         <span class="field-tip">默认 {{ pushIntervalLimits.fallback }} 毫秒，最低 {{ pushIntervalLimits.min }} 毫秒。服务器每秒采样一次，设得更快不会多出数据。</span>
       </el-form-item>
