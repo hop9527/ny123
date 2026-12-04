@@ -21,14 +21,14 @@ async function opened() {
 </script>
 
 <template>
-  <el-dialog v-model="open" :title="`终端 · ${title}`" class="node-terminal-dialog" align-center
+  <el-dialog v-model="open" :title="`终端 · ${title}`" class="node-terminal-dialog" align-center draggable
     width="min(1040px, calc(100% - 24px))" append-to-body destroy-on-close :close-on-click-modal="false"
     @opened="opened" @close="ready = false">
     <template #header="{ titleId, titleClass }">
       <div class="node-terminal-heading">
         <h2 :id="titleId" :class="titleClass">终端 · {{ title }}</h2>
         <a class="node-terminal-popout" :href="terminalURL(nodeId, serverId)" target="_blank" rel="noopener noreferrer"
-          aria-label="在新标签页打开独立终端" title="在新标签页打开独立终端">
+          aria-label="在新标签页打开独立终端" title="在新标签页打开独立终端" @mousedown.stop>
           <Icon name="external-link" />
         </a>
       </div>
@@ -43,6 +43,8 @@ async function opened() {
 <style>
 .el-dialog.node-terminal-dialog { padding: 0; overflow: hidden; }
 .node-terminal-dialog .el-dialog__header { padding: 5px 50px 5px 16px; }
+.node-terminal-dialog.is-draggable .el-dialog__header { touch-action: none; }
+.node-terminal-popout { cursor: pointer; }
 .node-terminal-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; }
 .node-terminal-heading h2 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-terminal-popout {

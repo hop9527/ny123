@@ -80,7 +80,7 @@ async function copyUpgradeCommand() {
 </script>
 
 <template>
-  <el-dialog v-model="open" :title="`服务器信息 · ${title}`" width="min(640px, 94vw)" top="6vh" append-to-body>
+  <el-dialog v-model="open" :title="`服务器信息 · ${title}`" width="min(640px, 94vw)" top="6vh" append-to-body draggable>
     <dl class="server-info">
       <div v-for="[label, value, full] in rows" :key="label"><dt>{{ label }}</dt><dd :title="full">{{ value }}</dd></div>
     </dl>

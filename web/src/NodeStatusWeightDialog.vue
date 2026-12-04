@@ -42,7 +42,7 @@ async function save() {
 </script>
 
 <template>
-  <el-dialog v-model="open" :title="`调整权重 · ${title}`" width="min(440px, 94vw)" append-to-body>
+  <el-dialog v-model="open" :title="`调整权重 · ${title}`" width="min(440px, 94vw)" append-to-body draggable>
     <p class="weight-help">权重 0 即不在隧道转发中使用此服务器。建议：组内配置最低的机器设为 1，高配机器按 CPU 核心数等适量增加。</p>
     <el-form label-position="top" @submit.prevent="save">
       <el-form-item label="权重（0–1000）">

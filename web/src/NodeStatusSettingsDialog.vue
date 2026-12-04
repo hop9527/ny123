@@ -33,7 +33,7 @@ async function clear() {
 </script>
 
 <template>
-  <el-dialog v-model="open" title="状态页设置" width="min(480px, 94vw)" append-to-body>
+  <el-dialog v-model="open" title="状态页设置" width="min(480px, 94vw)" append-to-body draggable>
     <el-form label-position="top" @submit.prevent="save">
       <el-form-item label="显示方式">
         <el-radio-group v-model="form.view" aria-label="显示方式">
