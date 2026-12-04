@@ -252,3 +252,57 @@ func TestMetricsFrameFollowsFreshSamples(t *testing.T) {
 		t.Fatalf("nil store produced %q", empty)
 	}
 }
+
+// The page asks for its own pace, and an out-of-range request is clamped so a
+// viewer cannot make the panel push faster than the servers sample.
+func TestRequestedPushInterval(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want time.Duration
+		ok   bool
+	}{
+		{"interval:5000", 5 * time.Second, true},
+		{"interval:60000", time.Minute, true},
+		{"interval:1", time.Millisecond, true},
+		{"interval:0", 0, false},
+		{"interval:-5", 0, false},
+		{"interval:", 0, false},
+		{"interval:abc", 0, false},
+		{"pull", 0, false},
+		{"ping", 0, false},
+	} {
+		got, ok := requestedPushInterval(c.text)
+		if ok != c.ok || (ok && got != c.want) {
+			t.Errorf("%q -> %v, %v; want %v, %v", c.text, got, ok, c.want, c.ok)
+		}
+	}
+	if got := clampPushInterval(time.Millisecond); got != statusPushMin {
+		t.Errorf("fast request clamped to %v, want %v", got, statusPushMin)
+	}
+	if got := clampPushInterval(time.Hour); got != statusPushMax {
+		t.Errorf("slow request clamped to %v, want %v", got, statusPushMax)
+	}
+}
+
+// A viewer that slows the push down stops receiving samples at the old pace.
+func TestStatusSocketHonoursRequestedPace(t *testing.T) {
+	saved := statusPushInterval
+	statusPushInterval = 40 * time.Millisecond
+	t.Cleanup(func() { statusPushInterval = saved })
+	srv, _ := statusSocketServerPush(t, func() (string, bool) { return "[]", true },
+		func() string { return `{"type":"metrics","at":1,"servers":{}}` })
+	ws := dialStatus(t, srv)
+	// The slowest allowed pace is still a minute, so five seconds is enough to
+	// tell "paced" from "pushed every 40 ms".
+	if err := wsconn.SendText(ws, "interval:5000"); err != nil {
+		t.Fatal(err)
+	}
+	// The first sample may already be on its way; everything after it waits.
+	if _, err := receiveStatus(ws, 3*time.Second); err != nil {
+		t.Fatalf("no first push: %v", err)
+	}
+	start := time.Now()
+	if message, err := receiveStatus(ws, 1200*time.Millisecond); err == nil {
+		t.Fatalf("pushed %q again after %v, want the requested five seconds", message, time.Since(start))
+	}
+}

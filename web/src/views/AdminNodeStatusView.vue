@@ -30,7 +30,7 @@ function prefsChanged(e: StorageEvent) {
 }
 onMounted(() => window.addEventListener('storage', prefsChanged))
 onBeforeUnmount(() => window.removeEventListener('storage', prefsChanged))
-const feed = useStatusFeed()
+const feed = useStatusFeed(() => prefs.pushInterval)
 const { nodes, loaded, error, mode, updated, paused } = feed
 const now = ref(Date.now())
 // Uptimes show minutes; data refreshes re-render more often anyway.
@@ -152,7 +152,7 @@ function saveNote(value: string) {
   else delete notes[id]
   prefs.notes = notes
 }
-const settings = computed(() => ({ view: prefs.view, title: prefs.title }))
+const settings = computed(() => ({ view: prefs.view, title: prefs.title, pushInterval: prefs.pushInterval }))
 function saveSettings(value: typeof settings.value) {
   Object.assign(prefs, value)
   ElMessage.success('设置已保存在此浏览器')

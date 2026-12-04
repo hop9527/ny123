@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -26,10 +28,45 @@ const (
 var (
 	statusIdleTimeout  = 120 * time.Second // closed after this long without a pull
 	statusAuthInterval = 30 * time.Second  // the viewer's credentials are checked again
-	// statusPushInterval paces the sample push. Zero disables it, which the
-	// tests of the pull protocol use to keep their timing exact.
-	statusPushInterval = time.Second
+	// statusPushInterval is the default pace of the sample push; the page may
+	// ask for another one, within the bounds below. Zero disables the push,
+	// which the tests of the pull protocol use to keep their timing exact.
+	statusPushInterval = 3 * time.Second
 )
+
+// The page chooses how often samples arrive, but never faster than a server
+// samples its own counters.
+const (
+	statusPushMin = 2 * time.Second
+	statusPushMax = 60 * time.Second
+)
+
+// pushIntervalPrefix starts the page's request for another pace:
+// "interval:<milliseconds>".
+const pushIntervalPrefix = "interval:"
+
+// requestedPushInterval reads that request.
+func requestedPushInterval(text string) (time.Duration, bool) {
+	if !strings.HasPrefix(text, pushIntervalPrefix) {
+		return 0, false
+	}
+	ms, err := strconv.Atoi(strings.TrimPrefix(text, pushIntervalPrefix))
+	if err != nil || ms <= 0 {
+		return 0, false
+	}
+	return time.Duration(ms) * time.Millisecond, true
+}
+
+// clampPushInterval keeps a requested pace inside the bounds above.
+func clampPushInterval(d time.Duration) time.Duration {
+	if d < statusPushMin {
+		return statusPushMin
+	}
+	if d > statusPushMax {
+		return statusPushMax
+	}
+	return d
+}
 
 func (s *Server) adminNodeStatusSocket(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
@@ -103,6 +140,9 @@ func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (messag
 	gone := make(chan struct{})
 	var lastPull atomic.Int64
 	lastPull.Store(time.Now().UnixNano())
+	// The page decides how often samples arrive; its newest request wins.
+	var pace atomic.Int64
+	pace.Store(int64(statusPushInterval / time.Millisecond))
 	go func() {
 		defer close(gone)
 		for {
@@ -116,7 +156,12 @@ func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (messag
 			// Any text keeps the socket; the page sends "ping" between pulls
 			// when its refresh interval is longer than the idle timeout.
 			lastPull.Store(time.Now().UnixNano())
-			if string(data) != "pull" {
+			message := string(data)
+			if requested, ok := requestedPushInterval(message); ok {
+				pace.Store(int64(clampPushInterval(requested) / time.Millisecond))
+				continue
+			}
+			if message != "pull" {
 				continue
 			}
 			select {
@@ -133,11 +178,13 @@ func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (messag
 	idleTimeout := statusIdleTimeout
 	idle := time.NewTimer(idleTimeout)
 	defer idle.Stop()
+	// A timer, not a ticker: the page may change the pace while it is open.
 	var push <-chan time.Time
+	var pushTimer *time.Timer
 	if metrics != nil && statusPushInterval > 0 {
-		ticker := time.NewTicker(statusPushInterval)
-		defer ticker.Stop()
-		push = ticker.C
+		pushTimer = time.NewTimer(statusPushInterval)
+		defer pushTimer.Stop()
+		push = pushTimer.C
 	}
 	var answered time.Time
 	for {
@@ -160,6 +207,9 @@ func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (messag
 				if wsconn.SendText(ws, message) != nil {
 					return
 				}
+			}
+			if every := time.Duration(pace.Load()) * time.Millisecond; every > 0 {
+				pushTimer.Reset(every)
 			}
 			continue
 		}

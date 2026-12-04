@@ -7,8 +7,9 @@
 // inventory keeps its own slower pace. While the socket is unavailable the
 // page polls with GET and reconnects with backoff. Nothing is fetched while
 // the tab is hidden.
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { api, type Probe, type StatusNode } from './api'
+import { pushIntervalLimits } from './node-status'
 
 export type FeedMode = 'connecting' | 'socket' | 'polling'
 
@@ -29,7 +30,10 @@ type MetricsFrame = {
   servers?: Record<string, { metrics?: Probe | null; at?: number }>
 }
 
-export function useStatusFeed() {
+// useStatusFeed keeps the page live. The panel pushes the newest sample of
+// every server on the pace the page asks for, so an operator can slow a large
+// deployment down; the inventory itself keeps its own slower pace.
+export function useStatusFeed(pushInterval: () => number = () => pushIntervalLimits.fallback) {
   const nodes = shallowRef<StatusNode[]>([])
   const loaded = ref(false)
   const error = ref('')
@@ -114,6 +118,7 @@ export function useStatusFeed() {
       pollTimer = undefined
       clearInterval(keepaliveTimer)
       keepaliveTimer = setInterval(() => { if (open && socket === ws && !document.hidden) ws.send('ping') }, keepaliveInterval)
+      sendPushInterval()
       pull()
     }
     ws.onmessage = event => {
@@ -155,6 +160,14 @@ export function useStatusFeed() {
         reconnectTimer = setTimeout(connect, backoff * (0.8 + Math.random() * 0.4))
       }
     }
+  }
+
+  // sendPushInterval tells the panel how often to push samples. A socket that
+  // has not opened yet is served when it does.
+  function sendPushInterval() {
+    if (!open || !socket) return
+    const ms = Math.round(pushInterval())
+    socket.send(`interval:${ms > 0 ? ms : pushIntervalLimits.fallback}`)
   }
 
   function pull() {
@@ -233,6 +246,8 @@ export function useStatusFeed() {
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('focus', focusChanged)
     window.addEventListener('blur', focusChanged)
+    // A new pace applies to the socket already open.
+    watch(pushInterval, sendPushInterval)
     if (document.hidden) return
     connect()
   })

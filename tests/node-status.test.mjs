@@ -10,7 +10,7 @@ class MemoryStorage {
 const storage = new MemoryStorage()
 Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
 
-const { bandwidthParts, clearPrefs, forwardedBandwidth, forwardedRate, inSavedOrder, loadPrefs, matchingServers, moveItem, sampleBandwidth, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
+const { bandwidthParts, clearPrefs, forwardedBandwidth, forwardedRate, inSavedOrder, loadPrefs, matchingServers, moveItem, pushIntervalLimits, pushIntervalOf, sampleBandwidth, savePrefs, serverSubtitle, serverTitle, shortStamp, snapshotPrefs, terminalHint, uptimeText } = await import('../web/src/node-status.ts')
 
 const server = (id, extra = {}) => ({ id, name: `server-${id}`, hostname: '', enabled: true, online: true, bound: true, terminal: false,
   reported_ipv4: '', reported_ipv6: '', peer_ip: '', boot_time: null, ...extra })
@@ -117,18 +117,21 @@ test('times are shown in UTC+8', () => {
 test('preferences are validated, stored only when changed and cleared completely', () => {
   clearPrefs()
   const defaults = loadPrefs()
-  // The refresh interval is no longer a preference: the panel pushes samples
-  // every second, so nothing has to be polled.
-  assert.deepEqual(defaults, { view: 'cards', node: 0, title: 'name', nodeOrder: [], order: {}, notes: {} })
+  // The panel pushes samples on this pace, three seconds by default.
+  assert.deepEqual(defaults, { view: 'cards', node: 0, title: 'name', pushInterval: 3000, nodeOrder: [], order: {}, notes: {} })
   savePrefs(defaults)
   assert.deepEqual(Object.keys(storage), [], 'defaults are not stored')
-  savePrefs({ ...defaults, view: 'table', order: { 10: [3, 1] }, notes: { 22: '备用' } })
-  assert.deepEqual(Object.keys(storage).sort(), ['nekopass.status.notes', 'nekopass.status.order', 'nekopass.status.view'])
-  assert.deepEqual(loadPrefs(), { ...defaults, view: 'table', order: { 10: [3, 1] }, notes: { 22: '备用' } })
-  // Intervals saved by an older build are ignored, not resurrected.
+  savePrefs({ ...defaults, view: 'table', pushInterval: 5000, order: { 10: [3, 1] }, notes: { 22: '备用' } })
+  assert.deepEqual(Object.keys(storage).sort(), ['nekopass.status.notes', 'nekopass.status.order', 'nekopass.status.pushInterval', 'nekopass.status.view'])
+  assert.deepEqual(loadPrefs(), { ...defaults, view: 'table', pushInterval: 5000, order: { 10: [3, 1] }, notes: { 22: '备用' } })
+  // Intervals from the old refresh settings are ignored, not resurrected.
   storage.setItem('nekopass.status.foreground', '1500')
   assert.equal('foreground' in loadPrefs(), false)
   storage.removeItem('nekopass.status.foreground')
+  // A pace outside the bounds falls back to the default instead of sticking.
+  storage.setItem('nekopass.status.pushInterval', '1')
+  assert.equal(loadPrefs().pushInterval, pushIntervalLimits.fallback)
+  storage.removeItem('nekopass.status.pushInterval')
   // Edited or stale values fall back to the defaults.
   storage.setItem('nekopass.status.view', 'grid')
   storage.setItem('nekopass.status.node', '-4')
@@ -142,6 +145,15 @@ test('preferences are validated, stored only when changed and cleared completely
   storage.setItem('unrelated', 'kept')
   clearPrefs()
   assert.deepEqual(Object.keys(storage), ['unrelated'])
+})
+
+test('the push pace is clamped so the panel is never asked to go faster than it samples', () => {
+  assert.equal(pushIntervalLimits.fallback, 3000)
+  assert.equal(pushIntervalOf(500), pushIntervalLimits.min)
+  assert.equal(pushIntervalOf(pushIntervalLimits.min), pushIntervalLimits.min)
+  assert.equal(pushIntervalOf(4500.4), 4500)
+  assert.equal(pushIntervalOf(10 * pushIntervalLimits.max), pushIntervalLimits.max)
+  assert.equal(pushIntervalOf(NaN), pushIntervalLimits.fallback)
 })
 
 test('legacy automatic sort preferences leave saved server order intact', () => {

@@ -11,10 +11,20 @@ export const viewLabels: Record<ViewMode, string> = { cards: '卡片', table: '�
 export const titleLabels: Record<TitleMode, string> = { name: '服务器名称', hostname: '主机名', note: '本地备注', ip: '出口 IP' }
 export const noteLimit = 200
 
+// How often the panel pushes performance samples, in milliseconds. The panel
+// samples every second, so asking for less than two seconds gains nothing, and
+// a large deployment may want a slower pace.
+export const pushIntervalLimits = { min: 2000, max: 60000, fallback: 3000 }
+
+export function pushIntervalOf(ms: number) {
+  return Number.isFinite(ms) ? Math.min(pushIntervalLimits.max, Math.max(pushIntervalLimits.min, Math.round(ms))) : pushIntervalLimits.fallback
+}
+
 export type StatusPrefs = {
   view: ViewMode
   node: number // 0: all nodes
   title: TitleMode
+  pushInterval: number // milliseconds between pushed samples, 0 to stop them
   nodeOrder: number[] // manual order of node groups
   order: Record<string, number[]> // manual order of server IDs per node
   notes: Record<string, string> // per server ID
@@ -47,11 +57,14 @@ const isNote = (v: unknown): v is string => typeof v === 'string' && v.trim() !=
 
 export function loadPrefs(): StatusPrefs {
   const node = Number(read('node'))
+  const interval = Number(read('pushInterval'))
   const nodeOrder = readJSON('nodeOrder')
   return {
     view: choice<ViewMode>(read('view'), viewLabels, 'cards'),
     node: Number.isSafeInteger(node) && node > 0 ? node : 0,
     title: choice<TitleMode>(read('title'), titleLabels, 'name'),
+    pushInterval: interval >= pushIntervalLimits.min && interval <= pushIntervalLimits.max
+      ? Math.round(interval) : pushIntervalLimits.fallback,
     nodeOrder: isOrder(nodeOrder) ? nodeOrder : [],
     order: record(readJSON('order'), isOrder),
     notes: record(readJSON('notes'), isNote),
@@ -66,7 +79,7 @@ function encode(value: StatusPrefs[keyof StatusPrefs]) {
 export type PrefsSnapshot = Record<keyof StatusPrefs, string | null>
 
 export function snapshotPrefs(p: StatusPrefs): PrefsSnapshot {
-  const defaults: StatusPrefs = { view: 'cards', node: 0, title: 'name', nodeOrder: [], order: {}, notes: {} }
+  const defaults: StatusPrefs = { view: 'cards', node: 0, title: 'name', pushInterval: pushIntervalLimits.fallback, nodeOrder: [], order: {}, notes: {} }
   const out = {} as PrefsSnapshot
   for (const key of Object.keys(defaults) as (keyof StatusPrefs)[]) {
     const value = encode(p[key])
