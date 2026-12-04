@@ -40,12 +40,16 @@ func run() error {
 	grpcAddr := flag.String("grpc", ":9443", "agent control listen address")
 	web := flag.String("web", "/opt/nekopass/web", "built frontend directory")
 	showVersion := flag.Bool("version", false, "show build version")
+	// A separate flag keeps the -version line, which deployment scripts parse
+	// by exact text, unchanged.
+	showProtocol := flag.Bool("protocol", false, "show the configuration capability version")
 	flag.Parse()
+	if *showProtocol {
+		fmt.Println(pb.CurrentVersion)
+		return nil
+	}
 	if *showVersion {
-		// The protocol version travels with the build version so a deployed
-		// revision can be matched to the capability set it advertises without
-		// reading the source at that commit.
-		fmt.Printf("nekopass %s %s/%s protocol=%d\n", release.Version, runtime.GOOS, runtime.GOARCH, pb.CurrentVersion)
+		fmt.Printf("nekopass %s %s/%s\n", release.Version, runtime.GOOS, runtime.GOARCH)
 		return nil
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

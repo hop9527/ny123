@@ -30,6 +30,9 @@ func run() error {
 	server := flag.String("server", os.Getenv("NEKOPASS_SERVER"), "control endpoint: wss://panel-host (through the panel URL), https://host:port (verified TLS) or http://host:port (h2c)")
 	statePath := flag.String("state", "/var/lib/nekopass-agent/state.db", "durable state; never delete or clone between nodes")
 	showVersion := flag.Bool("version", false, "show build version")
+	// A separate flag keeps the -version line, which the updater parses by
+	// exact text, unchanged.
+	showProtocol := flag.Bool("protocol", false, "show the configuration capability version")
 	terminalHelper := flag.Bool("terminal-helper", false, "serve one web terminal session on the socket in stdin/stdout (root helper started by <service>-terminal.socket)")
 	terminalKey := flag.String("terminal-key", "", "panel public key for terminal tickets (default /etc/nekopass/terminal.pub, or /etc/<service>/terminal.pub)")
 	serviceName := flag.String("service", "nekopass-agent", "service name of this installation, used by -terminal-helper")
@@ -37,10 +40,12 @@ func run() error {
 	if version != "dev" {
 		release.Version = version
 	}
+	if *showProtocol {
+		fmt.Println(pb.CurrentVersion)
+		return nil
+	}
 	if *showVersion {
-		// The protocol version travels with the build version so a running node
-		// can be matched to the capability set it advertises.
-		fmt.Printf("nekopass-agent %s %s/%s protocol=%d\n", release.Version, runtime.GOOS, runtime.GOARCH, pb.CurrentVersion)
+		fmt.Printf("nekopass-agent %s %s/%s\n", release.Version, runtime.GOOS, runtime.GOARCH)
 		return nil
 	}
 	if *terminalHelper {

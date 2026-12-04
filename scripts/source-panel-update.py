@@ -18,7 +18,7 @@ NAME = 'nekopass-source-update'
 REQUEST = STATE / 'source-update-request.json'
 RESULT = STATE / 'source-update-result.json'
 SHA = re.compile(r'[a-f0-9]{40}')
-PROTOCOL = re.compile(r'protocol=([0-9]{1,9})')
+PROTOCOL_OUTPUT = re.compile(r'[0-9]{1,9}')
 ASSETS = {'install-agent.sh', 'nekopass-agent-linux-amd64', 'nekopass-agent-linux-arm64'}
 
 
@@ -85,11 +85,13 @@ def deployed_protocol(web):
     """
     try:
         binary = trusted(pathlib.Path(web).parent / 'bin' / 'nekopass')
-        out = subprocess.run([str(binary), '-version'], capture_output=True, text=True, timeout=30)
+        out = subprocess.run([str(binary), '-protocol'], capture_output=True, text=True, timeout=30)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    match = PROTOCOL.search(out.stdout) if out.returncode == 0 else None
-    return int(match.group(1)) if match else None
+    value = out.stdout.strip()
+    if out.returncode != 0 or not PROTOCOL_OUTPUT.fullmatch(value):
+        return None
+    return int(value)
 
 
 def publish_version(site, web, commit):
