@@ -1,11 +1,14 @@
 package control
 
 import (
-	"github.com/nekopass/nekopass/internal/probe"
-	pb "github.com/nekopass/nekopass/internal/protocol"
+	"encoding/json"
 	"math"
 	"strings"
 	"time"
+
+	"github.com/nekopass/nekopass/internal/probe"
+	pb "github.com/nekopass/nekopass/internal/protocol"
+	"google.golang.org/protobuf/proto"
 )
 
 // userProbeHidden removes the machine description from probes shown to
@@ -42,6 +45,21 @@ func cleanProbeForwarding(p *pb.Probe) {
 }
 
 func usableRate(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
+
+// publicProbeJSON is the stored and displayed form of a sample: the machine
+// description is bounded, the boot identity, the interface counters and the
+// forwarding session stay on the Agent's side. The status page also keeps the
+// result in memory, so it must never hold what the database may not.
+func publicProbeJSON(p *pb.Probe) (json.RawMessage, error) {
+	public := proto.Clone(p).(*pb.Probe)
+	cleanProbeForwarding(public)
+	public.BootId = ""
+	public.NetworkCounters = nil
+	public.NetworkCountersReady = false
+	public.ForwardedUploadBytes, public.ForwardedDownloadBytes = 0, 0
+	cleanProbeSystem(public)
+	return json.Marshal(public)
+}
 
 func validProbe(p *pb.Probe) bool {
 	for _, v := range []float64{p.CpuPercent, p.RxMbps, p.TxMbps, p.Load1, p.Load5, p.Load15, p.DiskReadBytesPerSecond, p.DiskWriteBytesPerSecond} {

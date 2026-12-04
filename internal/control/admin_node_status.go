@@ -191,6 +191,14 @@ func (s *Server) loadNodeStatus(ctx context.Context) ([]statusNode, error) {
 		member.TunnelHost = configuredStatusAddress(member.TunnelHost)
 		member.ReportedIPv4 = observedStatusIP(member.ReportedIPv4)
 		member.ReportedIPv6 = observedStatusIP(member.ReportedIPv6)
+		// A connected server's newest sample is held in memory: the page shows
+		// it without waiting for its next pull to read the row back. The SQL
+		// check above still decides whether a stale row is shown at all.
+		if sample, ok := s.statusLive.fresh(member.ID, time.Now()); ok && member.Enabled && member.Online {
+			member.Metrics = sample.Data
+			received := sample.At
+			member.ProbeReceived = &received
+		}
 		member.BootTime = probeBootTime(member.Metrics)
 		if ip, ok := s.statusPeers.Load(member.ID); ok {
 			member.PeerIP = *ip.(*string)

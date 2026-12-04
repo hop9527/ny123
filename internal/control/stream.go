@@ -177,6 +177,14 @@ func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presente
 			return s.rejectReport(ctx, conn, node.ID, codes.FailedPrecondition, publicOperationError(e), e)
 		}
 		lastProbe = probe
+		// A new sample is shown at once, without waiting for a page pull to
+		// read the row the transaction above just wrote. The same check that
+		// guarded the write guards the copy kept in memory.
+		if report.Probe != nil && validProbe(probe) {
+			if data, err := publicProbeJSON(probe); err == nil {
+				s.Server.statusLive.store(node.ID, liveSample{Data: data, At: time.Now(), SampledAt: probe.SampledAt})
+			}
+		}
 		if publishIP {
 			s.Server.statusPeers.Store(node.ID, &directIP)
 			defer s.Server.statusPeers.CompareAndDelete(node.ID, &directIP)

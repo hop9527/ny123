@@ -35,9 +35,13 @@ func (s *Server) adminNodeStatusSocket(w http.ResponseWriter, r *http.Request) {
 	viewer := s.statusViewer(r)
 	wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true, MaxMessage: 64}, func(ws *wsconn.Conn) {
 		checked, every := time.Now(), statusAuthInterval
-		serveStatusSocket(ws, func(ctx context.Context) (string, bool) {
+		// A new sample wakes the socket, so the page shows it as soon as the
+		// Agent reports instead of at its next pull.
+		wake, unwatch := s.statusLive.watch()
+		defer unwatch()
+		serveStatusSocketWake(ws, func(ctx context.Context) (string, bool) {
 			return s.statusAnswer(ctx, viewer, &checked, every)
-		})
+		}, wake)
 	})
 }
 
@@ -77,6 +81,13 @@ func (s *Server) statusViewer(r *http.Request) func(context.Context) (bool, erro
 // statusIdleTimeout or loses access (answer returns false after its last
 // message). Pulls that arrive faster than statusPullInterval share one answer.
 func serveStatusSocket(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool)) {
+	serveStatusSocketWake(ws, answer, nil)
+}
+
+// serveStatusSocketWake is serveStatusSocket with a wake channel: an arriving
+// sample is answered like a pull, so a viewer sees it without asking. Answers
+// keep the same minimum pace, so a burst of samples yields one answer.
+func serveStatusSocketWake(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool), wake <-chan struct{}) {
 	pulls := make(chan struct{}, 1)
 	gone := make(chan struct{})
 	var lastPull atomic.Int64
@@ -123,6 +134,7 @@ func serveStatusSocket(ws *wsconn.Conn, answer func(context.Context) (message st
 			}
 			return
 		case <-pulls:
+		case <-wake:
 		}
 		if wait := statusPullInterval - time.Since(answered); wait > 0 {
 			timer := time.NewTimer(wait)

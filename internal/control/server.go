@@ -39,6 +39,7 @@ type Server struct {
 	telegramStatus  atomic.Pointer[telegramStatus]
 	panelProbe      atomic.Pointer[pb.Probe]
 	statusPeers     sync.Map // physical node ID -> *string, for authenticated direct connections
+	statusLive      *liveSamples
 	statusCountries *statusCountryCache
 	streamOnce      sync.Once
 	stream          *StreamServer
@@ -73,7 +74,7 @@ func New(p *pgxpool.Pool) *Server {
 }
 
 func NewWithContext(ctx context.Context, p *pgxpool.Pool) *Server {
-	s := &Server{Pool: p, query: store.New(p), loginBuckets: map[string]*loginBucket{}, loginWorkers: make(chan struct{}, 4), terminals: newTerminalHub()}
+	s := &Server{Pool: p, query: store.New(p), loginBuckets: map[string]*loginBucket{}, loginWorkers: make(chan struct{}, 4), terminals: newTerminalHub(), statusLive: newLiveSamples()}
 	s.statusCountries = newStatusCountryCache(ctx, lookupIPinfoCountry)
 	if _, err := rand.Read(s.loginBucketKey[:]); err != nil {
 		panic(err)

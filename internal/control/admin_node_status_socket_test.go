@@ -28,6 +28,19 @@ func statusSocketServer(t *testing.T, answer func(n int64) (string, bool)) (*htt
 	return srv, &calls
 }
 
+// statusSocketServerWake is statusSocketServer with a wake channel, as the
+// real socket uses for samples that arrive between pulls.
+func statusSocketServerWake(t *testing.T, answer func() (string, bool), wake chan struct{}) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true, MaxMessage: 64}, func(ws *wsconn.Conn) {
+			serveStatusSocketWake(ws, func(context.Context) (string, bool) { return answer() }, wake)
+		})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func dialStatus(t *testing.T, srv *httptest.Server) *wsconn.Conn {
 	t.Helper()
 	ws, err := wsconn.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/", nil)

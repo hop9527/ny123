@@ -123,14 +123,8 @@ func acceptProbe(ctx context.Context, tx pgx.Tx, node int64, p *pb.Probe, now ti
 			return err
 		}
 	}
-	public := proto.Clone(p).(*pb.Probe)
-	public.BootId = ""
-	public.NetworkCounters = nil
-	public.NetworkCountersReady = false
 	// The session and its age stay to recognise the session's next sample.
-	public.ForwardedUploadBytes, public.ForwardedDownloadBytes = 0, 0
-	cleanProbeSystem(public)
-	data, err := json.Marshal(public)
+	data, err := publicProbeJSON(p)
 	if err != nil {
 		return err
 	}
