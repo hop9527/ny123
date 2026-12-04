@@ -12,6 +12,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nekopass/nekopass/internal/padding"
@@ -335,19 +336,23 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 	defer stopUpstream()
 	defer upstream.Close()
 	_ = upstream.SetReadDeadline(time.Now().Add(5 * time.Second))
-	reader := bufio.NewReaderSize(upstream, 8192)
-	prefix, peekErr := reader.Peek(4)
-	if peekErr != nil {
+	// Only the four byte magic is inspected before the request is parsed, so a
+	// tunnel connection needs no buffered reader: an 8 KiB buffer per
+	// connection was pure allocation on an exit carrying fifteen thousand of
+	// them. The UDP and camouflage paths still buffer, and see the magic bytes
+	// replayed through bufferedConn's prefix.
+	var probe [4]byte
+	if _, err := io.ReadFull(upstream, probe[:]); err != nil {
 		return
 	}
-	padded := [4]byte(prefix) == paddedTunnelMagic
-	if !padded && [4]byte(prefix) != tunnelMagic {
-		if prefix[0] == 'N' && prefix[1] == 'P' && prefix[2] == 'T' {
+	padded := probe == paddedTunnelMagic
+	if !padded && probe != tunnelMagic {
+		if probe[0] == 'N' && probe[1] == 'P' && probe[2] == 'T' {
 			// Reject incompatible padding versions before reading credentials or
 			// treating the binary request as an HTTP camouflage request.
 			return
 		}
-		e.handleUDPStream(ctx, upstream, reader)
+		e.handleUDPStream(ctx, upstream, bufio.NewReader(&bufferedConn{Conn: upstream, prefix: probe[:]}))
 		return
 	}
 	scheme, err := nodePadding(e.node.Load())
@@ -359,12 +364,10 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 			return
 		}
 	}
-	upstream = &bufferedConn{Conn: upstream, reader: reader}
+	// The magic was already read as probe; the rest of the hello follows it.
 	var header [4 + 8 + 8 + 64 + 2]byte
-	if _, err := io.ReadFull(upstream, header[:]); err != nil {
-		return
-	}
-	if [4]byte(header[:4]) != tunnelMagic && [4]byte(header[:4]) != paddedTunnelMagic {
+	copy(header[:4], probe[:])
+	if _, err := io.ReadFull(upstream, header[4:]); err != nil {
 		return
 	}
 	ingress := int64(binary.BigEndian.Uint64(header[4:12]))
@@ -414,19 +417,37 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 	}
 	defer targetConn.Close()
 	// One shared tick drives every relay's periodic authorization check, so an
-	// exit carrying many streams does not pay a timer and a goroutine wakeup
-	// per stream.
-	ticks, unsubscribe := e.ticker.subscribe()
+	// exit carrying many streams does not pay a timer per stream. A stream that
+	// moved nothing during an interval is only re-checked on the slow lane:
+	// almost every connection on a busy exit is idle at any moment.
+	activity := &atomic.Int64{}
+	activity.Store(wallSeconds())
+	fast, slow, unsubscribe := e.ticker.subscribe()
 	defer unsubscribe()
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
+		check := func() bool {
+			return e.targetAllowed(targetConn) && e.plainTunnelAllowed(ruleID, ingress, userID, epoch, target, key)
+		}
+		last := activity.Load()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticks:
-				if !e.targetAllowed(targetConn) || !e.plainTunnelAllowed(ruleID, ingress, userID, epoch, target, key) {
+			case <-fast:
+				if current := activity.Load(); current == last {
+					continue
+				} else {
+					last = current
+				}
+				if !check() {
+					cancel()
+					return
+				}
+			case <-slow:
+				last = activity.Load()
+				if !check() {
 					cancel()
 					return
 				}
@@ -448,14 +469,14 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 	}
 	finished := make(chan error, 2)
 	go func() {
-		err := copyTunnelStream(targetConn, upstream, &e.forwarded.upload)
+		err := copyTunnelStream(targetConn, upstream, &e.forwarded.upload, activity)
 		if tcp, ok := targetConn.(*net.TCPConn); ok {
 			_ = tcp.CloseWrite()
 		}
 		finished <- err
 	}()
 	go func() {
-		err := copyTunnelStream(upstream, targetConn, &e.forwarded.download)
+		err := copyTunnelStream(upstream, targetConn, &e.forwarded.download, activity)
 		if tcp, ok := upstream.(interface{ CloseWrite() error }); ok {
 			_ = tcp.CloseWrite()
 		}

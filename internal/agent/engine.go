@@ -182,6 +182,11 @@ func (e *Engine) Apply(c *pb.ControlMessage) error {
 
 // apply runs with e.mu held.
 func (e *Engine) apply(c *pb.ControlMessage) error {
+	// A revision changes what relays are allowed to do, so each of them
+	// re-checks its authorization as soon as it is applied instead of waiting
+	// for the slow lane. That is what lets an idle connection poll rarely while
+	// a revocation still takes effect immediately.
+	defer e.ticker.wake()
 	// An Agent too old for the rest of this configuration must still be able
 	// to update itself.
 	if err := e.configureUpdate(c.Update); err != nil {
@@ -422,8 +427,11 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 		return
 	}
 
+	// Activity is kept in whole seconds from the shared clock: perf on a host
+	// without a fast clocksource shows time.Now() as a syscall, and this is
+	// updated for every chunk a relay moves.
 	activity := &atomic.Int64{}
-	activity.Store(time.Now().UnixNano())
+	activity.Store(wallSeconds())
 	ctx, cancel := context.WithCancel(context.WithValue(l.ctx, activityKey{}, activity))
 	defer cancel()
 	defer client.Close()
@@ -493,12 +501,20 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 		target = secured
 	}
 	defer target.Close()
-	activity.Store(time.Now().UnixNano())
+	activity.Store(wallSeconds())
 	stopped := make(chan struct{})
 	defer close(stopped)
-	ticks, unsubscribe := e.ticker.subscribe()
+	fast, slow, unsubscribe := e.ticker.subscribe()
 	defer unsubscribe()
 	go func() {
+		// The fast lane only re-checks a connection that moved something in
+		// the last interval; an idle one is left to the slow lane.
+		check := func() {
+			if !a.billingAllowed(rate) || (l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target)) || (l.runtime.idleTimeout > 0 && wallSeconds()-activity.Load() >= int64(l.runtime.idleTimeout/time.Second)) {
+				cancel()
+			}
+		}
+		last := activity.Load()
 		for {
 			select {
 			case <-ctx.Done():
@@ -507,10 +523,16 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 				return
 			case <-stopped:
 				return
-			case <-ticks:
-				if !a.billingAllowed(rate) || (l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target)) || (l.runtime.idleTimeout > 0 && time.Since(time.Unix(0, activity.Load())) >= l.runtime.idleTimeout) {
-					cancel()
+			case <-fast:
+				if current := activity.Load(); current == last {
+					continue
+				} else {
+					last = current
 				}
+				check()
+			case <-slow:
+				last = activity.Load()
+				check()
 			}
 		}
 	}()
@@ -548,7 +570,7 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 	writes := 0
 	send := func(n int, write func(int) (int, error)) error {
 		if activity != nil {
-			activity.Store(time.Now().UnixNano())
+			activity.Store(wallSeconds())
 		}
 		for remaining := n; remaining > 0; {
 			// A splice read may exceed the minimum account or rule burst.
@@ -574,8 +596,8 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 			}
 			writes++
 			written, err := write(size)
-			if written > 0 && activity != nil {
-				activity.Store(time.Now().UnixNano())
+			if written > 0 && activity != nil && writes%16 == 1 {
+				activity.Store(wallSeconds())
 			}
 			reservation.finish(written)
 			count.Add(int64(written))
