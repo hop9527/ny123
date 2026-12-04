@@ -117,12 +117,18 @@ test('times are shown in UTC+8', () => {
 test('preferences are validated, stored only when changed and cleared completely', () => {
   clearPrefs()
   const defaults = loadPrefs()
-  assert.deepEqual(defaults, { view: 'cards', node: 0, title: 'name', foreground: 2000, background: 10000, nodeOrder: [], order: {}, notes: {} })
+  // The refresh interval is no longer a preference: the panel pushes samples
+  // every second, so nothing has to be polled.
+  assert.deepEqual(defaults, { view: 'cards', node: 0, title: 'name', nodeOrder: [], order: {}, notes: {} })
   savePrefs(defaults)
   assert.deepEqual(Object.keys(storage), [], 'defaults are not stored')
-  savePrefs({ ...defaults, view: 'table', foreground: 1500, order: { 10: [3, 1] }, notes: { 22: '备用' } })
-  assert.deepEqual(Object.keys(storage).sort(), ['nekopass.status.foreground', 'nekopass.status.notes', 'nekopass.status.order', 'nekopass.status.view'])
-  assert.deepEqual(loadPrefs(), { ...defaults, view: 'table', foreground: 1500, order: { 10: [3, 1] }, notes: { 22: '备用' } })
+  savePrefs({ ...defaults, view: 'table', order: { 10: [3, 1] }, notes: { 22: '备用' } })
+  assert.deepEqual(Object.keys(storage).sort(), ['nekopass.status.notes', 'nekopass.status.order', 'nekopass.status.view'])
+  assert.deepEqual(loadPrefs(), { ...defaults, view: 'table', order: { 10: [3, 1] }, notes: { 22: '备用' } })
+  // Intervals saved by an older build are ignored, not resurrected.
+  storage.setItem('nekopass.status.foreground', '1500')
+  assert.equal('foreground' in loadPrefs(), false)
+  storage.removeItem('nekopass.status.foreground')
   // Edited or stale values fall back to the defaults.
   storage.setItem('nekopass.status.view', 'grid')
   storage.setItem('nekopass.status.node', '-4')
