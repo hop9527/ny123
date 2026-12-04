@@ -174,7 +174,7 @@ function clearAll() {
     <div class="status-page">
       <header class="status-toolbar">
         <div class="status-heading">
-          <h1>节点状态</h1>
+          <!-- <h1>节点状态</h1> -->
           <span class="status-live" :class="paused ? 'paused' : mode" role="status">{{ liveText }}<template v-if="updatedText"> · {{ updatedText }}</template></span>
         </div>
         <div class="status-controls">

@@ -105,6 +105,7 @@ sudo nekopassctl panel reset-password # 重置管理员密码
 
 https://hajidishu.github.io/nekopass/
 
+
 >文档由ai总结，目前缺少人工润色，但是不影响你查看
 
 ## 编译
