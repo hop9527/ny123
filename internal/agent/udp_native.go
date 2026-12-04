@@ -172,17 +172,31 @@ func (e *Engine) readNativeUDP(l *nativeUDPListener) {
 		if !exists {
 			continue
 		}
-		_, id, seq, kind, msg, index, total, body, valid := decodeNative(wire, link.key, true)
-		if !valid {
-			continue
-		}
+		var id [16]byte
+		copy(id[:], wire[16:32])
 		l.mu.Lock()
 		peer := l.peers[id]
 		l.mu.Unlock()
+		if peer != nil && (peer.key != link.key || peer.remoteAddr != source) {
+			continue
+		}
+		// An established peer verifies with the keys it already holds; only a
+		// new peer's opening packets derive them, which is once per handshake.
+		var seq uint64
+		var kind byte
+		var msg uint32
+		var index, total int
+		var body []byte
+		var valid bool
 		if peer != nil {
-			if peer.key != link.key || peer.remoteAddr != source {
-				continue
-			}
+			_, seq, kind, msg, index, total, body, valid = decodeNativeKeyed(wire, peer.recvKey, peer.route)
+		} else {
+			_, _, seq, kind, msg, index, total, body, valid = decodeNative(wire, link.key, true)
+		}
+		if !valid {
+			continue
+		}
+		if peer != nil {
 			if kind == nativeOpen {
 				if l.envelope == nil {
 					peer.send(nativeAccepted, nil)
@@ -437,7 +451,7 @@ func dialNativeDatagram(ctx, lifetime context.Context, r *pb.Rule, target string
 					continue
 				}
 			}
-			_, pid, seq, kind, msg, index, total, body, ok := decodeNative(wire, peer.key, false)
+			pid, seq, kind, msg, index, total, body, ok := decodeNativeKeyed(wire, peer.recvKey, peer.route)
 			if ok && pid == id {
 				if kind == nativeChallenge || kind == nativeAccepted {
 					if peer.envelope != nil && !peer.replay.takeSequence(seq) {

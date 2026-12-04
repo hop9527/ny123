@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -39,6 +40,7 @@ type nativePeer struct {
 	id                          [16]byte
 	key                         string
 	sendKey                     []byte
+	recvKey                     []byte
 	envelope                    *nativeEnvelope
 	ingressToExit               bool
 	handshakeConfirmed          atomic.Bool
@@ -100,7 +102,12 @@ var nativeWireBuffers = sync.Pool{New: func() any { b := make([]byte, nativeHead
 
 func newNativePeer(ctx context.Context, conn *net.UDPConn, remote *net.UDPAddr, key string, id [16]byte, queued *atomic.Int64, sendIngressToExit bool) *nativePeer {
 	ctx, cancel := context.WithCancel(ctx)
-	return &nativePeer{ctx: ctx, cancel: cancel, conn: conn, remote: remote, remoteAddr: udpAddrPort(remote), key: key, id: id, route: nativeRouteTag(key), queue: make(chan nativeMessage, 64), parts: map[uint32]*udpParts{}, queued: queued, deadlineChanged: make(chan struct{}, 1), sendKey: nativePacketKey(key, id, sendIngressToExit), ingressToExit: sendIngressToExit}
+	// Both directions are keyed once here: a relay verifies a datagram MAC for
+	// every packet it receives, and deriving the key for each of them was two
+	// HMAC setups per datagram on top of the MAC itself.
+	sendKey := nativePacketKey(key, id, sendIngressToExit)
+	recvKey := nativePacketKey(key, id, !sendIngressToExit)
+	return &nativePeer{ctx: ctx, cancel: cancel, conn: conn, remote: remote, remoteAddr: udpAddrPort(remote), key: key, id: id, route: nativeRouteTag(key), queue: make(chan nativeMessage, 64), parts: map[uint32]*udpParts{}, queued: queued, deadlineChanged: make(chan struct{}, 1), sendKey: sendKey, recvKey: recvKey, ingressToExit: sendIngressToExit}
 }
 func (p *nativePeer) send(kind byte, body []byte) error {
 	if len(body) > maxDatagram {
@@ -178,15 +185,30 @@ func decodeNative(wire []byte, key string, ingressToExit bool) (route, id [16]by
 		return
 	}
 	copy(id[:], wire[16:32])
-	mac := hmac.New(sha256.New, nativePacketKey(key, id, ingressToExit))
-	mac.Write(wire[:len(wire)-nativeMAC])
-	if !hmac.Equal(mac.Sum(nil), wire[len(wire)-nativeMAC:]) {
-		return
-	}
 	copy(route[:], wire[:16])
 	if route != nativeRouteTag(key) {
 		return
 	}
+	_, seq, kind, msg, index, total, body, ok = decodeNativeKeyed(wire, nativePacketKey(key, id, ingressToExit), route)
+	return
+}
+
+// decodeNativeKeyed verifies one datagram with the peer's receive key and the
+// route tag its link already carries, so a relay does not derive either for
+// each packet. It returns id zeroed: callers that need it read wire[16:32].
+func decodeNativeKeyed(wire []byte, recvKey []byte, route [16]byte) (id [16]byte, seq uint64, kind byte, msg uint32, index, total int, body []byte, ok bool) {
+	if len(wire) < nativeHeader+nativeMAC || len(wire) > nativeHeader+nativePartSize+nativeMAC {
+		return
+	}
+	if !bytes.Equal(wire[:16], route[:]) {
+		return
+	}
+	mac := hmac.New(sha256.New, recvKey)
+	mac.Write(wire[:len(wire)-nativeMAC])
+	if !hmac.Equal(mac.Sum(nil), wire[len(wire)-nativeMAC:]) {
+		return
+	}
+	copy(id[:], wire[16:32])
 	seq = binary.BigEndian.Uint64(wire[32:40])
 	kind = wire[40]
 	msg = binary.BigEndian.Uint32(wire[41:45])
@@ -247,11 +269,16 @@ func (p *nativePeer) receive(seq uint64, kind byte, msg uint32, index, total int
 	if p.ctx.Err() != nil {
 		return
 	}
-	now := time.Now()
-	for id, parts := range p.parts {
-		if parts.expires.Before(now) {
-			p.queued.Add(-parts.queued)
-			delete(p.parts, id)
+	// Fragment deadlines matter only while a fragment set is held, and the
+	// shared millisecond clock avoids a clock syscall for every datagram: this
+	// host has no fast clock source, so time.Now() traps to the hypervisor.
+	if len(p.parts) > 0 {
+		now := time.UnixMilli(wallMillis())
+		for id, parts := range p.parts {
+			if parts.expires.Before(now) {
+				p.queued.Add(-parts.queued)
+				delete(p.parts, id)
+			}
 		}
 	}
 	if kind != nativeData {
@@ -261,12 +288,27 @@ func (p *nativePeer) receive(seq uint64, kind byte, msg uint32, index, total int
 		p.queueControlLocked(kind, body)
 		return
 	}
+	if total == 1 {
+		// The common case: one datagram in one fragment. Queue a single copy
+		// instead of a fragment table plus an assembled copy of it.
+		charge := udpQueueCharge(len(body))
+		if p.queued.Add(charge) > maxQueuedUDPBytes {
+			p.queued.Add(-charge)
+			return
+		}
+		select {
+		case p.queue <- nativeMessage{kind: nativeData, payload: append([]byte{}, body...)}:
+		default:
+			p.queued.Add(-charge)
+		}
+		return
+	}
 	parts := p.parts[msg]
 	if parts == nil {
 		if len(p.parts) >= 8 {
 			return
 		}
-		parts = &udpParts{fragments: make([][]byte, total), expires: now.Add(3 * time.Second)}
+		parts = &udpParts{fragments: make([][]byte, total), expires: time.UnixMilli(wallMillis()).Add(3 * time.Second)}
 		p.parts[msg] = parts
 	}
 	if len(parts.fragments) != total || parts.fragments[index] != nil || parts.bytes+len(body) > maxDatagram {

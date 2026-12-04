@@ -4,8 +4,6 @@ package probe
 
 import (
 	"bytes"
-	pb "github.com/nekopass/nekopass/internal/protocol"
-	"golang.org/x/sys/unix"
 	"io"
 	"math"
 	"os"
@@ -15,6 +13,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	pb "github.com/nekopass/nekopass/internal/protocol"
+	"golang.org/x/sys/unix"
 )
 
 type netBytes struct{ rx, tx uint64 }
@@ -29,7 +30,20 @@ type Sampler struct {
 	diskTime            time.Time
 	sockets             []byte
 	system              *systemInfo
+	// Socket counts from the last scan and when it ran; see socketScanInterval.
+	connsAt            time.Time
+	connsTCP, connsUDP int64
+	connsReady         bool
 }
+
+// socketScanInterval bounds how often the socket tables are counted. Counting
+// established TCP sockets means reading /proc/net/tcp{,6} and /proc/net/udp{,6},
+// and the kernel formats every socket on the machine as text for each of those
+// reads: on an exit carrying tens of thousands of connections one pass costs
+// hundreds of milliseconds, far more than the probe interval justifies. The
+// other values are still sampled at the configured rate; only these counts are
+// allowed to trail.
+const socketScanInterval = 30 * time.Second
 
 // systemInfo describes the machine. It does not change while the process
 // runs, so it is read once.
@@ -339,13 +353,16 @@ func (s *Sampler) Sample(c *pb.NodeConfig) *pb.Probe {
 		s.network = all
 		s.last = now
 	}
-	tcp, tcpOK := s.countSockets("/proc/net/tcp", true)
-	tcp6, _ := s.countSockets("/proc/net/tcp6", true)
-	udp, udpOK := s.countSockets("/proc/net/udp", false)
-	udp6, _ := s.countSockets("/proc/net/udp6", false)
-	p.TcpConnections = tcp + tcp6
-	p.UdpSockets = udp + udp6
-	p.ConnectionsReady = tcpOK && udpOK
+	if s.connsAt.IsZero() || now.Sub(s.connsAt) >= socketScanInterval {
+		tcp, tcpOK := s.countSockets("/proc/net/tcp", true)
+		tcp6, _ := s.countSockets("/proc/net/tcp6", true)
+		udp, udpOK := s.countSockets("/proc/net/udp", false)
+		udp6, _ := s.countSockets("/proc/net/udp6", false)
+		s.connsTCP, s.connsUDP, s.connsReady, s.connsAt = tcp+tcp6, udp+udp6, tcpOK && udpOK, now
+	}
+	p.TcpConnections = s.connsTCP
+	p.UdpSockets = s.connsUDP
+	p.ConnectionsReady = s.connsReady
 	if data, e := os.ReadFile("/proc/loadavg"); e == nil {
 		f := strings.Fields(string(data))
 		if len(f) >= 3 {
