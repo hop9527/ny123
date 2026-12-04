@@ -94,8 +94,15 @@ const nodeStatusQuery = `WITH servers AS (
 		n.last_seen, n.probe_received_at, COALESCE(n.last_seen > now()-interval '12 seconds', false) AS online,
 		(n.enabled AND n.terminal_supported AND n.protocol_version >= $1
 			AND COALESCE(n.last_seen > now()-interval '12 seconds', false)) AS terminal,
-		(n.parent_node_id IS NOT NULL AND (NOT n.enabled OR n.last_seen IS NULL
-			OR n.last_seen < now()-make_interval(secs => $2))) AS deletable,
+		-- A server may go once it is switched off or gone. The first server is
+		-- the node itself, so it may only go when another machine of the node is
+		-- online to take over the node's identity.
+		((n.parent_node_id IS NOT NULL AND (NOT n.enabled OR n.last_seen IS NULL
+			OR n.last_seen < now()-make_interval(secs => $2)))
+			OR (n.parent_node_id IS NULL AND (NOT n.enabled OR n.last_seen IS NULL
+			OR n.last_seen < now()-make_interval(secs => $2))
+			AND EXISTS(SELECT 1 FROM nodes s WHERE s.parent_node_id=n.id AND s.enabled
+			AND COALESCE(s.last_seen > now()-interval '12 seconds', false)))) AS deletable,
 		COALESCE(n.probe->>'arch','') AS arch, COALESCE(n.probe->>'platform','') AS platform,
 		COALESCE(n.probe->>'kernel','') AS kernel, COALESCE((n.probe->>'cpu_cores')::int,0) AS cpu_cores,
 		COALESCE(n.probe->>'cpu_model','') AS cpu_model,

@@ -275,35 +275,41 @@ func (s *Server) deleteNodeServer(w http.ResponseWriter, r *http.Request) {
 	if !s.requireLogicalNode(ctx, tx, node, w) {
 		return
 	}
-	if server == node {
-		fail(w, 409, "首台服务器不能单独删除；要移除整个节点，请在节点列表中删除节点")
-		return
-	}
 	forwarded, err := exitForwards(ctx, tx, node)
 	if err != nil {
 		s.dbError(w, err)
 		return
 	}
-	// The row lock orders the ledger snapshot after the server's last report.
-	var enabled, offline, ledger bool
-	err = tx.QueryRow(ctx, `SELECT n.enabled,`+serverOffline+`,
-		EXISTS(SELECT 1 FROM grants WHERE node_id=n.id) OR EXISTS(SELECT 1 FROM rule_usage WHERE node_id=n.id)
-		FROM nodes n WHERE n.id=$1 AND n.parent_node_id=$2 FOR UPDATE`, server, node).Scan(&enabled, &offline, &ledger)
-	if errors.Is(err, pgx.ErrNoRows) {
-		fail(w, 404, "服务器不属于此节点")
-		return
-	}
-	if err != nil {
-		s.dbError(w, err)
-		return
-	}
-	if enabled && !offline {
-		fail(w, 409, "服务器已启用且在线：请先停用，或等它离线 1 分钟后再删除")
-		return
-	}
-	if err = deleteNodeRow(ctx, tx, server, current(r).ID, ledger); err != nil {
-		s.dbError(w, err)
-		return
+	if server == node {
+		// The first server is the node itself: its row is the node id that
+		// rules, grants and tunnels point at, so it is never dropped. Another
+		// machine of the node moves into that row instead, and its own row
+		// goes, which removes the machine that stopped reporting.
+		if !s.replaceFirstServer(ctx, tx, node, current(r).ID, w) {
+			return
+		}
+	} else {
+		// The row lock orders the ledger snapshot after the server's last report.
+		var enabled, offline, ledger bool
+		err = tx.QueryRow(ctx, `SELECT n.enabled,`+serverOffline+`,
+			EXISTS(SELECT 1 FROM grants WHERE node_id=n.id) OR EXISTS(SELECT 1 FROM rule_usage WHERE node_id=n.id)
+			FROM nodes n WHERE n.id=$1 AND n.parent_node_id=$2 FOR UPDATE`, server, node).Scan(&enabled, &offline, &ledger)
+		if errors.Is(err, pgx.ErrNoRows) {
+			fail(w, 404, "服务器不属于此节点")
+			return
+		}
+		if err != nil {
+			s.dbError(w, err)
+			return
+		}
+		if enabled && !offline {
+			fail(w, 409, "服务器已启用且在线：请先停用，或等它离线 1 分钟后再删除")
+			return
+		}
+		if err = deleteNodeRow(ctx, tx, server, current(r).ID, ledger); err != nil {
+			s.dbError(w, err)
+			return
+		}
 	}
 	if forwarded && !s.exitStillForwards(ctx, tx, node, w) {
 		return
@@ -380,4 +386,113 @@ func (s *Server) nodeServerScheduling(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]int64{"id": saved})
+}
+
+// machineColumns lists the columns of a server row that describe the machine —
+// its credential, addresses, probe, state — and leave out the logical node's
+// policy, which the node row owns (listeners, tunnel, TLS, rates).
+func machineColumns(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	policy := map[string]bool{}
+	for _, column := range strings.Split(nodePolicyColumns, ",") {
+		if column = strings.TrimSpace(column); column != "" {
+			policy[column] = true
+		}
+	}
+	// The node keeps its identity: its id, its place in the tree, its name and
+	// its load-balancing strategy.
+	for _, column := range []string{"id", "parent_node_id", "name", "server_strategy", "created_at"} {
+		policy[column] = true
+	}
+	rows, err := tx.Query(ctx, `SELECT column_name FROM information_schema.columns
+		WHERE table_schema=current_schema() AND table_name='nodes' ORDER BY ordinal_position`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var columns []string
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if !policy[name] {
+			columns = append(columns, name)
+		}
+	}
+	return columns, rows.Err()
+}
+
+// replaceFirstServer removes the machine of a node's first server by moving
+// another machine of the same node into the node's own row. The node id never
+// changes, so rules, grants, tunnel settings and history keep pointing at the
+// same node; only the machine behind it is replaced. The machine that moves
+// keeps its own credential, so its Agent keeps reporting without reinstalling.
+//
+// The first server must be switched off or gone, and the node must run another
+// enabled, online machine to take over.
+func (s *Server) replaceFirstServer(ctx context.Context, tx pgx.Tx, node, actor int64, w http.ResponseWriter) bool {
+	var enabled, offline bool
+	err := tx.QueryRow(ctx, `SELECT n.enabled,`+serverOffline+` FROM nodes n WHERE n.id=$1 FOR UPDATE`, node).Scan(&enabled, &offline)
+	if err != nil {
+		s.dbError(w, err)
+		return false
+	}
+	if enabled && !offline {
+		fail(w, 409, "首台服务器已启用且在线：请先停用，或等它离线 1 分钟后再删除")
+		return false
+	}
+	var successor int64
+	err = tx.QueryRow(ctx, `SELECT id FROM nodes
+		WHERE parent_node_id=$1 AND enabled AND COALESCE(last_seen>now()-interval '12 seconds',false)
+		ORDER BY id LIMIT 1 FOR UPDATE`, node).Scan(&successor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, 409, "此节点没有别的在线服务器可以接管节点身份：请先让另一台服务器上线，或删除整个节点")
+		return false
+	}
+	if err != nil {
+		s.dbError(w, err)
+		return false
+	}
+	var ledger bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM grants WHERE node_id=$1)
+		OR EXISTS(SELECT 1 FROM rule_usage WHERE node_id=$1)`, successor).Scan(&ledger)
+	if err != nil {
+		s.dbError(w, err)
+		return false
+	}
+	if ledger {
+		if err = archiveNodeAccounting(ctx, tx, successor, actor); err != nil {
+			s.dbError(w, err)
+			return false
+		}
+	}
+	columns, err := machineColumns(ctx, tx)
+	if err != nil {
+		s.dbError(w, err)
+		return false
+	}
+	if len(columns) == 0 {
+		s.dbError(w, errors.New("no machine columns on nodes"))
+		return false
+	}
+	list := strings.Join(columns, ",")
+	// The successor's machine is set aside, its row is deleted, and only then
+	// is the node row rewritten: the credential exists once at every step, so
+	// the unique constraints are never violated.
+	if _, err = tx.Exec(ctx, `CREATE TEMP TABLE replaced_machine ON COMMIT DROP AS
+		SELECT `+list+` FROM nodes WHERE id=$1`, successor); err != nil {
+		s.dbError(w, err)
+		return false
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM nodes WHERE id=$1`, successor); err != nil {
+		s.dbError(w, err)
+		return false
+	}
+	if _, err = tx.Exec(ctx, `UPDATE nodes AS n SET (`+list+`) = (SELECT `+list+` FROM replaced_machine)
+		WHERE n.id=$1`, node); err != nil {
+		s.dbError(w, err)
+		return false
+	}
+	slog.Info("node first server replaced", "node_id", node, "successor_id", successor, "admin_id", actor)
+	return true
 }

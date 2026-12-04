@@ -13,7 +13,7 @@ const upgradeHint = computed(() => upgradeBlocker(props.server))
 // The node's first server is the node itself, so only the node can be
 // removed; every other server may go once it is switched off or gone.
 const deleteBlocked = computed(() => props.server.primary
-  ? '首台服务器不能单独删除：请在节点菜单删除整个节点'
+  ? '首台服务器是节点本身：需要另一台服务器在线接管，或删除整个节点'
   : '服务器仍在线，离线 1 分钟后可删除')
 
 function openTerminal() {

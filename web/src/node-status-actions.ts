@@ -81,11 +81,20 @@ export function useServerActions(refresh: () => void, title: (s: StatusServer) =
     }
   }
 
+  // deleteServerHint says what removing this server does. The first server is
+  // the node itself: another online machine takes over the node's identity, so
+  // rules, quotas and tunnels keep working.
+  function deleteServerHint(s: StatusServer) {
+    return s.primary
+      ? `删除首台服务器「${title(s)}」？它是节点本身，因此会把另一台在线服务器（ID 最小的那台）的机器身份搬进节点：节点 ID、规则、额度与隧道配置都不变，该服务器继续用原密钥工作。离线这台机器的记录随后删除，用量记录归档保留。`
+      : `删除服务器「${title(s)}」？它的密钥随即失效，用量记录归档保留。若服务器上的 Agent 仍在运行，它会用对接命令作为新服务器重新加入本节点（已启用、权重 1）；要彻底移除，请先在服务器上卸载 Agent，或重置对接命令。`
+  }
+
   async function removeServer(node: StatusNode, s: StatusServer) {
     if (!s.deletable) return
     busy.value = s.id
     try {
-      await ElMessageBox.confirm(`删除服务器「${title(s)}」？它的密钥随即失效，用量记录归档保留。若服务器上的 Agent 仍在运行，它会用对接命令作为新服务器重新加入本节点（已启用、权重 1）；要彻底移除，请先在服务器上卸载 Agent，或重置对接命令。`, '删除服务器',
+      await ElMessageBox.confirm(deleteServerHint(s), '删除服务器',
         { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' })
       await api(`admin/nodes/${node.id}/servers/${s.id}`, 'DELETE', {})
       ElMessage.success('服务器已删除')
