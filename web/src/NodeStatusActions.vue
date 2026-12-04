@@ -10,6 +10,11 @@ const props = defineProps<{ node: StatusNode; server: StatusServer; title: strin
 const emit = defineEmits<{ terminal: [server: StatusServer]; weight: []; info: []; upgrade: []; remove: [] }>()
 const hint = computed(() => terminalHint(props.server))
 const upgradeHint = computed(() => upgradeBlocker(props.server))
+// The node's first server is the node itself, so only the node can be
+// removed; every other server may go once it is switched off or gone.
+const deleteBlocked = computed(() => props.server.primary
+  ? '首台服务器不能单独删除：请在节点菜单删除整个节点'
+  : '服务器仍在线，离线 1 分钟后可删除')
 
 function openTerminal() {
   if (props.server.terminal) emit('terminal', props.server)
@@ -36,6 +41,10 @@ function openTerminal() {
       <template #menu>
         <el-dropdown-item v-if="node.tunnel_exit_enabled" @click="emit('weight')">调整权重</el-dropdown-item>
         <el-dropdown-item @click="emit('info')">信息</el-dropdown-item>
+        <el-dropdown-item v-if="server.deletable" class="danger" :disabled="busy" @click="!busy && emit('remove')">
+          删除服务器
+        </el-dropdown-item>
+        <el-dropdown-item v-else-if="!server.enabled || !server.online" disabled>{{ deleteBlocked }}</el-dropdown-item>
       </template>
     </NodeStatusActionButton>
     <NodeStatusActionButton v-else hint="信息 / 本地备注" :aria-label="`${title} 的信息与本地备注`"
