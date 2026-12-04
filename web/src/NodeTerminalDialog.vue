@@ -21,9 +21,11 @@ async function opened() {
 </script>
 
 <template>
-  <el-dialog v-model="open" :title="`终端 · ${title}`" class="node-terminal-dialog" align-center draggable
+  <!-- overflow lets the window be dragged past the viewport edge, so the page
+       behind it stays readable while the terminal is in use. -->
+  <el-dialog v-model="open" :title="`终端 · ${title}`" class="node-terminal-dialog" align-center draggable overflow
     width="min(1040px, calc(100% - 24px))" append-to-body destroy-on-close :close-on-click-modal="false"
-    @opened="opened" @close="ready = false">
+    modal-class="node-terminal-modal" @opened="opened" @close="ready = false">
     <template #header="{ titleId, titleClass }">
       <div class="node-terminal-heading">
         <h2 :id="titleId" :class="titleClass">终端 · {{ title }}</h2>
@@ -42,6 +44,9 @@ async function opened() {
 
 <style>
 .el-dialog.node-terminal-dialog { padding: 0; overflow: hidden; }
+/* A lighter backdrop: the terminal is a tool used next to the page, not a page
+   of its own, so what is behind it stays readable. */
+.el-overlay.node-terminal-modal { background-color: rgba(0, 0, 0, 0.18); }
 .node-terminal-dialog .el-dialog__header { padding: 5px 50px 5px 16px; }
 .node-terminal-dialog.is-draggable .el-dialog__header { touch-action: none; }
 .node-terminal-popout { cursor: pointer; }
