@@ -141,6 +141,11 @@ const (
 	// stableSession is how long a session must last before the next reconnect
 	// starts again from reconnectMinDelay.
 	stableSession = 30 * time.Second
+	// reportInterval is how long a session waits between a report and the next
+	// one. Every report locks every account and checkpoints the state, so a
+	// one-second cadence spent a fixed cost per second on both nodes for
+	// allowance and rule counters the panel does not need that often.
+	reportInterval = 2 * time.Second
 )
 
 type reconnectBackoff struct{ next time.Duration }
@@ -286,7 +291,7 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, token stri
 		select {
 		case <-ctx.Done():
 			return exchanged, ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(reportInterval):
 		}
 	}
 }

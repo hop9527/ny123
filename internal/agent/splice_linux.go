@@ -10,6 +10,17 @@ import (
 
 const spliceBatchSize = 128 << 10
 
+// A pipe pair is cheap to hold but splicing is far cheaper than relaying the
+// same bytes through user space. The pool therefore covers the connection
+// counts a busy exit node carries: when it runs dry every additional stream
+// falls back to io.CopyBuffer, which copies each 32 KiB in the process and
+// shows up as CPU time per forwarded byte. Each active pipe holds two FDs, so
+// both limits stay far below the service's LimitNOFILE of 65536.
+const (
+	splicePipeIdle    = 256
+	splicePipeMaximum = 1024
+)
+
 type splicePipe [2]int
 
 type splicePipePool struct {
@@ -17,10 +28,10 @@ type splicePipePool struct {
 	allocated chan struct{}
 }
 
-// Limit both active and cached pipes across all rules. Each pipe uses two FDs.
+// Limit both active and cached pipes across all rules.
 var streamSplicePipes = splicePipePool{
-	idle:      make(chan splicePipe, 32),
-	allocated: make(chan struct{}, 128),
+	idle:      make(chan splicePipe, splicePipeIdle),
+	allocated: make(chan struct{}, splicePipeMaximum),
 }
 
 func (p *splicePipePool) get() (splicePipe, bool) {

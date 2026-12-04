@@ -41,6 +41,10 @@ type Conn struct {
 	finished, writeClosed                 bool
 	writeCloseErr                         error
 	reads, wasteBytes, extraBytes, writes int
+	// shaped assembles a fragment and its chaff in scratch, which writeMu
+	// serialises. Sizing a fresh slice for every record was the largest
+	// allocation on a shaped tunnel's write path.
+	scratch []byte
 }
 
 func NewConn(c net.Conn, s *Scheme) *Conn { return &Conn{Conn: c, scheme: s} }
@@ -148,6 +152,16 @@ func write(c net.Conn, b []byte) (int, error) {
 	return n, err
 }
 
+// buffer returns scratch sized to n. writeMu serialises shaped, so one
+// connection needs only this buffer. Callers clear the bytes they do not
+// write: reusing it must never put an earlier record on the wire.
+func (c *Conn) buffer(n int) []byte {
+	if cap(c.scratch) < n {
+		c.scratch = make([]byte, n)
+	}
+	return c.scratch[:n]
+}
+
 // shaped writes complete serialized data frames, splitting TLS writes if the
 // policy requests it. Waste is inserted only after a complete real frame.
 func (c *Conn) shaped(b []byte) (sent int, err error) {
@@ -176,12 +190,13 @@ func (c *Conn) shaped(b []byte) (sent int, err error) {
 			if len(b) > 0 {
 				extra := size - len(b)
 				if extra > overhead && c.extraBytes+extra <= dataPaddingBudget {
-					// The caller's pooled frame has room for the final fragment and
-					// padding is small and bounded; never retain it between writes.
-					out := make([]byte, len(b)+extra)
+					// Assemble the fragment and its chaff in the connection's own
+					// buffer instead of allocating for every record.
+					out := c.buffer(len(b) + extra)
 					copy(out, b)
 					h := header(wasteCommand, extra-overhead)
 					copy(out[len(b):], h[:])
+					clear(out[len(b)+overhead:])
 					c.extraBytes += extra
 					n, e := write(c.Conn, out)
 					sent += min(n, len(b))
@@ -198,8 +213,9 @@ func (c *Conn) shaped(b []byte) (sent int, err error) {
 				b = nil
 			} else if c.extraBytes+size+overhead <= dataPaddingBudget {
 				h := header(wasteCommand, size)
-				out := make([]byte, overhead+size)
+				out := c.buffer(overhead + size)
 				copy(out, h[:])
+				clear(out[overhead:])
 				c.extraBytes += len(out)
 				if _, e := write(c.Conn, out); e != nil {
 					return sent, e

@@ -29,10 +29,14 @@ type Account struct {
 	state           *State
 	policy          *pb.UserPolicy
 	limiter         *rate.Limiter
-	active          atomic.Int64
-	wanted          time.Time
-	fatal           error
-	ips             map[string]int
+	// noSpeedLimit lets the relay skip the limiter for an account without a
+	// speed cap: WaitN still takes its lock and reads the clock for every
+	// 32 KiB it is asked about.
+	noSpeedLimit atomic.Bool
+	active       atomic.Int64
+	wanted       time.Time
+	fatal        error
+	ips          map[string]int
 	// hold keeps idle allowance from being released while the panel's quota
 	// period for this user is behind the local one: the panel has no grant
 	// to record the release against and would refuse the node's reports.
@@ -65,6 +69,7 @@ func (a *Account) configure(p *pb.UserPolicy) error {
 		limit = rate.Inf
 	}
 	a.limiter.SetLimit(limit)
+	a.noSpeedLimit.Store(p.SpeedBps == 0)
 	// About 10 ms of burst capacity, bounded to avoid large short transfers bypassing the cap.
 	a.limiter.SetBurst(int(max(int64(BufferSize), min(p.SpeedBps/100, 1<<20))))
 	// The next checkpoint stores a raised allowance. Losing it in a crash is
@@ -175,6 +180,16 @@ func (a *Account) count(n int) {
 	a.disk.Traffic += int64(n)
 	a.disk.Charged += int64(n)
 	a.mu.Unlock()
+}
+
+// waitTraffic applies the account's speed limit to n bytes. An account with no
+// speed cap returns at once: rate.Limiter.WaitN would still take its mutex and
+// read the clock for every 32 KiB the relay hands it.
+func (a *Account) waitTraffic(ctx context.Context, n int) error {
+	if a.noSpeedLimit.Load() {
+		return nil
+	}
+	return a.limiter.WaitN(ctx, n)
 }
 
 // Caller holds mu through the atomic checkpoint so a reservation cannot be overwritten.

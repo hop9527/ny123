@@ -413,16 +413,19 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 		return
 	}
 	defer targetConn.Close()
+	// One shared tick drives every relay's periodic authorization check, so an
+	// exit carrying many streams does not pay a timer and a goroutine wakeup
+	// per stream.
+	ticks, unsubscribe := e.ticker.subscribe()
+	defer unsubscribe()
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-ticks:
 				if !e.targetAllowed(targetConn) || !e.plainTunnelAllowed(ruleID, ingress, userID, epoch, target, key) {
 					cancel()
 					return

@@ -3,9 +3,8 @@
 package padding
 
 import (
-	"crypto/rand"
 	"fmt"
-	"math/big"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 )
@@ -90,15 +89,15 @@ func Parse(lines []string) (*Scheme, error) {
 	return s, nil
 }
 
+// randomSize picks a length in [low, high). The range is a cap on how much
+// chaff a record carries, not key material, so it is drawn from the fast
+// generator: a cryptographic read here cost two allocations per record on a
+// path that shapes every write of a tunnel.
 func randomSize(r interval) (int, error) {
-	if r.low == r.high {
+	if r.low >= r.high {
 		return r.low, nil
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(r.high-r.low)))
-	if err != nil {
-		return 0, err
-	}
-	return r.low + int(n.Int64()), nil
+	return r.low + rand.IntN(r.high-r.low), nil
 }
 func (s *Scheme) AuthSize() (int, error) {
 	if len(s.rules[0]) == 0 {

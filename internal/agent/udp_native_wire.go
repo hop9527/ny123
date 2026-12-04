@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,7 @@ type nativePeer struct {
 	cancel                      context.CancelFunc
 	conn                        *net.UDPConn
 	remote                      *net.UDPAddr
+	remoteAddr                  netip.AddrPort
 	route                       [16]byte
 	id                          [16]byte
 	key                         string
@@ -81,9 +83,24 @@ func nativePacketKey(key string, id [16]byte, ingressToExit bool) []byte {
 	return mac.Sum(nil)
 }
 
+// udpAddrPort normalizes an address for comparison: IPv4 in its 16-byte form
+// and IPv4 in dotted form name the same peer.
+func udpAddrPort(a *net.UDPAddr) netip.AddrPort {
+	if a == nil {
+		return netip.AddrPort{}
+	}
+	ap := a.AddrPort()
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+}
+
+// One packet buffer is taken per send and returned once the packet is on the
+// socket. The relay moves a datagram at a time; allocating the buffer for each
+// of them was a steady cost on the exit's UDP path.
+var nativeWireBuffers = sync.Pool{New: func() any { b := make([]byte, nativeHeader+nativePartSize+nativeMAC); return &b }}
+
 func newNativePeer(ctx context.Context, conn *net.UDPConn, remote *net.UDPAddr, key string, id [16]byte, queued *atomic.Int64, sendIngressToExit bool) *nativePeer {
 	ctx, cancel := context.WithCancel(ctx)
-	return &nativePeer{ctx: ctx, cancel: cancel, conn: conn, remote: remote, key: key, id: id, route: nativeRouteTag(key), queue: make(chan nativeMessage, 64), parts: map[uint32]*udpParts{}, queued: queued, deadlineChanged: make(chan struct{}, 1), sendKey: nativePacketKey(key, id, sendIngressToExit), ingressToExit: sendIngressToExit}
+	return &nativePeer{ctx: ctx, cancel: cancel, conn: conn, remote: remote, remoteAddr: udpAddrPort(remote), key: key, id: id, route: nativeRouteTag(key), queue: make(chan nativeMessage, 64), parts: map[uint32]*udpParts{}, queued: queued, deadlineChanged: make(chan struct{}, 1), sendKey: nativePacketKey(key, id, sendIngressToExit), ingressToExit: sendIngressToExit}
 }
 func (p *nativePeer) send(kind byte, body []byte) error {
 	if len(body) > maxDatagram {
@@ -119,7 +136,15 @@ func (p *nativePeer) send(kind byte, body []byte) error {
 			}
 			chunk = p.brutal.frame(chunk)
 		}
-		wire := make([]byte, nativeHeader+len(chunk)+nativeMAC)
+		size := nativeHeader + len(chunk) + nativeMAC
+		var wire []byte
+		if size <= nativeHeader+nativePartSize+nativeMAC {
+			holder := nativeWireBuffers.Get().(*[]byte)
+			wire = (*holder)[:size]
+			defer nativeWireBuffers.Put(holder)
+		} else {
+			wire = make([]byte, size)
+		}
 		copy(wire[:16], p.route[:])
 		copy(wire[16:32], p.id[:])
 		binary.BigEndian.PutUint64(wire[32:40], p.sequence.Add(1))

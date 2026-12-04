@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -81,7 +82,7 @@ func unsealNativeOpen(key string, id [16]byte, data []byte) (nativeGateOpen, err
 	err = json.Unmarshal(plain, &open)
 	return open, err
 }
-func (l *nativeUDPListener) cookie(source *net.UDPAddr, route, id [16]byte, bucket int64) []byte {
+func (l *nativeUDPListener) cookie(source netip.AddrPort, route, id [16]byte, bucket int64) []byte {
 	value := make([]byte, 40)
 	binary.BigEndian.PutUint64(value[:8], uint64(bucket))
 	m := hmac.New(sha256.New, l.secret[:])
@@ -92,7 +93,7 @@ func (l *nativeUDPListener) cookie(source *net.UDPAddr, route, id [16]byte, buck
 	copy(value[8:], m.Sum(nil))
 	return value
 }
-func (l *nativeUDPListener) validCookie(cookie []byte, source *net.UDPAddr, route, id [16]byte) bool {
+func (l *nativeUDPListener) validCookie(cookie []byte, source netip.AddrPort, route, id [16]byte) bool {
 	if len(cookie) != 40 {
 		return false
 	}
@@ -146,10 +147,11 @@ func (e *Engine) readNativeUDP(l *nativeUDPListener) {
 	}()
 	buffer := make([]byte, 1500)
 	for {
-		n, source, err := l.conn.ReadFromUDP(buffer)
+		n, source, err := l.conn.ReadFromUDPAddrPort(buffer)
 		if err != nil {
 			return
 		}
+		source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
 		wire := buffer[:n]
 		if l.envelope != nil {
 			wire, err = l.envelope.open(wire, true)
@@ -178,7 +180,7 @@ func (e *Engine) readNativeUDP(l *nativeUDPListener) {
 		peer := l.peers[id]
 		l.mu.Unlock()
 		if peer != nil {
-			if peer.key != link.key || peer.remote.String() != source.String() {
+			if peer.key != link.key || peer.remoteAddr != source {
 				continue
 			}
 			if kind == nativeOpen {
@@ -208,7 +210,7 @@ func (e *Engine) readNativeUDP(l *nativeUDPListener) {
 		if open.Brutal != link.congestion.GetBrutal() || open.Mux && !l.node.Mux.GetEnabled() {
 			continue
 		}
-		temporary := newNativePeer(l.ctx, l.conn, source, link.key, id, &e.udpQueued, false)
+		temporary := newNativePeer(l.ctx, l.conn, net.UDPAddrFromAddrPort(source), link.key, id, &e.udpQueued, false)
 		temporary.envelope = l.envelope
 		if l.envelope != nil {
 			if !handshakereplay.ValidTimestamp(open.Time, time.Now().Unix()) {
@@ -417,13 +419,15 @@ func dialNativeDatagram(ctx, lifetime context.Context, r *pb.Rule, target string
 	_ = stop
 	go func() {
 		buf := make([]byte, 1500)
+		// Compare addresses, not their text: this runs once per datagram.
+		remote := udpAddrPort(addr)
 		for {
-			n, from, err := socket.ReadFromUDP(buf)
+			n, from, err := socket.ReadFromUDPAddrPort(buf)
 			if err != nil {
 				peer.cancel()
 				return
 			}
-			if from.String() != addr.String() {
+			if netip.AddrPortFrom(from.Addr().Unmap(), from.Port()) != remote {
 				continue
 			}
 			wire := buf[:n]

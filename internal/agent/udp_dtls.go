@@ -18,7 +18,16 @@ type dtlsDatagram struct {
 	parts           map[uint32]*udpParts
 	queued          *atomic.Int64
 	outer           *nativePeer
+	// One record buffer per direction, reused across datagrams. A relay
+	// allocates for every packet it moves otherwise.
+	readRecord  []byte
+	writeRecord []byte
+	// sweepAt bounds how often partial datagrams are expired: once per packet
+	// made that scan proportional to the fragments in flight.
+	sweepAt time.Time
 }
+
+const dtlsRecordSize = 8192
 
 func newDTLSDatagram(c net.Conn, queued *atomic.Int64, outer *nativePeer) *dtlsDatagram {
 	return &dtlsDatagram{Conn: c, parts: map[uint32]*udpParts{}, queued: queued, outer: outer}
@@ -35,7 +44,10 @@ func (c *dtlsDatagram) Write(b []byte) (int, error) {
 	count := max(1, (len(b)+899)/900)
 	for index := 0; index < count; index++ {
 		part := b[min(len(b), index*900):min(len(b), (index+1)*900)]
-		record := make([]byte, 8+len(part))
+		if cap(c.writeRecord) < 8+len(part) {
+			c.writeRecord = make([]byte, dtlsRecordSize)
+		}
+		record := c.writeRecord[:8+len(part)]
 		binary.BigEndian.PutUint32(record[:4], id)
 		binary.BigEndian.PutUint16(record[4:6], uint16(index))
 		binary.BigEndian.PutUint16(record[6:8], uint16(count))
@@ -53,7 +65,10 @@ func (c *dtlsDatagram) Write(b []byte) (int, error) {
 func (c *dtlsDatagram) Read(b []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	record := make([]byte, 8192)
+	if c.readRecord == nil {
+		c.readRecord = make([]byte, dtlsRecordSize)
+	}
+	record := c.readRecord
 	for {
 		n, err := c.Conn.Read(record)
 		if err != nil {
@@ -63,10 +78,13 @@ func (c *dtlsDatagram) Read(b []byte) (int, error) {
 			continue
 		}
 		now := time.Now()
-		for id, p := range c.parts {
-			if p.expires.Before(now) {
-				c.queued.Add(-p.queued)
-				delete(c.parts, id)
+		if len(c.parts) > 0 && !now.Before(c.sweepAt) {
+			c.sweepAt = now.Add(100 * time.Millisecond)
+			for id, p := range c.parts {
+				if p.expires.Before(now) {
+					c.queued.Add(-p.queued)
+					delete(c.parts, id)
+				}
 			}
 		}
 		id := binary.BigEndian.Uint32(record[:4])

@@ -57,6 +57,7 @@ type Engine struct {
 	revision         int64
 	syncError        string
 	wg               sync.WaitGroup
+	ticker           *relayTicker
 	closed           bool
 	maxConnections   atomic.Int64
 	node             atomic.Pointer[pb.NodeConfig]
@@ -157,6 +158,7 @@ func NewEngine(s *State, maxConnections int64) (*Engine, error) {
 		v.Store(n)
 		e.counters[id] = v
 	}
+	e.ticker = newRelayTicker()
 	e.egress = newEgressManager(e.h2, &e.udpQueued)
 	return e, nil
 }
@@ -494,9 +496,9 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 	activity.Store(time.Now().UnixNano())
 	stopped := make(chan struct{})
 	defer close(stopped)
+	ticks, unsubscribe := e.ticker.subscribe()
+	defer unsubscribe()
 	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
@@ -505,7 +507,7 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 				return
 			case <-stopped:
 				return
-			case <-ticker.C:
+			case <-ticks:
 				if !a.billingAllowed(rate) || (l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target)) || (l.runtime.idleTimeout > 0 && time.Since(time.Unix(0, activity.Load())) >= l.runtime.idleTimeout) {
 					cancel()
 				}
@@ -539,6 +541,11 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 	if !ok {
 		rate = 10000
 	}
+	// Arming a runtime timer for every 32 KiB written is measurable at line
+	// rate. Refreshing the deadline every writeDeadlineChunks writes bounds a
+	// stalled write to the same 30 seconds.
+	const writeDeadlineChunks = 16
+	writes := 0
 	send := func(n int, write func(int) (int, error)) error {
 		if activity != nil {
 			activity.Store(time.Now().UnixNano())
@@ -550,7 +557,7 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 				return err
 			}
 			size := reservation.n
-			if err = a.limiter.WaitN(ctx, size); err != nil {
+			if err = a.waitTraffic(ctx, size); err != nil {
 				reservation.finish(0)
 				return err
 			}
@@ -562,7 +569,10 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 					}
 				}
 			}
-			_ = dst.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			if writes%writeDeadlineChunks == 0 {
+				_ = dst.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			}
+			writes++
 			written, err := write(size)
 			if written > 0 && activity != nil {
 				activity.Store(time.Now().UnixNano())
@@ -748,6 +758,7 @@ func (e *Engine) Close() {
 		server.Close()
 	}
 	e.wg.Wait()
+	e.ticker.stop()
 	// Keep idle allowance: the next start may find the panel unreachable.
 	if _, err := e.reportUsage(false); err != nil {
 		slog.Error("final usage checkpoint", "error", err)
