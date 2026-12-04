@@ -24,7 +24,7 @@ func copyTunnelStream(dst, src net.Conn, forwarded *atomic.Int64, activity ...*a
 		if written > 0 {
 			forwarded.Add(int64(written))
 			if mark != nil {
-				mark.Store(wallSeconds())
+				mark.Store(wallMillis())
 			}
 		}
 		if err == nil && written != n {

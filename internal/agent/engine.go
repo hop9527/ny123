@@ -427,11 +427,11 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 		return
 	}
 
-	// Activity is kept in whole seconds from the shared clock: perf on a host
-	// without a fast clocksource shows time.Now() as a syscall, and this is
-	// updated for every chunk a relay moves.
+	// Activity is stamped from the shared clock: perf on a host without a fast
+	// clocksource shows time.Now() as a syscall, and this is updated for every
+	// chunk a relay moves.
 	activity := &atomic.Int64{}
-	activity.Store(wallSeconds())
+	activity.Store(wallMillis())
 	ctx, cancel := context.WithCancel(context.WithValue(l.ctx, activityKey{}, activity))
 	defer cancel()
 	defer client.Close()
@@ -501,7 +501,7 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 		target = secured
 	}
 	defer target.Close()
-	activity.Store(wallSeconds())
+	activity.Store(wallMillis())
 	stopped := make(chan struct{})
 	defer close(stopped)
 	fast, slow, unsubscribe := e.ticker.subscribe()
@@ -510,7 +510,7 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 		// The fast lane only re-checks a connection that moved something in
 		// the last interval; an idle one is left to the slow lane.
 		check := func() {
-			if !a.billingAllowed(rate) || (l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target)) || (l.runtime.idleTimeout > 0 && wallSeconds()-activity.Load() >= int64(l.runtime.idleTimeout/time.Second)) {
+			if !a.billingAllowed(rate) || (l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target)) || (l.runtime.idleTimeout > 0 && wallMillis()-activity.Load() >= l.runtime.idleTimeout.Milliseconds()) {
 				cancel()
 			}
 		}
@@ -570,7 +570,7 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 	writes := 0
 	send := func(n int, write func(int) (int, error)) error {
 		if activity != nil {
-			activity.Store(wallSeconds())
+			activity.Store(wallMillis())
 		}
 		for remaining := n; remaining > 0; {
 			// A splice read may exceed the minimum account or rule burst.
@@ -596,9 +596,6 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 			}
 			writes++
 			written, err := write(size)
-			if written > 0 && activity != nil && writes%16 == 1 {
-				activity.Store(wallSeconds())
-			}
 			reservation.finish(written)
 			count.Add(int64(written))
 			forwarded.Add(int64(written))

@@ -421,7 +421,7 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 	// moved nothing during an interval is only re-checked on the slow lane:
 	// almost every connection on a busy exit is idle at any moment.
 	activity := &atomic.Int64{}
-	activity.Store(wallSeconds())
+	activity.Store(wallMillis())
 	fast, slow, unsubscribe := e.ticker.subscribe()
 	defer unsubscribe()
 	watchDone := make(chan struct{})
