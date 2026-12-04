@@ -132,7 +132,8 @@ func serveStatusSocketWake(ws *wsconn.Conn, answer func(context.Context) (messag
 }
 
 // serveStatusSocketPush adds the paced sample push: metrics is asked for a
-// message every statusPushInterval, and its answer is sent as it is. A nil
+// message every statusPushInterval, unless the page asked for another pace
+// with "interval:<milliseconds>", and its answer is sent as it is. A nil
 // metrics, or a zero interval, keeps the socket answering pulls and samples
 // only. The push never queries the database.
 func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool), wake <-chan struct{}, metrics func() string) {

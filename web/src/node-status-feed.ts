@@ -2,11 +2,11 @@
 // /api/v1/admin/node-status/ws: it sends "pull", the panel answers with the
 // same JSON as GET /api/v1/admin/node-status, and the next pull follows one
 // interval after the answer. Between answers the panel pushes {"type":
-// "metrics",...} every second with the newest sample of each server, which the
-// page merges in place, so rates and gauges move every second while the
-// inventory keeps its own slower pace. While the socket is unavailable the
-// page polls with GET and reconnects with backoff. Nothing is fetched while
-// the tab is hidden.
+// "metrics",...} with the newest sample of each server, on the pace the page
+// asked for, which the page merges in place, so rates and gauges follow the
+// servers while the inventory keeps its own slower pace. While the socket is
+// unavailable the page polls with GET and reconnects with backoff. Nothing is
+// fetched while the tab is hidden.
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { api, type Probe, type StatusNode } from './api'
 import { pushIntervalLimits } from './node-status'
@@ -19,7 +19,7 @@ const answerTimeout = 15000 // a pull without an answer ends the socket
 // still there now and then.
 const keepaliveInterval = 50000
 // The inventory (servers, states, weights, notes) is read this often; the
-// samples themselves arrive pushed every second.
+// samples themselves arrive pushed at the pace chosen in the settings.
 const inventoryInterval = 2000
 const maxBackoff = 60000
 
