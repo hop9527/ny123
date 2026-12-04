@@ -16,6 +16,7 @@ import (
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/release"
 	"github.com/nekopass/nekopass/internal/terminal"
+	"github.com/nekopass/nekopass/internal/udpot/bridgecmd"
 )
 
 var version = "dev"
@@ -36,6 +37,14 @@ func run() error {
 	terminalHelper := flag.Bool("terminal-helper", false, "serve one web terminal session on the socket in stdin/stdout (root helper started by <service>-terminal.socket)")
 	terminalKey := flag.String("terminal-key", "", "panel public key for terminal tickets (default /etc/nekopass/terminal.pub, or /etc/<service>/terminal.pub)")
 	serviceName := flag.String("service", "nekopass-agent", "service name of this installation, used by -terminal-helper")
+	mode := flag.String("mode", "serve", "serve or udpot-bridge")
+	udpotListen := flag.String("udpot-listen", "0.0.0.0:8443", "udpot-bridge: TCP listen address of the UDP over TCP bridge")
+	udpotToken := flag.String("udpot-token", os.Getenv("NEKOPASS_UDPOT_TOKEN"), "udpot-bridge: shared token the exit proves (or NEKOPASS_UDPOT_TOKEN)")
+	udpotAllow := flag.String("udpot-allow", "", "udpot-bridge: comma separated target CIDRs; empty allows every target")
+	udpotSessions := flag.Int("udpot-max-sessions", 4096, "udpot-bridge: concurrent session limit")
+	udpotIdle := flag.Int("udpot-idle", 120, "udpot-bridge: seconds a silent session is kept open")
+	udpotCert := flag.String("udpot-tls-cert", "", "udpot-bridge: certificate file to terminate TLS")
+	udpotKey := flag.String("udpot-tls-key", "", "udpot-bridge: private key file for that certificate")
 	flag.Parse()
 	if version != "dev" {
 		release.Version = version
@@ -54,6 +63,14 @@ func run() error {
 			os.Exit(1)
 		}
 		return nil
+	}
+	if *mode == "udpot-bridge" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return bridgecmd.Run(ctx, bridgecmd.Options{Listen: *udpotListen, Token: *udpotToken, Allow: []string{*udpotAllow}, MaxSessions: *udpotSessions, IdleSeconds: *udpotIdle, TLSCert: *udpotCert, TLSKey: *udpotKey})
+	}
+	if *mode != "serve" {
+		return errors.New("invalid mode")
 	}
 	if err := os.MkdirAll(filepath.Dir(*statePath), 0700); err != nil {
 		return err

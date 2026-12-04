@@ -325,6 +325,13 @@ func TestUDPStreamTunnelTransportCombinations(t *testing.T) {
 			rule.Protocol = "udp"
 			rule.TunnelProtocol = mode
 			rule.Tls.Fingerprint = "off"
+			if mode == "plain_tcp" {
+				// Older panels could leave HTTP settings on the exit after a
+				// protocol switch while the ingress used the raw TCP defaults.
+				config.Node.Tls.Host = "old-h2.example.test"
+				config.Node.Tls.Path = "/old-h2/stream"
+				rule.Tls = nil
+			}
 			if err = engine.Apply(config); err != nil {
 				t.Fatal(err)
 			}

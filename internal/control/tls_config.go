@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/nekopass/nekopass/internal/padding"
 	"github.com/nekopass/nekopass/internal/quicpadding"
+	"github.com/nekopass/nekopass/internal/tunnel"
 	"math/big"
 	"net"
 	"net/url"
@@ -60,7 +61,7 @@ func (v TunnelTLSConfig) certificateSettings() TunnelTLSConfig {
 }
 
 func DefaultTunnelTLS() TunnelTLSConfig {
-	return TunnelTLSConfig{QUICPadding: quicpadding.Defaults(), Fingerprint: "off", CertificateMode: "self_signed", Path: "/api/stream", PoolSize: 2,
+	return TunnelTLSConfig{QUICPadding: quicpadding.Defaults(), Fingerprint: "off", CertificateMode: "self_signed", Path: tunnel.DefaultStreamPath, PoolSize: 2,
 		StreamWindowMiB: 16, ConnectionWindowMiB: 64, MaxStreams: 256, SiteTitle: "Welcome", HTTPChallengePort: 80,
 		ACMEDirectory: "https://acme-v02.api.letsencrypt.org/directory", DNSCredentials: map[string]string{}}
 }

@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/nekopass/nekopass/internal/billing"
 	"github.com/nekopass/nekopass/internal/tunnel"
-	"net/http"
 )
 
 type NodeProtocolsInput struct {
@@ -18,6 +19,7 @@ type NodeProtocolsInput struct {
 	EgressMultiplier       *billing.Rate       `json:"egress_multiplier,omitempty"`
 	TLS                    *TunnelTLSConfig    `json:"tls"`
 	Random                 *TunnelRandomConfig `json:"random"`
+	UDPOverTCP             *UDPOverTCPConfig   `json:"udp_over_tcp,omitempty"`
 	AllowDirect            bool                `json:"allow_direct"`
 	IngressEnabled         bool                `json:"ingress_enabled"`
 	TunnelExitEnabled      bool                `json:"tunnel_exit_enabled"`
@@ -96,6 +98,11 @@ func loadNodeInput(ctx context.Context, db interface {
 		return v, hash, err
 	}
 	v.Random = &random
+	var bridge UDPOverTCPConfig
+	if err = loadUDPOverTCP(ctx, db, id, &bridge); err != nil {
+		return v, hash, err
+	}
+	v.UDPOverTCP = &bridge
 	v.TunnelTransport, v.TunnelSecurity = tunnel.Split(v.TunnelProtocol)
 	if err = loadMux(ctx, db, id, &v.Mux); err != nil {
 		return v, hash, err

@@ -27,3 +27,7 @@ UDP 规则导入导出选择「Nekopass 完整备份」，保留协议类型和�
 ## Brutal
 
 在「编辑传输协议 → 拥塞控制」选择 Brutal，入口、出口均填写节点上下行带宽。多个连接共享节点发送预算，配置方式见 [节点带宽与 Brutal](../guide/nodes.md#节点带宽与-brutal)。
+
+## UDP over TCP 落地桥
+
+出口到落地机这一段被 UDP 限速、而同一线路的 TCP 正常时，可以让出口把数据报封进 TCP 交给落地机还原成 UDP，入口到出口的隧道协议不受影响。启动命令与面板配置见 [UDP over TCP 落地桥](./udp-over-tcp.md)。

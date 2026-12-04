@@ -102,15 +102,9 @@ func dialRawTunnelRequest(ctx context.Context, r *pb.Rule, target string, multip
 		open.PaddingVersion = paddingVersion
 	}
 	metadata, _ := json.Marshal(open)
-	host := net.JoinHostPort(r.TunnelHost, strconv.Itoa(int(r.TunnelPort)))
-	path := "/api/stream"
-	if r.Tls != nil {
-		if r.Tls.Host != "" {
-			host = r.Tls.Host
-		}
-		if r.Tls.Path != "" {
-			path = r.Tls.Path
-		}
+	host, path := tunnel.StreamHostPath(r.TunnelProtocol, r.Tls.GetHost(), r.Tls.GetPath())
+	if host == "" {
+		host = net.JoinHostPort(r.TunnelHost, strconv.Itoa(int(r.TunnelPort)))
 	}
 	request, _ := http.NewRequest("POST", "http://"+host+path, nil)
 	request.Header.Set("X-Stream", base64.RawURLEncoding.EncodeToString(metadata))
@@ -176,12 +170,7 @@ func (e *Engine) handleUDPStream(ctx context.Context, c net.Conn, reader *bufio.
 		e.serveRawCamouflage(ctx, c, reader, request)
 		return
 	}
-	path := "/api/stream"
-	host := ""
-	if node.Tls != nil {
-		path = node.Tls.Path
-		host = node.Tls.Host
-	}
+	host, path := tunnel.StreamHostPath(node.TunnelProtocol, node.Tls.GetHost(), node.Tls.GetPath())
 	var binding []byte
 	if secured, ok := c.(interface{ Binding() []byte }); ok {
 		binding = secured.Binding()

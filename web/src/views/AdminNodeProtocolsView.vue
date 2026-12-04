@@ -53,6 +53,6 @@ function securitySaved(config:NodeSecurityInput){applyNodeSecurity(nodeForm,conf
   </div>
     </section>
  <NodeSecurityDialog v-model="securityDialog" :initial="nodeForm" @saved="securitySaved"/>
- <NodeProtocolsDialog v-model="protocolDialog" :initial="nodeForm" @saved="protocolsSaved"/>
+ <NodeProtocolsDialog v-model="protocolDialog" :initial="nodeForm" :nodeID="editID" @saved="protocolsSaved" @refresh="load"/>
  </PageContent>
 </template>

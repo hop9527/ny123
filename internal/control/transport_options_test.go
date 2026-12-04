@@ -33,6 +33,7 @@ func TestIndependentNodeTransportChoicesAndAgentCompatibility(t *testing.T) {
 			}
 			input := details.Config
 			input.TunnelTransport, input.TunnelSecurity = tunnel.Split(mode)
+			input.TLS.Host, input.TLS.Path = "relay.example.test", "/custom/stream"
 			input.TunnelExitEnabled = true
 			input.TunnelListenPort = 25000
 			input.TunnelPublicHost = "exit.example.test"
@@ -65,6 +66,21 @@ func TestIndependentNodeTransportChoicesAndAgentCompatibility(t *testing.T) {
 			if err != nil || loaded.TunnelProtocol != "plain_tcp" || loaded.TunnelSecurity != "none" {
 				t.Fatal("legacy payload compatibility lost", err)
 			}
+			if loaded.TLS.Host != input.TLS.Host || loaded.TLS.Path != input.TLS.Path {
+				t.Fatal("switching to plain TCP erased the saved HTTP settings")
+			}
+			if mode == "plain_h2" {
+				input.TunnelTransport, input.TunnelSecurity = tunnel.Split(mode)
+				input.TLS = nil // change only the protocol, reusing the saved options
+				securityStatus(t, f.request(f.admin, base, "PUT", input), 200)
+				config, err := stream.exchange(ctx, f.p, id, &pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.CurrentVersion})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if config.Node.TunnelProtocol != mode || config.Node.Tls.Host != loaded.TLS.Host || config.Node.Tls.Path != loaded.TLS.Path {
+					t.Fatal("switching back to HTTP/2 lost the saved HTTP settings")
+				}
+			}
 		})
 	}
 }
@@ -87,6 +103,9 @@ func TestSplitTransportTLSPreparationAndDispatch(t *testing.T) {
 			cfg.ServerName = ""
 			cfg.ClientSNI = ""
 			cfg.Fingerprint = "chrome"
+			cfg.Host = "relay.example.test"
+			cfg.Path = "/custom/stream"
+			cfg.PublicPort = 30443
 			input := NodeInput{TunnelProtocol: mode, TunnelExitEnabled: true, TunnelPublicHost: "exit.example.test", TLS: &cfg}
 			if err = prepareNodeTLS(ctx, tx, id, &input); err != nil {
 				t.Fatal(err)
@@ -113,6 +132,16 @@ func TestSplitTransportTLSPreparationAndDispatch(t *testing.T) {
 			data, _ := json.Marshal(out.Rules)
 			if private != "" && strings.Contains(string(data), private) {
 				t.Fatal("private key sent to entry")
+			}
+			if out.Rules[0].TunnelPort != int32(cfg.PublicPort) {
+				t.Fatal("lost the public tunnel port")
+			}
+			if mode == "plain_tcp" {
+				if out.Rules[0].Tls != nil || out.Node.Tls.Host != "" || out.Node.Tls.Path != "/api/stream" {
+					t.Fatal("plain TCP snapshot retained HTTP routing settings", out.Node.Tls.Host, out.Node.Tls.Path)
+				}
+			} else if out.Node.Tls.Host != cfg.Host || out.Node.Tls.Path != cfg.Path || out.Rules[0].Tls.GetHost() != cfg.Host || out.Rules[0].Tls.GetPath() != cfg.Path {
+				t.Fatal("configured HTTP routing settings did not reach both peers")
 			}
 		})
 	}

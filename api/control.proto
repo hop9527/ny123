@@ -238,9 +238,32 @@ message NodeConfig {
  // Interfaces whose receive counters feed rx_mbps (download), typically the
  // public NIC. Empty falls back to network_interfaces.
  repeated string probe_rx_interfaces = 34;
- // Interfaces whose transmit counters feed tx_mbps (upload), typically the
- // internal NIC. Empty falls back to network_interfaces.
- repeated string probe_tx_interfaces = 35;
+  // Interfaces whose transmit counters feed tx_mbps (upload), typically the
+  // internal NIC. Empty falls back to network_interfaces.
+  repeated string probe_tx_interfaces = 35;
+  // Relay UDP business traffic to its target through a TCP bridge instead of
+  // native UDP datagrams, so a throttled UDP path between this exit and the
+  // landing server can be avoided. The bridge unwraps the TCP stream back into
+  // UDP next to the target.
+  UDPOverTCPConfig udp_over_tcp = 36;
+}
+
+message UDPOverTCPConfig {
+ bool enabled = 1;
+ // Bridge host and port the exit connects to over TCP.
+ string host = 2;
+ int32 port = 3;
+ // Shared secret authenticating the exit to the bridge.
+ string token = 4;
+ // Wrap the bridge connection in TLS.
+ bool tls = 5;
+ string server_name = 6;
+ // Accept a certificate the exit does not trust. The token still has to prove
+ // itself inside the stream.
+ bool insecure = 7;
+ // Fall back to plain UDP when the bridge cannot be reached, so a broken
+ // bridge degrades instead of stopping the rule.
+ bool fallback_direct = 8;
 }
 
 message IPRecoveryConfig {

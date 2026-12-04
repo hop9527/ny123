@@ -7,6 +7,20 @@ import (
 	pb "github.com/nekopass/nekopass/internal/protocol"
 )
 
+const DefaultStreamPath = "/api/stream"
+
+// StreamHostPath returns the HTTP authority and path used by a tunnel handshake.
+// Plain TCP ingress rules have no HTTP settings, including for UDP and Mux.
+func StreamHostPath(mode, host, path string) (string, string) {
+	if mode == "plain_tcp" {
+		return "", DefaultStreamPath
+	}
+	if path == "" {
+		path = DefaultStreamPath
+	}
+	return host, path
+}
+
 func Split(mode string) (transport, security string) {
 	switch mode {
 	case "plain_tcp":

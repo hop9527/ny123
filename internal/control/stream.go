@@ -648,6 +648,11 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	if e = appendMuxControl(ctx, tx, r.ProtocolVersion, out); e != nil {
 		return nil, e
 	}
+	if r.ProtocolVersion >= pb.UDPOverTCPVersion {
+		if e = appendUDPOverTCPControl(ctx, tx, nodeID, out); e != nil {
+			return nil, e
+		}
+	}
 	if r.ProtocolVersion < 21 {
 		out.Node.TlsInbounds = nil
 	}

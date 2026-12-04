@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import {toRefs,watch,computed} from 'vue'
-import type {NodeProtocolsInput} from './node-protocol'
+import {nodeUDPOverTCPDefaults,type NodeProtocolsInput} from './node-protocol'
 const props=defineProps<{form:NodeProtocolsInput}>()
 const {form:nodeForm}=toRefs(props)
 const muxConnections=computed({get:()=>nodeForm.value.mux.max_connections||'',set:(v:string|number)=>{nodeForm.value.mux.max_connections=v===''?0:Number(v)}})
+const bridge=computed(()=>{if(!nodeForm.value.udp_over_tcp)nodeForm.value.udp_over_tcp=nodeUDPOverTCPDefaults();return nodeForm.value.udp_over_tcp})
 defineEmits<{submit:[]}>()
 watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value.tunnel_security='tls'})
 </script>
@@ -42,6 +43,25 @@ watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value
     <el-form-item label="每连接接收窗口 / MiB"><el-input-number v-model="nodeForm.tls.connection_window_mib" :min="nodeForm.tls.stream_window_mib" :max="256"/></el-form-item>
     <el-form-item label="每连接并发流"><el-input-number v-model="nodeForm.tls.max_streams" :min="1" :max="1024"/></el-form-item>
    </div>
+  </template>
+  <div class="form-section-title">UDP over TCP 落地桥</div>
+  <el-form-item label="启用落地桥">
+   <el-switch v-model="bridge.enabled" data-testid="udp-over-tcp-enabled"/>
+   <span class="field-tip switch-hint">把本出口的 UDP 业务封进 TCP 发到落地机，由落地桥还原成 UDP，绕开国际 UDP 限速；入口到出口的隧道协议不受影响。</span>
+  </el-form-item>
+  <template v-if="bridge.enabled">
+   <div class="form-grid" data-testid="udp-over-tcp-settings">
+    <el-form-item label="落地桥地址"><el-input v-model="bridge.host" placeholder="落地机域名或 IP" data-testid="udp-over-tcp-host"/></el-form-item>
+    <el-form-item label="落地桥端口"><el-input-number v-model="bridge.port" :min="1" :max="65535" data-testid="udp-over-tcp-port"/></el-form-item>
+    <el-form-item label="共享密钥"><el-input v-model="bridge.token" placeholder="留空自动生成" data-testid="udp-over-tcp-token"/></el-form-item>
+    <el-form-item label="TLS"><el-switch v-model="bridge.tls"/></el-form-item>
+   </div>
+   <div v-if="bridge.tls" class="form-grid">
+    <el-form-item label="SNI"><el-input v-model="bridge.server_name" placeholder="留空使用落地桥地址"/></el-form-item>
+    <el-form-item label="忽略证书校验"><el-switch v-model="bridge.insecure"/><span class="field-tip switch-hint">仅接受不匹配证书时开启；密钥仍会校验。</span></el-form-item>
+   </div>
+   <el-form-item label="桥不可用时回退原生 UDP"><el-switch v-model="bridge.fallback_direct"/></el-form-item>
+   <p class="field-tip">在落地机运行 <code>nekopass --mode udpot-bridge --udpot-listen 0.0.0.0:{{bridge.port||8443}} --udpot-token 与上方的共享密钥</code>，详见文档「UDP over TCP 落地桥」。</p>
   </template>
  </el-form>
 </template>

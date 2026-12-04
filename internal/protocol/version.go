@@ -1,7 +1,12 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 44
+const CurrentVersion int32 = 45
+
+// UDPOverTCPVersion exits accept NodeConfig.udp_over_tcp and carry a UDP
+// target through a TCP bridge instead of native datagrams, so a throttled
+// international UDP path can be avoided.
+const UDPOverTCPVersion int32 = 45
 
 // ForwardedTrafficVersion agents report the traffic they forward in each
 // probe (Probe.forwarded_*) and no longer send interface counters.

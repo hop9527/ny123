@@ -20,6 +20,7 @@ import (
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/release"
 	"github.com/nekopass/nekopass/internal/store"
+	"github.com/nekopass/nekopass/internal/udpot/bridgecmd"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
@@ -33,7 +34,7 @@ func main() {
 	}
 }
 func run() error {
-	mode := flag.String("mode", "serve", "serve, migrate, bootstrap, reset-admin, init-settings, check-update, queue-node-updates")
+	mode := flag.String("mode", "serve", "serve, migrate, bootstrap, reset-admin, init-settings, check-update, queue-node-updates, udpot-bridge")
 	adminName := flag.String("admin-name", "", "administrator username for local CLI commands")
 	randomPassword := flag.Bool("random-password", false, "generate the initial administrator password")
 	httpAddr := flag.String("http", ":8080", "HTTP listen address (TLS terminates at your reverse proxy)")
@@ -43,6 +44,13 @@ func run() error {
 	// A separate flag keeps the -version line, which deployment scripts parse
 	// by exact text, unchanged.
 	showProtocol := flag.Bool("protocol", false, "show the configuration capability version")
+	udpotListen := flag.String("udpot-listen", "0.0.0.0:8443", "udpot-bridge: TCP listen address of the UDP over TCP bridge")
+	udpotToken := flag.String("udpot-token", os.Getenv("NEKOPASS_UDPOT_TOKEN"), "udpot-bridge: shared token the exit proves (or NEKOPASS_UDPOT_TOKEN)")
+	udpotAllow := flag.String("udpot-allow", "", "udpot-bridge: comma separated target CIDRs; empty allows every target")
+	udpotSessions := flag.Int("udpot-max-sessions", 4096, "udpot-bridge: concurrent session limit")
+	udpotIdle := flag.Int("udpot-idle", 120, "udpot-bridge: seconds a silent session is kept open")
+	udpotCert := flag.String("udpot-tls-cert", "", "udpot-bridge: certificate file to terminate TLS")
+	udpotKey := flag.String("udpot-tls-key", "", "udpot-bridge: private key file for that certificate")
 	flag.Parse()
 	if *showProtocol {
 		fmt.Println(pb.CurrentVersion)
@@ -54,6 +62,9 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *mode == "udpot-bridge" {
+		return bridgecmd.Run(ctx, bridgecmd.Options{Listen: *udpotListen, Token: *udpotToken, Allow: []string{*udpotAllow}, MaxSessions: *udpotSessions, IdleSeconds: *udpotIdle, TLSCert: *udpotCert, TLSKey: *udpotKey})
+	}
 	if *mode == "check-update" {
 		latest, err := release.NewClient().Latest(ctx)
 		if err != nil {

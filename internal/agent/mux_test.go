@@ -463,6 +463,11 @@ func TestRawTCPMuxSecurityModesAndUserIsolation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			target, _ := inboundEcho(t, false)
 			e, h, c, r := muxFixture(t, mode, target)
+			if mode == "plain_tcp" {
+				c.Node.Tls.Host = "old-h2.example.test"
+				c.Node.Tls.Path = "/old-h2/stream"
+				r.Tls = nil
+			}
 			if mode == "tls_tcp" {
 				c.Node.Tls.PaddingEnabled = true
 				c.Node.Tls.PaddingScheme = []string{"stop=3", "0=30-30", "1=100-200", "2=400-600"}

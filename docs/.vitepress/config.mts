@@ -45,6 +45,7 @@ export default defineConfig({
           { text: '协议选择', link: '/protocols/' },
           { text: 'TCP 直转', link: '/protocols/tcp' },
           { text: 'UDP 转发', link: '/protocols/udp' },
+          { text: 'UDP over TCP 落地桥', link: '/protocols/udp-over-tcp' },
           { text: 'raw(tcp)', link: '/protocols/plain-tcp' },
           { text: 'raw(udp)', link: '/protocols/raw-udp' },
           { text: 'h2', link: '/protocols/h2' },

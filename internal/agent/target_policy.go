@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"syscall"
 	"time"
@@ -10,7 +11,23 @@ import (
 	"github.com/nekopass/nekopass/internal/networkpolicy"
 )
 
+// dialTarget opens one business connection to a rule's target. A UDP target on
+// an exit the panel configured with a bridge is carried over TCP instead, so a
+// throttled international UDP path is avoided; the bridge still only reaches
+// the targets the administrator allows.
 func (e *Engine) dialTarget(ctx context.Context, network, address string) (net.Conn, error) {
+	if network == "udp" {
+		if bridge := e.udpOverTCPBridge(); bridge != nil {
+			conn, err := e.dialUDPOverTCP(ctx, bridge, address)
+			if err == nil {
+				return conn, nil
+			}
+			if errors.Is(err, errTargetDenied) || !bridge.GetFallbackDirect() {
+				return nil, err
+			}
+			slog.Warn("udp over tcp bridge failed; using native UDP", "target", address, "error", err)
+		}
+	}
 	d := net.Dialer{KeepAlive: 30 * time.Second, ControlContext: func(_ context.Context, _, resolved string, _ syscall.RawConn) error {
 		return e.targetPolicy.Load().CheckResolved(resolved)
 	}}

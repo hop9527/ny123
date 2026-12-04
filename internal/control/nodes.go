@@ -25,6 +25,7 @@ type NodeInput struct {
 	UDPIdleTimeoutSeconds  int                 `json:"udp_idle_timeout_seconds"`
 	TLS                    *TunnelTLSConfig    `json:"tls"`
 	Random                 *TunnelRandomConfig `json:"random"`
+	UDPOverTCP             *UDPOverTCPConfig   `json:"udp_over_tcp,omitempty"`
 	Token                  string              `json:"token"`
 	Name                   string              `json:"name"`
 	PublicAddress          string              `json:"public_address"`
@@ -162,6 +163,14 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 	}
 	if e = loadMux(ctx, tx, id, &v.Mux); e != nil {
 		s.dbError(w, e)
+		return
+	}
+	if v.UDPOverTCP == nil {
+		bridge := DefaultUDPOverTCP()
+		v.UDPOverTCP = &bridge
+	}
+	if e = v.UDPOverTCP.normalize(); e != nil {
+		fail(w, 400, e.Error())
 		return
 	}
 	if e = v.Mux.Validate(); e != nil {
@@ -340,6 +349,16 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 	if _, e = tx.Exec(ctx, "UPDATE nodes SET mux_config=$2 WHERE id=$1", id, muxData); e != nil {
 		s.dbError(w, e)
 		return
+	}
+	// The bridge belongs to the transport dialog, which saves it on its own.
+	// A full or basic save carries no bridge field, so writing one here would
+	// silently disable a configured bridge whenever another field changes.
+	if part == "protocols" {
+		bridgeData, _ := json.Marshal(v.UDPOverTCP)
+		if _, e = tx.Exec(ctx, "UPDATE nodes SET udp_over_tcp=$2 WHERE id=$1", id, bridgeData); e != nil {
+			s.dbError(w, e)
+			return
+		}
 	}
 	tag, e := tx.Exec(ctx, `UPDATE nodes SET name=$2,public_address=$3,notes=$4,enabled=$5,listen_host=$6,port_min=$7,port_max=$8,max_connections=$9,dial_timeout_seconds=$10,idle_timeout_seconds=$11,probe_interval_seconds=$12,disk_path=$13,network_interfaces=$14,allow_direct=$15,tunnel_exit_enabled=$16,tunnel_protocol=$17,tunnel_listen_host=$18,tunnel_listen_port=$19,tunnel_public_host=$20,token=$21,token_hash=$22,ingress_enabled=$23,probe_rx_interfaces=COALESCE($24,probe_rx_interfaces),probe_tx_interfaces=COALESCE($25,probe_tx_interfaces),config_revision=(SELECT value+1 FROM revision WHERE id=1) WHERE id=$1`, id, v.Name, v.PublicAddress, v.Notes, v.Enabled, v.ListenHost, v.PortMin, v.PortMax, v.MaxConnections, v.DialTimeoutSeconds, v.IdleTimeoutSeconds, v.ProbeIntervalSeconds, v.DiskPath, interfaces, v.AllowDirect, v.TunnelExitEnabled, v.TunnelProtocol, v.TunnelListenHost, v.TunnelListenPort, v.TunnelPublicHost, token, tokenHash, v.IngressEnabled, rxInterfaces, txInterfaces)
 	if e != nil {
