@@ -563,11 +563,15 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 	if !ok {
 		rate = 10000
 	}
-	// Arming a runtime timer for every 32 KiB written is measurable at line
-	// rate. Refreshing the deadline every writeDeadlineChunks writes bounds a
-	// stalled write to the same 30 seconds.
-	const writeDeadlineChunks = 16
-	writes := 0
+	// Arming a runtime timer for every few chunks is measurable at line rate,
+	// and on a host without a fast clock source time.Now() is a syscall: this
+	// one reads the clock 35 us per call. Refreshing only when the armed
+	// deadline is older than writeDeadlineRefresh still bounds a stalled write
+	// by the same 30 seconds, and it also renews the deadline of a connection
+	// that sat idle, which a chunk counter could not: an expired deadline
+	// would fail the first write after any pause longer than the timeout.
+	const writeDeadlineRefresh = 5 * time.Second
+	deadlineAt := int64(0)
 	send := func(n int, write func(int) (int, error)) error {
 		if activity != nil {
 			activity.Store(wallMillis())
@@ -591,10 +595,10 @@ func copyData(ctx context.Context, dst, src net.Conn, a *Account, count, forward
 					}
 				}
 			}
-			if writes%writeDeadlineChunks == 0 {
+			if now := wallMillis(); deadlineAt == 0 || now-deadlineAt >= writeDeadlineRefresh.Milliseconds() {
 				_ = dst.SetWriteDeadline(time.Now().Add(30 * time.Second))
+				deadlineAt = now
 			}
-			writes++
 			written, err := write(size)
 			reservation.finish(written)
 			count.Add(int64(written))

@@ -25,7 +25,23 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 		read := datagramReader(src)
 		write := datagramBatchWriterFor(dst)
 		if write == nil {
-			write = singleDatagramWriter(func(p []byte) (int, error) { return writeDatagramWithDeadline(dst, p) })
+			// This runs once per datagram, and a clock read traps to the
+			// hypervisor on hosts without a fast clock source, so the deadline
+			// is renewed off the shared millisecond clock and not per datagram.
+			// The refresh interval is half the deadline, so the armed deadline
+			// has never expired when a write skips the renewal, and a relay
+			// that sat idle renews it before the next write.
+			const refresh = 5 * time.Second
+			deadlineAt := int64(0)
+			write = singleDatagramWriter(func(p []byte) (int, error) {
+				if now := wallMillis(); deadlineAt == 0 || now-deadlineAt >= refresh.Milliseconds() {
+					if err := dst.SetWriteDeadline(time.Now().Add(2 * refresh)); err != nil {
+						return 0, err
+					}
+					deadlineAt = now
+				}
+				return dst.Write(p)
+			})
 		}
 		var policy targetPolicyCache
 		for {

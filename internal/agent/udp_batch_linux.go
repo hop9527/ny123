@@ -185,6 +185,15 @@ func newUDPSendBatch(conn net.Conn, raw syscall.RawConn) *udpSendBatch {
 
 func (w *udpSendBatch) writeBatch(datagrams [][]byte, progress *atomic.Bool) (int, int, error) {
 	complete := 0
+	// Arm the write deadline at most once for the whole batch: on a host
+	// without a fast clock source every time.Now() traps to the hypervisor,
+	// and a batch can take the fallback path for several datagrams in a row.
+	deadlineSet := false
+	defer func() {
+		if deadlineSet {
+			_ = w.conn.SetWriteDeadline(time.Time{})
+		}
+	}()
 	for complete < len(datagrams) {
 		k := w.load(datagrams[complete:])
 		var n int
@@ -202,8 +211,12 @@ func (w *udpSendBatch) writeBatch(datagrams [][]byte, progress *atomic.Bool) (in
 			markProgress(progress)
 		case errno == 0 || errno == unix.EAGAIN:
 			// Nothing was accepted. Wait for space with the usual bound.
+			if !deadlineSet {
+				_ = w.conn.SetWriteDeadline(time.Now().Add(time.Second))
+				deadlineSet = true
+			}
 			p := datagrams[complete]
-			written, err := writeDatagramWithDeadline(w.conn, p)
+			written, err := w.conn.Write(p)
 			if err == nil && written != len(p) {
 				err = io.ErrShortWrite
 			}
