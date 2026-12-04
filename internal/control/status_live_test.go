@@ -70,55 +70,6 @@ func TestLiveSampleWindow(t *testing.T) {
 	}
 }
 
-func TestLiveSampleWakesViewers(t *testing.T) {
-	live := newLiveSamples()
-	wake, stop := live.watch()
-	defer stop()
-	live.store(1, liveSample{Data: json.RawMessage(`{}`), At: time.Now(), SampledAt: 1})
-	select {
-	case <-wake:
-	case <-time.After(time.Second):
-		t.Fatal("watch did not fire")
-	}
-	// The channel is buffered and coalesces a burst: three samples leave one
-	// wake pending, and stopping the watch then closes it without blocking.
-	live.store(2, liveSample{Data: json.RawMessage(`{}`), At: time.Now(), SampledAt: 2})
-	live.store(3, liveSample{Data: json.RawMessage(`{}`), At: time.Now(), SampledAt: 3})
-	if len(wake) != 1 {
-		t.Fatalf("%d wakes pending, want 1", len(wake))
-	}
-	stop()
-	live.store(4, liveSample{Data: json.RawMessage(`{}`), At: time.Now(), SampledAt: 4})
-}
-
-// A new sample reaches a viewer that has not asked for anything.
-func TestStatusSocketAnswersOnSample(t *testing.T) {
-	var calls int
-	wake := make(chan struct{}, 1)
-	srv := statusSocketServerWake(t, func() (string, bool) {
-		calls++
-		return "[]", true
-	}, wake)
-	ws := dialStatus(t, srv)
-	wake <- struct{}{}
-	answer, err := receiveStatus(ws, 3*time.Second)
-	if err != nil || answer != "[]" || calls != 1 {
-		t.Fatalf("answer %q after %d reads: %v", answer, calls, err)
-	}
-	// Answers keep their pace: two wakes in one interval yield one answer.
-	wake <- struct{}{}
-	wake <- struct{}{}
-	if answer, err = receiveStatus(ws, 3*time.Second); err != nil || answer != "[]" {
-		t.Fatalf("second answer %q: %v", answer, err)
-	}
-	if answer, err = receiveStatus(ws, 200*time.Millisecond); err == nil {
-		t.Fatalf("unpaced answer %q", answer)
-	}
-	if calls != 2 {
-		t.Fatalf("%d inventory reads", calls)
-	}
-}
-
 // The inventory shows the interface rates of the sample held in memory, not
 // the row the previous sample wrote.
 func TestLiveStatusMetricsReplacesStoredSample(t *testing.T) {

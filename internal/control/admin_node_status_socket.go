@@ -14,10 +14,11 @@ import (
 	"github.com/nekopass/nekopass/internal/wsconn"
 )
 
-// The status page pulls the node inventory over one WebSocket instead of
-// polling: the browser sends the text message "pull" whenever it wants fresh
-// data, and the panel answers with the JSON of GET /api/v1/admin/node-status,
-// or {"error": "..."} when it cannot read it.
+// The status page is fed by one WebSocket instead of polling: the panel sends
+// the whole page, as the JSON of GET /api/v1/admin/node-status, on the pace the
+// browser asks for. Everything a viewer shows — servers, states, weights,
+// notes, CPU, memory, disk, load and the newest interface sample of every
+// server — travels in that one message, so a slow pace really is slow.
 const (
 	statusPullInterval = 500 * time.Millisecond // at most one answer per interval
 	statusQueryTimeout = 10 * time.Second
@@ -26,16 +27,16 @@ const (
 
 // Variables so tests can shorten them.
 var (
-	statusIdleTimeout  = 120 * time.Second // closed after this long without a pull
+	statusIdleTimeout  = 120 * time.Second // closed after this long without a message
 	statusAuthInterval = 30 * time.Second  // the viewer's credentials are checked again
-	// statusPushInterval is the default pace of the sample push; the page may
-	// ask for another one, within the bounds below. Zero disables the push,
-	// which the tests of the pull protocol use to keep their timing exact.
+	// statusPushInterval is the default pace of the push; the page may ask for
+	// another one, within the bounds below. Zero disables the push, which the
+	// tests of the pull protocol use to keep their timing exact.
 	statusPushInterval = 3 * time.Second
 )
 
-// The page chooses how often samples arrive, but never faster than a server
-// samples its own counters.
+// The page chooses how often the whole page arrives, but never faster than a
+// server samples its own counters.
 const (
 	statusPushMin = 2 * time.Second
 	statusPushMax = 60 * time.Second
@@ -75,13 +76,9 @@ func (s *Server) adminNodeStatusSocket(w http.ResponseWriter, r *http.Request) {
 	viewer := s.statusViewer(r)
 	wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true, MaxMessage: 64}, func(ws *wsconn.Conn) {
 		checked, every := time.Now(), statusAuthInterval
-		// A new sample wakes the socket, so the page shows it as soon as the
-		// Agent reports instead of at its next pull.
-		wake, unwatch := s.statusLive.watch()
-		defer unwatch()
-		serveStatusSocketPush(ws, func(ctx context.Context) (string, bool) {
+		serveStatusSocket(ws, func(ctx context.Context) (string, bool) {
 			return s.statusAnswer(ctx, viewer, &checked, every)
-		}, wake, func() string { return s.statusLive.metricsFrame(time.Now()) })
+		})
 	})
 }
 
@@ -117,31 +114,18 @@ func (s *Server) statusViewer(r *http.Request) func(context.Context) (bool, erro
 	}
 }
 
-// serveStatusSocket answers pulls until the browser leaves, stays silent for
+// serveStatusSocket sends the whole page whenever the pace elapses, and
+// answers "pull" at once, until the browser leaves, stays silent for
 // statusIdleTimeout or loses access (answer returns false after its last
-// message). Pulls that arrive faster than statusPullInterval share one answer.
+// message). Sends keep at least statusPullInterval apart, so a pull and a tick
+// that arrive together share one answer.
 func serveStatusSocket(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool)) {
-	serveStatusSocketWake(ws, answer, nil)
-}
-
-// serveStatusSocketWake is serveStatusSocket with a wake channel: an arriving
-// sample is answered like a pull, so a viewer sees it without asking. Answers
-// keep the same minimum pace, so a burst of samples yields one answer.
-func serveStatusSocketWake(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool), wake <-chan struct{}) {
-	serveStatusSocketPush(ws, answer, wake, nil)
-}
-
-// serveStatusSocketPush adds the paced sample push: metrics is asked for a
-// message every statusPushInterval, unless the page asked for another pace
-// with "interval:<milliseconds>", and its answer is sent as it is. A nil
-// metrics, or a zero interval, keeps the socket answering pulls and samples
-// only. The push never queries the database.
-func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (message string, allowed bool), wake <-chan struct{}, metrics func() string) {
 	pulls := make(chan struct{}, 1)
 	gone := make(chan struct{})
-	var lastPull atomic.Int64
-	lastPull.Store(time.Now().UnixNano())
-	// The page decides how often samples arrive; its newest request wins.
+	var lastText atomic.Int64
+	lastText.Store(time.Now().UnixNano())
+	// The page decides how often the whole page arrives; its newest request
+	// wins, and a request of zero leaves the default pace in place.
 	var pace atomic.Int64
 	pace.Store(int64(statusPushInterval / time.Millisecond))
 	go func() {
@@ -154,9 +138,9 @@ func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (messag
 			if !text {
 				continue
 			}
-			// Any text keeps the socket; the page sends "ping" between pulls
-			// when its refresh interval is longer than the idle timeout.
-			lastPull.Store(time.Now().UnixNano())
+			// Any text keeps the socket; the page sends "ping" between
+			// answers when its pace is longer than the idle timeout.
+			lastText.Store(time.Now().UnixNano())
 			message := string(data)
 			if requested, ok := requestedPushInterval(message); ok {
 				pace.Store(int64(clampPushInterval(requested) / time.Millisecond))
@@ -182,8 +166,8 @@ func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (messag
 	// A timer, not a ticker: the page may change the pace while it is open.
 	var push <-chan time.Time
 	var pushTimer *time.Timer
-	if metrics != nil && statusPushInterval > 0 {
-		pushTimer = time.NewTimer(statusPushInterval)
+	if every := time.Duration(pace.Load()) * time.Millisecond; every > 0 {
+		pushTimer = time.NewTimer(every)
 		defer pushTimer.Stop()
 		push = pushTimer.C
 	}
@@ -193,26 +177,13 @@ func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (messag
 		case <-gone:
 			return
 		case <-idle.C:
-			if rest := idleTimeout - time.Since(time.Unix(0, lastPull.Load())); rest > 0 {
+			if rest := idleTimeout - time.Since(time.Unix(0, lastText.Load())); rest > 0 {
 				idle.Reset(rest)
 				continue
 			}
 			return
 		case <-pulls:
-		case <-wake:
 		case <-push:
-			// The samples of every server, straight from memory: no query,
-			// and no effect on the pull pace used for whole answers.
-			if message := metrics(); message != "" {
-				_ = ws.SetWriteDeadline(time.Now().Add(statusWriteTimeout))
-				if wsconn.SendText(ws, message) != nil {
-					return
-				}
-			}
-			if every := time.Duration(pace.Load()) * time.Millisecond; every > 0 {
-				pushTimer.Reset(every)
-			}
-			continue
 		}
 		if wait := statusPullInterval - time.Since(answered); wait > 0 {
 			timer := time.NewTimer(wait)
@@ -235,11 +206,20 @@ func serveStatusSocketPush(ws *wsconn.Conn, answer func(context.Context) (messag
 		if wsconn.SendText(ws, message) != nil || !allowed {
 			return
 		}
+		if pushTimer != nil {
+			every := time.Duration(pace.Load()) * time.Millisecond
+			if every <= 0 {
+				every = statusPushInterval
+			}
+			pushTimer.Reset(every)
+		}
 	}
 }
 
-// statusAnswer is the reply to one pull. The viewer's access is checked again
-// once every interval; allowed is false when it ended, and the reply says so.
+// statusAnswer is the reply to one send: the whole inventory, with the newest
+// sample of every server in place of the row the previous one wrote. The
+// viewer's access is checked again once every interval; allowed is false when
+// it ended, and the reply says so.
 func (s *Server) statusAnswer(ctx context.Context, viewer func(context.Context) (bool, error), checked *time.Time, every time.Duration) (message string, allowed bool) {
 	if time.Since(*checked) >= every {
 		ok, err := viewer(ctx)
@@ -249,7 +229,7 @@ func (s *Server) statusAnswer(ctx context.Context, viewer func(context.Context) 
 				return statusError("登录已失效，请重新登录"), false
 			}
 		}
-		// An unanswered check is repeated on the next pull; the inventory
+		// An unanswered check is repeated on the next send; the inventory
 		// query below reports the outage.
 	}
 	nodes, err := s.loadNodeStatus(ctx)

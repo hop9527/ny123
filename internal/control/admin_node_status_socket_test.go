@@ -15,8 +15,26 @@ import (
 )
 
 // statusSocketServer serves serveStatusSocket with a fake inventory that
-// counts its answers.
+// counts its answers. Pushing is off, so each answer belongs to a pull.
 func statusSocketServer(t *testing.T, answer func(n int64) (string, bool)) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	saved := statusPushInterval
+	statusPushInterval = 0
+	t.Cleanup(func() { statusPushInterval = saved })
+	return statusSocketServerWith(t, answer)
+}
+
+// statusSocketServerPaced is the same server with a short push, so a test can
+// watch the paced sends without waiting three seconds each.
+func statusSocketServerPaced(t *testing.T, answer func(n int64) (string, bool)) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	saved := statusPushInterval
+	statusPushInterval = 40 * time.Millisecond
+	t.Cleanup(func() { statusPushInterval = saved })
+	return statusSocketServerWith(t, answer)
+}
+
+func statusSocketServerWith(t *testing.T, answer func(n int64) (string, bool)) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -26,19 +44,6 @@ func statusSocketServer(t *testing.T, answer func(n int64) (string, bool)) (*htt
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &calls
-}
-
-// statusSocketServerWake is statusSocketServer with a wake channel, as the
-// real socket uses for samples that arrive between pulls.
-func statusSocketServerWake(t *testing.T, answer func() (string, bool), wake chan struct{}) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true, MaxMessage: 64}, func(ws *wsconn.Conn) {
-			serveStatusSocketWake(ws, func(context.Context) (string, bool) { return answer() }, wake)
-		})
-	}))
-	t.Cleanup(srv.Close)
-	return srv
 }
 
 func dialStatus(t *testing.T, srv *httptest.Server) *wsconn.Conn {
@@ -192,64 +197,19 @@ func TestProbeBootTime(t *testing.T) {
 	}
 }
 
-// statusSocketServerPush serves serveStatusSocketPush with a metrics source,
-// as the real status socket does for the one-second sample push.
-func statusSocketServerPush(t *testing.T, answer func() (string, bool), metrics func() string) (*httptest.Server, *atomic.Int64) {
-	t.Helper()
-	var calls atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		wsconn.Accept(w, r, wsconn.AcceptOptions{SameOrigin: true, MaxMessage: 64}, func(ws *wsconn.Conn) {
-			serveStatusSocketPush(ws, func(context.Context) (string, bool) { calls.Add(1); return answer() }, nil, metrics)
-		})
-	}))
-	t.Cleanup(srv.Close)
-	return srv, &calls
-}
-
-// A viewer that never pulls still receives the samples: the push carries the
-// metrics of every server without reading the inventory.
-func TestStatusSocketPushesSamplesWithoutPulls(t *testing.T) {
-	saved := statusPushInterval
-	statusPushInterval = 40 * time.Millisecond
-	t.Cleanup(func() { statusPushInterval = saved })
-	srv, calls := statusSocketServerPush(t, func() (string, bool) { return "[]", true },
-		func() string { return `{"type":"metrics","at":1,"servers":{}}` })
+// A viewer that never pulls still receives the whole page: the send carries
+// every server and its newest sample in one message.
+func TestStatusSocketSendsWithoutPulls(t *testing.T) {
+	srv, calls := statusSocketServerPaced(t, func(int64) (string, bool) { return "[]", true })
 	ws := dialStatus(t, srv)
 	for range 2 {
 		message, err := receiveStatus(ws, 3*time.Second)
-		if err != nil || !strings.Contains(message, `"type":"metrics"`) {
+		if err != nil || message != "[]" {
 			t.Fatalf("pushed message %q: %v", message, err)
 		}
 	}
-	if calls.Load() != 0 {
-		t.Fatalf("%d inventory reads for a page that only followed pushes", calls.Load())
-	}
-}
-
-// The push is the newest sample of every server; one that went stale is left
-// out, so a page never shows an old sample as live.
-func TestMetricsFrameFollowsFreshSamples(t *testing.T) {
-	live := newLiveSamples()
-	now := time.Now()
-	live.store(7, liveSample{Data: json.RawMessage(`{"cpu_percent":12}`), At: now, SampledAt: now.Unix()})
-	live.store(9, liveSample{Data: json.RawMessage(`{"cpu_percent":99}`), At: now.Add(-2 * liveSampleWindow), SampledAt: now.Unix()})
-	frame := live.metricsFrame(now)
-	var pushed struct {
-		Type    string `json:"type"`
-		Servers map[string]struct {
-			Metrics struct {
-				CPU float64 `json:"cpu_percent"`
-			} `json:"metrics"`
-		} `json:"servers"`
-	}
-	if err := json.Unmarshal([]byte(frame), &pushed); err != nil {
-		t.Fatalf("frame %q: %v", frame, err)
-	}
-	if pushed.Type != "metrics" || len(pushed.Servers) != 1 || pushed.Servers["7"].Metrics.CPU != 12 {
-		t.Fatalf("frame %q", frame)
-	}
-	if empty := (*liveSamples)(nil).metricsFrame(now); empty != "" {
-		t.Fatalf("nil store produced %q", empty)
+	if calls.Load() < 2 {
+		t.Fatalf("%d inventory reads for %d pushes", calls.Load(), 2)
 	}
 }
 
@@ -284,25 +244,41 @@ func TestRequestedPushInterval(t *testing.T) {
 	}
 }
 
-// A viewer that slows the push down stops receiving samples at the old pace.
+// A viewer that slows the push down stops receiving updates at the old pace.
 func TestStatusSocketHonoursRequestedPace(t *testing.T) {
-	saved := statusPushInterval
-	statusPushInterval = 40 * time.Millisecond
-	t.Cleanup(func() { statusPushInterval = saved })
-	srv, _ := statusSocketServerPush(t, func() (string, bool) { return "[]", true },
-		func() string { return `{"type":"metrics","at":1,"servers":{}}` })
+	srv, _ := statusSocketServerPaced(t, func(int64) (string, bool) { return "[]", true })
 	ws := dialStatus(t, srv)
-	// The slowest allowed pace is still a minute, so five seconds is enough to
-	// tell "paced" from "pushed every 40 ms".
+	// Five seconds is enough to tell "paced" from "pushed every 40 ms".
 	if err := wsconn.SendText(ws, "interval:5000"); err != nil {
 		t.Fatal(err)
 	}
-	// The first sample may already be on its way; everything after it waits.
+	// The first send may already be on its way; everything after it waits.
 	if _, err := receiveStatus(ws, 3*time.Second); err != nil {
 		t.Fatalf("no first push: %v", err)
 	}
 	start := time.Now()
 	if message, err := receiveStatus(ws, 1200*time.Millisecond); err == nil {
 		t.Fatalf("pushed %q again after %v, want the requested five seconds", message, time.Since(start))
+	}
+}
+
+// A pull is answered at once even on a slow pace, so the refresh button
+// works without waiting for the next tick.
+func TestStatusSocketAnswersPullBetweenPushes(t *testing.T) {
+	srv, calls := statusSocketServerPaced(t, func(n int64) (string, bool) { return fmt.Sprintf(`[{"answer":%d}]`, n), true })
+	ws := dialStatus(t, srv)
+	if err := wsconn.SendText(ws, "interval:60000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := receiveStatus(ws, 3*time.Second); err != nil {
+		t.Fatalf("no first push: %v", err)
+	}
+	before := calls.Load()
+	pull(t, ws)
+	if answer, err := receiveStatus(ws, 3*time.Second); err != nil || answer == "" {
+		t.Fatalf("a pull waited for the next tick: %q %v", answer, err)
+	}
+	if calls.Load() != before+1 {
+		t.Fatalf("%d reads for one pull", calls.Load()-before)
 	}
 }

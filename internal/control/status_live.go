@@ -6,11 +6,10 @@ import (
 	"time"
 )
 
-// liveSamples keeps the newest probe of every connected server in memory.
-// An Agent reports every couple of seconds; the status page shows the sample
-// as soon as it arrives instead of waiting for the page's next pull to read
-// the row back, and every page that reads the inventory sees the same value
-// it would get from nodes.probe.
+// liveSamples keeps the newest probe of every connected server in memory. An
+// Agent reports every second; the panel folds that sample into the inventory
+// it sends, instead of waiting for the row the previous sample wrote, so every
+// page sees the same value it would get from nodes.probe.
 type liveSample struct {
 	Data json.RawMessage
 	At   time.Time
@@ -27,15 +26,15 @@ const liveSampleWindow = 15 * time.Second
 type liveSamples struct {
 	mu      sync.Mutex
 	samples map[int64]liveSample
-	waiters map[chan struct{}]struct{}
 }
 
 func newLiveSamples() *liveSamples {
-	return &liveSamples{samples: map[int64]liveSample{}, waiters: map[chan struct{}]struct{}{}}
+	return &liveSamples{samples: map[int64]liveSample{}}
 }
 
-// store replaces a server's sample and wakes the status sockets, so a viewer
-// sees it without waiting for its next pull.
+// store replaces a server's sample. The status sockets read it on their next
+// send instead of being woken: a page that asked for one update a minute gets
+// one update a minute, whatever the Agents report meanwhile.
 func (l *liveSamples) store(nodeID int64, sample liveSample) {
 	if l == nil {
 		return
@@ -46,12 +45,6 @@ func (l *liveSamples) store(nodeID int64, sample liveSample) {
 		return
 	}
 	l.samples[nodeID] = sample
-	for wake := range l.waiters {
-		select {
-		case wake <- struct{}{}:
-		default: // one pending wake serves every sample that arrived
-		}
-	}
 }
 
 // fresh returns a server's sample while it may be shown. A sample from the
@@ -67,63 +60,4 @@ func (l *liveSamples) fresh(nodeID int64, now time.Time) (liveSample, bool) {
 		return liveSample{}, false
 	}
 	return sample, true
-}
-
-// watch returns a channel that fires when a sample arrives, and a function
-// that stops the watch. The channel is buffered and never blocks store.
-func (l *liveSamples) watch() (<-chan struct{}, func()) {
-	if l == nil {
-		return nil, func() {}
-	}
-	wake := make(chan struct{}, 1)
-	l.mu.Lock()
-	l.waiters[wake] = struct{}{}
-	l.mu.Unlock()
-	// Stopping twice is harmless: a deferred stop next to an explicit one is
-	// easy to write, and a closed channel would panic.
-	var once sync.Once
-	return wake, func() {
-		once.Do(func() {
-			l.mu.Lock()
-			// store sends under the same lock, so closing here cannot race it.
-			delete(l.waiters, wake)
-			close(wake)
-			l.mu.Unlock()
-		})
-	}
-}
-
-// metricsFrame is the one-second push of the status page: the newest sample
-// of every server, without a database query. The page merges it into the
-// inventory it already has, so charts and rates move every second while the
-// row and the inventory keep their slower pace.
-func (l *liveSamples) metricsFrame(now time.Time) string {
-	if l == nil {
-		return ""
-	}
-	type sample struct {
-		Metrics json.RawMessage `json:"metrics"`
-		At      int64           `json:"at"`
-	}
-	l.mu.Lock()
-	frame := struct {
-		Type    string           `json:"type"`
-		At      int64            `json:"at"`
-		Servers map[int64]sample `json:"servers"`
-	}{Type: "metrics", At: now.UnixMilli(), Servers: map[int64]sample{}}
-	for id, kept := range l.samples {
-		if kept.At.After(now) || now.Sub(kept.At) >= liveSampleWindow {
-			continue
-		}
-		frame.Servers[id] = sample{Metrics: kept.Data, At: kept.At.UnixMilli()}
-	}
-	l.mu.Unlock()
-	if len(frame.Servers) == 0 {
-		return ""
-	}
-	data, err := json.Marshal(frame)
-	if err != nil {
-		return ""
-	}
-	return string(data)
 }

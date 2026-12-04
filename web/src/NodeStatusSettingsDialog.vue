@@ -48,7 +48,7 @@ async function clear() {
           aria-label="性能数据推送间隔（毫秒）" />
         <span class="field-tip">默认 {{ pushIntervalLimits.fallback }} 毫秒，最低 {{ pushIntervalLimits.min }} 毫秒。服务器每秒采样一次，设得更快不会多出数据。</span>
       </el-form-item>
-      <p class="field-tip push-hint">CPU、内存、磁盘、负载与网卡速率随服务器采样推送更新，服务器列表本身每 2 秒刷新一次。</p>
+      <p class="field-tip push-hint">这一个间隔决定整页刷新：服务器、状态、权重、备注和 CPU、内存、磁盘、负载与网卡速率都在同一条推送里一次到达。</p>
     </el-form>
     <template #footer>
       <el-button type="danger" plain class="settings-clear" @click="clear">清除本地偏好</el-button>
