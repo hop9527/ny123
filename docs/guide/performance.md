@@ -91,8 +91,37 @@ TCP 侧不同，那边有绝对到期时刻可用（`relayCheckAt`），所以�
 [11843.268064] clocksource: Switched to clocksource acpi_pm
 ```
 
-运行约 3.3 小时后 `tsc` 因 skew 被判不稳定，切到 `acpi_pm`。实测 `clock_gettime` 在这台机器上
-从约 20 ns 变成 **12 300 ns**，慢 600 倍。后果是连锁的：
+运行约 3.3 小时后 `tsc` 因 skew 被判不稳定，切到 `acpi_pm`。看门狗的原始数据：
+
+```
+clocksource: timekeeping watchdog on CPU5: Marking clocksource 'tsc' as unstable because the skew is too large:
+clocksource:   'acpi_pm' wd_nsec: 478897178  wd_now: e49b51 wd_last: ca7317 mask: ffffff
+clocksource:   'tsc'     cs_nsec: 479869400  cs_now: 15804925e124 cs_last: 15801013b7ac
+tsc: Marking TSC unstable due to clocksource watchdog
+TSC found unstable after boot, most likely due to broken BIOS. Use 'tsc=unstable'.
+```
+
+0.48 s 窗口里两者相差 **0.97 ms ≈ 2000 ppm**，阈值是 500 ppm——不是测量噪声，这台虚拟机的
+TSC 与 acpi_pm 确实不同步。CPU 有 `constant_tsc rdtscp tsc_deadline_timer`，但**没有
+`nonstop_tsc`**；`systemd-detect-virt` 报 `qemu`（KVM，Xeon Gold 6138）。
+
+被降级后 tsc 会从可用列表摘掉，所以现在只剩：
+
+```
+$ cat /sys/devices/system/clocksource/clocksource0/available_clocksource
+acpi_pm
+```
+
+运行期也换不回去。实测写入 sysfs：
+
+```
+clocksource: Override clocksource tsc is unstable and not HRT compatible - cannot switch while in HRT/NOHZ mode
+```
+
+写入返回 0 却不生效，内核同一时刻打印的就是上面那条拒绝。tsc 被降级后已从
+`available_clocksource` 摘除，sysfs 里也没有任何旋钮能清除 unstable 标记。**只能在开机时
+用启动参数决定，没有不重启的途径。** 实测 `clock_gettime` 在这台机器上从约 20 ns 变成 **12 300 ns**，
+慢 600 倍。后果是连锁的：
 
 | 现象 | 实测 |
 | --- | --- |
@@ -104,19 +133,193 @@ TCP 侧不同，那边有绝对到期时刻可用（`relayCheckAt`），所以�
 也就是说：丢包与吞吐低不是转发算法的问题，而是**每包处理都夹着一次 hypervisor trap**。
 「缓冲不够」是错误方向——缓冲已是 8 MB、内核上限 64 MB，真正原因是读取速度跟不上。
 
-处理方式（已写入 GRUB，重启后生效）：
+启动参数的写法：
 
 ```
 GRUB_CMDLINE_LINUX=" clocksource=tsc tsc=reliable"
 ```
 
-`tsc=reliable` 让内核跳过看门狗，避免再次被降级。原配置备份在 `/root/grub.before-tsc`。
-这台虚拟机没有 `nonstop_tsc` 标记，代价是接受多核 TSC 可能有微小偏移；本机为 KVM 且带
-`constant_tsc`，实践中可用。
+`tsc=reliable` 让内核跳过看门狗，boot 时就用 TSC，不会再被降级。原配置备份在
+`/root/grub.before-tsc`，Debian/Ubuntu 用 `update-grub`，RHEL 系用
+`grubby --update-kernel=ALL --args="clocksource=tsc tsc=reliable"`。
+
+**代价写清楚**：这里把一枚被看门狗判定不同步（2000 ppm）的 TSC 设为唯一时钟源。
+好处是省掉每包 12 µs 的时钟读取；风险是墙钟要靠 NTP 慢慢纠回来，期间时间戳（计费、
+日志顺序、QUIC RTT）可能有毫秒级跳动。2000 ppm 折合约 173 ms/天。
+
+时钟源修好之后 `GOMAXPROCS` 不需要再压得很低：早先设成 4 是为了在每包一次 hypervisor trap
+的前提下少开几个 P，现在这个前提消失了。三组实测见后文「`GOMAXPROCS` 从 4 调到 12」，
+12 比 4 和默认 16 都省 CPU。
+
+安装脚本已经把这步做成检测式的，不无条件下发（`--tune-clock`）：
+
+| 模式 | 行为 |
+| --- | --- |
+| `auto`（默认） | tsc 可用且从未被判不稳定 → 写入；**已被判不稳定（本机就是）→ 只报告，不改** |
+| `force` | 无论检测结果都写入 |
+| `off` | 完全不碰 boot loader |
+
+脚本从不动运行中的内核，也不重启机器。检查是否写入／是否生效：
+
+```
+grep '^GRUB_CMDLINE_LINUX=' /etc/default/grub     # 配置里有没有
+cat /proc/cmdline                                  # 本次启动实际拿到的参数
+cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # 现在用的是哪个
+dmesg | grep -i 'clocksource\|Marking TSC'         # 有没有被降级
+```
+
+前两条是"写没写"，后两条是"生效没生效"，必须分开看——参数写进配置也要重启才算数。
+
+### 重启前的安全性核查（2026-12-05 实测）
+
+改动只有两个标准内核参数，不会触碰 rootfs、init 或驱动；最坏情况是被内核忽略并回退到
+`acpi_pm`，不会导致无法启动。仍逐项核过：
+
+| 检查 | 结果 |
+| --- | --- |
+| `/etc/default/grub` 语法 | `bash -n` 通过 |
+| 默认启动项是否带上参数 | `linux ... ro clocksource=tsc tsc=reliable console=tty1 console=ttyS0` ✓ |
+| `grub-script-check /boot/grub/grub.cfg` | 通过 |
+| 可回退内核 | `5.15.0-190-generic` 与运行中的 `5.15.0-204-generic` |
+| 磁盘 | `/` 用 32%，14 GB 可用 |
+| 重启后 Agent 自启 | `nekopass-agent` 与 `-update.path` 均 `enabled` |
+| 串口控制台 | `console=ttyS0` + `serial-getty@ttyS0` active |
+
+**一个容易漏掉的坑**：云镜像里 `/etc/default/grub.d/50-cloudimg-settings.cfg` 在
+`/etc/default/grub` **之后**加载，它把 `GRUB_TIMEOUT` 和 `GRUB_RECORDFAIL_TIMEOUT` 都设成
+`0`。所以只改 `/etc/default/grub` 时，`grub.cfg` 里仍是 `set timeout=0`——启动菜单不可见、
+失败也不停留，等于没有救援窗口。已改为 `GRUB_TIMEOUT=10`、`GRUB_RECORDFAIL_TIMEOUT=30`，
+复验 `grub.cfg` 已是 `set timeout=30`（recordfail）与 `set timeout=10`（正常启动）。
+
+这条对**任何**要在云镜像上改启动参数的操作都适用，不只是本项目。
+
+### 万一没起来
+
+1. 云控制台 VNC / 串口：菜单停留 10 秒，方向键选 `Advanced options for Ubuntu` →
+   `5.15.0-190-generic`（不带新参数）。
+2. 已保存的还原点：`/root/grub.before-tsc`、`/root/grub.before-timeout`、
+   `/root/50-cloudimg-settings.cfg.bak`。
+3. 回滚命令：`cp /root/grub.before-tsc /etc/default/grub && update-grub`。
 
 代码侧的补充（已落地）：无批量写路径的 UDP 写截止时间，从「每包一次 `time.Now()` 加两次
 死线系统调用」改为「按共享毫秒时钟每 5 秒续一次」（`deadlineDatagramWriter`），
 省掉每包的时钟读取与两次 `epoll_ctl`。
+
+## 重启后的实测（2026-12-05 12:21，时钟源已切到 tsc）
+
+```
+$ cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+tsc
+$ cat /sys/devices/system/clocksource/clocksource0/available_clocksource
+tsc acpi_pm
+$ cat /proc/cmdline
+BOOT_IMAGE=/boot/vmlinuz-5.15.0-204-generic ... ro clocksource=tsc tsc=reliable console=tty1 console=ttyS0
+```
+
+`tsc=reliable` 生效后看门狗没有再降级它（`available` 里 tsc 仍列着），这是重启前做不到的。
+
+| 指标 | 重启前 | 重启后 |
+| --- | --- | --- |
+| `clock_gettime`（C 微基准，1e6 次） | 12 300 ns | **39.6 ns**（快 310 倍） |
+| 当前时钟源 | acpi_pm | tsc |
+| `runtime.nanotime` 占比 | 21.4% | 已从 profile 热点消失 |
+| 进程 CPU（60 s 采样） | 25.9–28.0% | 29.9%（GOMAXPROCS=12 时） |
+| 服务 | active | active，12863 条 established 恢复 |
+
+### `GOMAXPROCS` 从 4 调到 12
+
+`/etc/systemd/system/nekopass-agent.service` 里原有 `Environment=GOMAXPROCS=4`，是时钟慢的时代
+为了减少调度开销加的限制。时钟修好后这个限制反而成了瓶颈：16 核机器只给 4 个 P 处理
+3–4 万包/秒。
+
+同一台 16 vCPU 的机器、同一时段三组 60 秒采样（每次重启服务后先稳定 30 秒）：
+
+| `GOMAXPROCS` | 进程 CPU | Agent socket 丢包 |
+| --- | --- | --- |
+| 4（旧值） | 34.6% | 0 |
+| 12 | **18.5%** | 0 |
+| 不设置（Go 默认 = 16） | 38.9% | 0 |
+
+**不是越多越好**。中继是 I/O 密集型：每个 P 都在等 `read`/`sendmmsg`，把全部 16 个逻辑 CPU
+都占满后，内核的网络软中断（softirq）、页缓存回收和同机的其他进程只能和 P 抢同一个核，
+上下文切换与队列迁移的开销盖过了并行收益。留出四分之一的 CPU 给内核，反而快一倍。
+
+实测参考（`lscpu` 显示本机 16 逻辑核、无超线程）：
+
+| 逻辑 CPU | 建议 `GOMAXPROCS` |
+| --- | --- |
+| < 8 | 不设置（差异在噪声范围内） |
+| 8 | 6 |
+| 16 | 12 |
+| 32 | 24 |
+
+即 **逻辑 CPU × 3/4**。`scripts/install-agent.sh` 已按这个规则自动写入 unit
+（`gomaxprocs_value()`），所以重装不会把这个设置弄丢；`deploy/nekopass-agent.service`
+里保持注释状态，因为那份文件是静态参考，不能假设机器的核数。
+
+### 一个重要的测量教训：全局 `UdpRcvbufErrors` 会误导
+
+重启后 `nstat` 显示 `UdpRcvbufErrors` 持续增长，一度达到收包量的 6%。看上去像中继在丢包，
+但按 socket 的 `skmem` drops 拆开后：
+
+```
+rel_nodeclient    sockets=319  drops=882907
+nekopass-agent    sockets=244  drops=0
+```
+
+**Agent 自己的 244 个 UDP socket 丢包为零**，全部丢包来自同机的另一个进程
+`rel_nodeclient`（`/opt/nyanpass/rel_nodeclient`，属于 `nyanpass.service`，与本项目无关）。
+`/proc/net/snmp` 是**全机**计数器，包含所有进程；用它判断某个进程的丢包会得出完全错误的结论。
+
+### 同机的 `rps-tuning.service` 一直没生效
+
+排查中发现这台机器上还有个更基础的问题：
+
+```
+$ systemctl is-enabled rps-tuning.service ; systemctl is-active rps-tuning.service
+enabled
+inactive
+$ cat /sys/class/net/eth0/queues/rx-0/rps_cpus
+0000
+```
+
+RPS（Receive Packet Steering）能把收包软中断分散到多个 CPU，这台机有 17 个接收队列，
+但所有队列的 `rps_cpus` 都是 `0000`——**一个核在扛全部收包**。原因在 unit 的写法：
+
+```
+ExecStart=/bin/bash -c 'N=$(nproc); M=$(printf "%x" $(( (1<<N)-1 ))); ...'
+```
+
+systemd 会在 `ExecStart` 里把 `$(` 当作 specifier 展开，这条命令因此解析失败：
+
+```
+rps-tuning.service: Unit configuration has fatal error, unit will not be started.
+/etc/systemd/system/rps-tuning.service:9: Failed to resolve unit specifiers in N=$(nproc); ...
+```
+
+`enabled` 所以看起来"配了"，`inactive` 才是真相。修法是把逻辑放进独立脚本、
+unit 只调用脚本（不要在 `ExecStart` 里写 shell 表达式；非要写就用 `$$(` 转义）：
+
+```
+/usr/local/sbin/nekopass-rps.sh   # 写 rps_cpus 掩码、rps_flow_cnt=4096
+                                  # 以及 /proc/sys/net/core/rps_sock_flow_entries=65536
+ExecStart=/usr/local/sbin/nekopass-rps.sh
+```
+
+修好后 `rps_cpus` 为 `ffff`（16 核全用）、`rps_flow_cnt=4096`、`rps_sock_flow_entries=65536`，
+服务 `active`。复测进程 CPU 23.5%（此前 18.5–29.9%，同一时段波动范围内），无错误日志。
+
+**这个坑的普适性**：任何在 systemd unit 里内联 shell 的写法都会踩到 specifier 展开；
+而且坏掉的 unit 只要 `enabled` 就会一直显示"已启用"，除非主动查 `is-active` 和实际 sysfs 值，
+否则永远不会发现它其实一次都没跑起来。
+
+正确做法是按 socket 归属统计：
+
+```
+ss -uam -p | awk '/^ESTAB|^UNCONN/{ if (match($0,/users:\(\("([^"]+)"/,m)) p=m[1]; next }
+                  /skmem:/{ match($0,/d([0-9]+)/,a); drops[p]+=a[1]; cnt[p]++ }
+                  END{ for (k in drops) printf "%-20s sockets=%d drops=%d\n", k, cnt[k], drops[k] }'
+```
 
 ## 面板侧
 

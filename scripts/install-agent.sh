@@ -20,6 +20,9 @@ SERVICE='nekopass-agent'
 UPGRADE_EXISTING=0
 NO_TERMINAL=0
 NO_START=0; DRY_RUN=0; WORK=''; CHANGED=0; WAS_ACTIVE=0; WAS_ENABLED=0; STATE_BACKUP=''; RESET_STATE=0; RESET_MARKER=''
+# auto: switch the kernel clock source to the TSC only when this host can
+# safely use it; off: never touch the boot loader; force: write it anyway.
+TUNE_CLOCK=auto
 usage() {
  if [[ -n $SOURCE_COMMIT ]]; then
   cat <<HELP
@@ -78,6 +81,10 @@ Legacy installation credential (compatibility only):
                           preserve its credentials, identity, state and service unit
       --no-start              Install files only; do not enable/start the service
       --no-terminal           Do not install the root web terminal helper; remove it if present
+      --tune-clock MODE       Kernel clock source: auto (default) switches to the TSC
+                              only on hosts that can trust it, force writes it anyway,
+                              off never touches the boot loader. Applies after a reboot;
+                              the installer itself never reboots.
       --dry-run               Print non-secret plan; no downloads or changes
   -h, --help                  Show this help
 
@@ -111,6 +118,8 @@ while (($#)); do
   --upgrade) shift;; # Compatibility with old copied commands; installation is automatic.
   --no-start) NO_START=1; shift;;
   --no-terminal) NO_TERMINAL=1; shift;;
+  --tune-clock) need_value "$@"; TUNE_CLOCK=$2; shift 2;;
+  --tune-clock=*) TUNE_CLOCK=${1#*=}; shift;;
   --dry-run) DRY_RUN=1; shift;;
   *) die "Unknown option: $1 (use --help)";;
  esac
@@ -442,6 +451,28 @@ if ((!UPGRADE_EXISTING)); then
  if [[ -n $CONNECT_HOST ]]; then printf 'NEKOPASS_CONNECT_HOST=%s\n' "$CONNECT_HOST"; fi
 } > "$WORK/agent.env"
 install -m 600 "$WORK/agent.env" "$ENV_FILE"
+# gomaxprocs_value: how many Ps this host should run with, or nothing.
+# The Go runtime defaults to one per logical CPU. The relay is I/O bound, so
+# that leaves the kernel's network softirq path, the page cache and every
+# other process competing with a P for each core. Measured on a 16-vCPU exit
+# node carrying ~1.2万 connections, three 60 s samples on the same host:
+# GOMAXPROCS=12 used 18.5% CPU, the default 16 used 38.9%, and 4 used 34.6%,
+# with zero socket drops in all three. Leaving a quarter of the CPUs to the
+# kernel and everything else wins; going further starves the relay.
+# Small hosts keep the default: below 8 CPUs the difference is noise.
+gomaxprocs_value() {
+ local logical want
+ logical=$(nproc 2>/dev/null) || return 1
+ [[ $logical =~ ^[0-9]+$ ]] || return 1
+ ((logical >= 8)) || return 1
+ want=$((logical * 3 / 4))
+ ((want >= 4 && want < logical)) || return 1
+ printf '%d' "$want"
+}
+GOMAXPROCS_LINE=''
+if GOMAXPROCS_VALUE=$(gomaxprocs_value); then
+ GOMAXPROCS_LINE="Environment=GOMAXPROCS=$GOMAXPROCS_VALUE"
+fi
 cat > "$WORK/agent.service" <<UNIT
 [Unit]
 Description=Nekopass TCP forwarding agent
@@ -458,6 +489,7 @@ ExecStart=$BIN -state $STATE_DIR/state.db
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30
+$GOMAXPROCS_LINE
 StateDirectory=$SERVICE
 StateDirectoryMode=0700
 UMask=0077
@@ -639,6 +671,81 @@ if [[ -f "$WORK/nekopassctl" ]]; then
  install -m 755 "$WORK/nekopassctl" /usr/local/bin/nekopassctl
  log 'Service menu installed. Run: nekopassctl'
 fi
+# ---- BEGIN clocksource tuning ----
+# A host whose TSC the kernel demotes to acpi_pm makes every clock read cost
+# microseconds, and the relay pays that per datagram: CPU burns and the UDP
+# receive buffer overflows. Going back needs a boot-loader change, so this only
+# prepares it. Nothing here reboots the machine or touches the running kernel,
+# and every failure is a warning: the Agent works either way.
+tune_clocksource() {
+ local mode=$1 current available flags demoted=0 args='clocksource=tsc tsc=reliable'
+ if [[ $mode == off ]]; then log 'Clock source tuning disabled (--tune-clock=off).'; return 0; fi
+ if [[ ! -r /sys/devices/system/clocksource/clocksource0/current_clocksource ]]; then return 0; fi
+ current=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null) || return 0
+ if [[ -z $current ]]; then return 0; fi
+ if [[ $current == tsc ]]; then log 'Kernel clock source is already tsc.'; return 0; fi
+ available=$(cat /sys/devices/system/clocksource/clocksource0/available_clocksource 2>/dev/null) || available=''
+ flags=$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null) || flags=''
+ # A TSC the kernel demoted at runtime disappears from the available list, so
+ # "no tsc listed" plus a tsc-capable CPU is the case that actually needs the
+ # boot parameter - and the case where overriding it is a real tradeoff.
+ if [[ $available != *tsc* && $flags == *tsc* && $flags == *constant_tsc* ]]; then demoted=1; fi
+ if [[ $mode != force ]]; then
+  if ((demoted)); then
+   log "Clock source is $current; the kernel dropped tsc from the usable list on this host."
+   log '  Going back means trusting a TSC the watchdog distrusted: clocks may drift'
+   log '  instead of being slow. To accept that: --tune-clock=force, then reboot.'
+   return 0
+  fi
+  if [[ $available != *tsc* ]]; then
+   log "Clock source is $current; this kernel offers no tsc, so it is left alone."
+   return 0
+  fi
+  if [[ $flags != *constant_tsc* ]]; then
+   log "Clock source is $current; the CPU has no constant_tsc, so its TSC is not trusted."
+   return 0
+  fi
+  if { dmesg 2>/dev/null || journalctl -k --no-pager 2>/dev/null || true; } | grep -q 'Marking TSC unstable'; then
+   log "Clock source is $current and this kernel already marked the TSC unstable."
+   log '  Not overriding it. To override anyway: --tune-clock=force, then reboot.'
+   return 0
+  fi
+ fi
+ if [[ -f /etc/default/grub ]]; then
+  if grep -q 'clocksource=tsc' /etc/default/grub 2>/dev/null; then
+   log 'The boot loader already asks for clocksource=tsc; it applies at the next reboot.'
+   return 0
+  fi
+  if ! grep -q '^GRUB_CMDLINE_LINUX=' /etc/default/grub 2>/dev/null; then
+   log 'Warning: /etc/default/grub has no GRUB_CMDLINE_LINUX; add clocksource=tsc tsc=reliable by hand.'
+   return 0
+  fi
+  cp -a /etc/default/grub /etc/default/grub.nekopass.bak 2>/dev/null || true
+  sed -i 's|^GRUB_CMDLINE_LINUX="\(.*\)"$|GRUB_CMDLINE_LINUX="\1 clocksource=tsc tsc=reliable"|' /etc/default/grub 2>/dev/null || true
+  if command -v update-grub >/dev/null 2>&1 && update-grub >/dev/null 2>&1; then
+   log 'Kernel clock source set to tsc; it applies at the next reboot.'
+  else
+   log 'Warning: wrote /etc/default/grub but could not run update-grub; run it by hand.'
+  fi
+  return 0
+ fi
+ if command -v grubby >/dev/null 2>&1; then
+  if grubby --update-kernel=ALL --args="$args" >/dev/null 2>&1; then
+   log 'Kernel clock source set to tsc; it applies at the next reboot.'
+  else
+   log "Warning: grubby could not add '$args'; set it by hand."
+  fi
+  return 0
+ fi
+ log "Clock source is $current and this boot loader is not handled automatically."
+ log "  Add '$args' to the kernel command line and reboot."
+}
+case "$TUNE_CLOCK" in
+ auto|force|off) ;;
+ *) log "Warning: unknown --tune-clock value '$TUNE_CLOCK'; using auto."; TUNE_CLOCK=auto;;
+esac
+tune_clocksource "$TUNE_CLOCK"
+# ---- END clocksource tuning ----
 CHANGED=0
 # The Agent archives the previous state itself; the copy kept for a
 # rollback is no longer needed.

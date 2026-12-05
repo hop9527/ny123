@@ -13,6 +13,12 @@ ExecStart=/opt/nekopass/bin/nekopass-agent -state /var/lib/nekopass-agent/state.
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30
+# GOMAXPROCS is deliberately left unset here: the right value depends on the
+# machine. On a busy exit node it is worth pinning to the number of PHYSICAL
+# cores rather than logical CPUs - measured on a 16-vCPU (8-core) host, 12 used
+# 18.5% CPU where the default 16 used 38.9% and 4 used 34.6%, with zero socket
+# drops in all three cases. See docs/guide/performance.md.
+# Environment=GOMAXPROCS=12
 StateDirectory=nekopass-agent
 StateDirectoryMode=0700
 UMask=0077
