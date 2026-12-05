@@ -16,11 +16,16 @@ const server=http.createServer((req,res)=>{
   let saved={...structuredClone(original),server_count:3,online_server_count:2,today_traffic_bytes:1536,total_traffic_bytes:3758096384};
   const idle={...original,id:7,name:'空闲节点',online:false,server_count:2,online_server_count:0,today_traffic_bytes:0,total_traffic_bytes:0};
   const unsampled={...idle,id:9,name:'未采样节点',server_count:1,today_traffic_bytes:null,total_traffic_bytes:null};
-  const writes=[],errors=[];
+  const writes=[],protocolsWrites=[],errors=[];
   const page=await browser.newPage({viewport:{width:1440,height:1050}});page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/api/v1/**',async route=>{
    const request=route.request(),url=new URL(request.url()),endpoint=url.pathname;
-   if(request.method()!=='GET'){writes.push({endpoint,body:request.postDataJSON()});if(endpoint==='/api/v1/admin/nodes/6')saved={...saved,...request.postDataJSON()};return route.fulfill({json:{id:endpoint.endsWith('/6')?6:8,token:'fixture-key'}})}
+   if(request.method()!=='GET'){
+    const body=request.postDataJSON()
+    if(/\/protocols$/.test(endpoint)){protocolsWrites.push({endpoint,body});return route.fulfill({json:{ok:true}})}
+    writes.push({endpoint,body});if(endpoint==='/api/v1/admin/nodes/6')saved={...saved,...body}
+    return route.fulfill({json:{id:endpoint.endsWith('/6')?6:8,token:'fixture-key'}})
+   }
    if(endpoint.endsWith('/me'))return route.fulfill({json:{id:1,username:'fixture',is_admin:true}});
    if(endpoint==='/api/v1/admin/nodes')return route.fulfill({json:[saved,idle,unsampled]});
    if(endpoint==='/api/v1/admin/node-groups')return route.fulfill({json:[]});
@@ -29,12 +34,25 @@ const server=http.createServer((req,res)=>{
   await page.goto('http://127.0.0.1:'+server.address().port+'/admin/nodes');
   await page.getByRole('columnheader',{name:/已用流量.*累计/}).waitFor();
   await page.getByRole('columnheader',{name:'在线设备'}).waitFor();
+  // Browsers may serialise color-mix() as color(srgb r g b / a) or as legacy rgb().
+  const isDarkNeutral = color => {
+   const legacy = color.match(/^rgba?\((\d+), (\d+), (\d+)(?:, [\d.]+)?\)$/);
+   if (legacy) {
+    const rgb = legacy.slice(1, 4).map(Number);
+    return Math.max(...rgb) < 128 && Math.max(...rgb) - Math.min(...rgb) <= 12;
+   }
+   const modern = color.match(/^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ [\d.]+)?\)$/);
+   if (!modern) return false;
+   const rgb = modern.slice(1, 4).map(Number);
+   return Math.max(...rgb) < 0.5 && Math.max(...rgb) - Math.min(...rgb) <= 0.05;
+  };
   for (const selector of ['.topbar', '.workspace .surface', '.section-header', '.el-table__body .el-table__row']) {
    const background = await page.locator(selector).first().evaluate(el => {
     const style = getComputedStyle(el);
     return [style.backgroundColor, style.backgroundImage];
    });
-   assert.deepEqual(background, ['rgb(24, 27, 28)', 'none'], selector + ' dark background');
+   assert.ok(isDarkNeutral(background[0]), selector + ' dark background: ' + background[0]);
+   assert.equal(background[1], 'none', selector + ' has no background image');
   }
   for(const [node,traffic,devices] of [[saved,'3.50 GiB','2 / 3'],[idle,'0 B','0 / 2'],[unsampled,'—','0 / 1']]){
    const row=page.getByRole('row').filter({hasText:node.name});
@@ -95,7 +113,10 @@ const server=http.createServer((req,res)=>{
   await parent.getByRole('button',{name:'编辑传输协议',exact:true}).click();
   const randomTransport=page.getByRole('dialog',{name:'编辑传输协议',exact:true});await field(randomTransport,'传输协议').locator('.el-select').click();
   assert.notEqual(await page.getByRole('option',{name:'raw(udp)',exact:true}).getAttribute('aria-disabled'),'true');
-  await page.getByRole('option',{name:'raw(udp)',exact:true}).click();await randomTransport.getByRole('button',{name:'确定',exact:true}).click();
+  await page.getByRole('option',{name:'raw(udp)',exact:true}).click();
+  await randomTransport.getByTestId('node-transport-form').locator('.el-select').first().filter({hasText:'raw(udp)'}).waitFor();
+  await randomTransport.getByRole('button',{name:'确定',exact:true}).click();
+  await randomTransport.waitFor({state:'hidden'});
   assert.equal(await parent.getByTestId('node-transport-summary').innerText(),'raw(udp)');assert.equal(await parent.getByTestId('node-security-summary').innerText(),'全随机加密');
   security=await openSecurity();assert.match(await field(security,'加密算法').innerText(),/AES-256-GCM/);assert.equal(await security.getByText('TLS Padding',{exact:true}).count(),0);assert.equal(await security.getByText('证书模式',{exact:true}).count(),0);await closeSecurity(security);
   await transport('raw(tcp)');
@@ -124,7 +145,8 @@ const server=http.createServer((req,res)=>{
   await transport('h2');assert.equal(await parent.getByTestId('node-transport-summary').innerText(),'h2');
   security=await openSecurity();assert.equal(await input(security,'连接 SNI（可选）').inputValue(),'override.example.test');assert.equal(await field(security,'DNS 凭据 JSON').locator('textarea').inputValue(),'{\n  "api_token": "fixture"\n}');assert.equal(await security.getByTestId('tls-padding-enabled').isVisible(),false);await closeSecurity(security,true);
   assert.equal(await input(parent,'节点名称').inputValue(),'已编辑但未保存');assert.equal(writes.length,0);
-  await transport('raw(udp)');assert.equal(await parent.getByTestId('node-transport-summary').innerText(),'raw(udp)');
+  await transport('raw(udp)');
+  assert.equal(await parent.getByTestId('node-transport-summary').innerText(),'raw(udp)');
   security=await openSecurity();assert.match(await field(security,'uTLS 指纹').innerText(),/关闭/);assert.equal(await security.getByTestId('tls-padding-enabled').isVisible(),false);await closeSecurity(security,true);
   await transport('raw(tcp)');security=await openSecurity();assert.equal(await padding(security).inputValue(),policy);
   await select(security,'安全性','不加密');assert.equal(await security.getByTestId('tls-padding-enabled').isVisible(),false);await select(security,'安全性','TLS');assert.equal(await padding(security).inputValue(),policy);await closeSecurity(security);

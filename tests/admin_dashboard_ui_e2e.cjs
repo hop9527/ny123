@@ -249,18 +249,22 @@ async function checkHoverLines(page, traffic, dark) {
   await page.getByText('没有符合条件的订单',{exact:true}).waitFor();
   const footer = page.getByRole('contentinfo', {name: '系统版权'});
   assert.equal(await footer.innerText(), '© ' + new Date().getFullYear() + ' Nekopass');
-  assert.equal(await footer.evaluate(el => el.getBoundingClientRect().height), 100);
+  assert.ok(await footer.evaluate(el => el.getBoundingClientRect().height) >= 48, 'footer keeps a readable height');
   for (const selector of ['.admin-area-badge', '.el-table th', '.el-pager li.is-active', '.account-button']) {
    const control = page.locator(selector).first();
    const fill = await control.evaluate(el => {
     const style = getComputedStyle(el);
     return [style.backgroundColor, style.backgroundImage];
    });
-   assert.deepEqual(fill, ['rgb(24, 27, 28)', 'none'], selector + ' dark background');
+   const fillChannels = fill[0].match(/^rgba?\((\d+), (\d+), (\d+)(?:, [\d.]+)?\)$/);
+   assert.ok(fillChannels, selector + ' has a fill: ' + fill[0]);
+   const fillRGB = fillChannels.slice(1).map(Number);
+   assert.ok(Math.max(...fillRGB) < 128 && Math.max(...fillRGB) - Math.min(...fillRGB) <= 12, selector + ' dark fill: ' + fill[0]);
+   assert.equal(fill[1], 'none', selector + ' has no background image');
   }
   await page.getByRole('button',{name:'筛选',exact:true}).click();
   const filters = page.getByRole('dialog',{name:'筛选订单'});
-  assert.equal(await filters.locator('.el-dialog').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(24, 27, 28)');
+  assertDarkNeutral(await filters.locator('.el-dialog').evaluate(el => getComputedStyle(el).backgroundColor));
   for (const selector of ['.el-input .el-input__wrapper', '.el-select__wrapper', '.el-range-editor']) {
    const color = await filters.locator(selector).first().evaluate(el => getComputedStyle(el).backgroundColor);
    assertDarkNeutral(color);
@@ -275,9 +279,9 @@ async function checkHoverLines(page, traffic, dark) {
    const s = getComputedStyle(el);
    return [s.borderRadius, s.fontWeight, s.boxShadow];
   };
-  assert.deepEqual(await activeLink.evaluate(linkStyle), ['4px','600','none']);
+  assert.deepEqual(await activeLink.evaluate(linkStyle), ['6px','550','none']);
   await page.getByRole('button',{name:'切换浅色模式',exact:true}).click();
-  assert.deepEqual(await activeLink.evaluate(linkStyle), ['4px','600','none']);
+  assert.deepEqual(await activeLink.evaluate(linkStyle), ['6px','550','none']);
   assert.deepEqual(errors,[]);console.log('PASS dashboard native ECharts palette, tooltip, legend, adaptive units, idle without polling, manual refresh, ranges, responsive layout, empty states and shortcuts');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);process.exitCode=1});

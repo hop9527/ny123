@@ -88,8 +88,8 @@ function key(event: KeyboardEvent) {
 .dashboard-traffic-chart { min-width: 0; padding-top: 6px; }
 .dashboard-plot { position: relative; }
 .dashboard-plot-canvas { width: 100%; height: 220px; outline-offset: 2px; }
-.dashboard-chart-empty { position: absolute; inset: 0; display: grid; place-content: center; color: var(--muted); font-size: 13px; pointer-events: none; }
+.dashboard-chart-empty { position: absolute; inset: 0; display: grid; place-content: center; color: var(--muted-foreground); font-size: 13px; pointer-events: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.dashboard-chart-caption { display: block; text-align: center; margin-top: 4px; color: var(--muted); }
+.dashboard-chart-caption { display: block; text-align: center; margin-top: 4px; color: var(--muted-foreground); }
 @media (max-width: 600px) { .dashboard-plot-canvas { height: 190px; } }
 </style>

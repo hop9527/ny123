@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import type { StatusNode, StatusServer } from '../api'
 import Icon from '../Icon.vue'
 import PageContent from '../PageContent.vue'
+import PageHeader from '../PageHeader.vue'
 import NodeStatusCard from '../NodeStatusCard.vue'
 import NodeStatusTable from '../NodeStatusTable.vue'
 import NodeTerminalDialog from '../NodeTerminalDialog.vue'
@@ -172,6 +173,7 @@ function clearAll() {
 <template>
   <PageContent :loading="!loaded && !error" :error="error">
     <div class="status-page">
+      <PageHeader title="节点状态" description="实时查看各节点服务器的负载、带宽与连接情况" />
       <header class="status-toolbar">
         <div class="status-heading">
           <!-- <h1>节点状态</h1> -->
@@ -276,7 +278,7 @@ function clearAll() {
 .status-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; }
 .status-heading { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .status-heading h1 { margin: 0; font-size: 24px; line-height: 1.4; }
-.status-live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.status-live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); }
 .status-live::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .status-live.socket::before { background: var(--el-color-success); }
 .status-live.polling::before { background: var(--el-color-warning); }

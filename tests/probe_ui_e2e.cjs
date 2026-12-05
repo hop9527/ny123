@@ -81,7 +81,16 @@ const server=http.createServer((req,res)=>{
   await page.evaluate(()=>window.scrollTo(0,0));
   await card.screenshot({path:path.resolve(__dirname,'../.local/probe-ui/desktop.png')});
   const stroke=element=>getComputedStyle(element).stroke;
-  assert.equal(await cpuLine.evaluate(stroke),'rgb(119, 182, 255)','dark CPU trend color');
+  const cpuToken = await page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--probe-cpu').trim());
+  const tokenColor = await page.evaluate(color => {
+   const sample = document.createElement('span');
+   sample.style.color = color;
+   document.body.appendChild(sample);
+   const value = getComputedStyle(sample).color;
+   sample.remove();
+   return value;
+  }, cpuToken);
+  assert.equal(await cpuLine.evaluate(stroke),tokenColor,'dark CPU trend color follows --probe-cpu');
   await page.getByRole('button',{name:'切换浅色模式'}).click();
   for(const [line,label] of [[cpuLine,'.probe-meter-heading strong'],[readLine,'.probe-io-read'],[writeLine,'.probe-io-write']]){
    const color=await line.evaluate(stroke);

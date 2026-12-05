@@ -4,7 +4,14 @@ export const cycles = [
 ]
 export function yuan(cents:number) { return (cents/100).toFixed(2) }
 export function cycleName(key:string) { return cycles.find(c=>c.key===key)?.label||key }
-export function dateText(value:string|null|undefined,empty='永不到期') {return value?new Date(value).toLocaleString():empty}
+function pad(value:number) { return String(value).padStart(2,'0') }
+/** Formats an API timestamp in the panel timezone with a fixed, locale-independent layout. */
+export function dateText(value:string|null|undefined,empty='永不到期') {
+ if(!value)return empty
+ const date=new Date(value)
+ if(Number.isNaN(date.getTime()))return empty
+ return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 export function requestKey() { const bytes=new Uint8Array(24);crypto.getRandomValues(bytes);return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('') }
 export type WalletEntry={id:number;order_id:number;amount_cents:number;balance_after_cents:number;kind:string;note:string;created_at:string}
 export type PaymentMethod={id:number;name:string}

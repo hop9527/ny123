@@ -87,7 +87,7 @@ const tablePaint = computed(() => {
 
 <style scoped>
 .usage-meter { min-width: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
-.usage-label, .usage-detail { display: block; color: var(--muted); }
+.usage-label, .usage-detail { display: block; color: var(--muted-foreground); }
 .usage-label { margin-bottom: 5px; }
 .usage-detail { margin-top: 4px; font-size: 11px; white-space: nowrap; }
 .usage-track {
@@ -101,7 +101,7 @@ const tablePaint = computed(() => {
 .usage-track[data-level="danger"] { --accent: var(--el-color-danger); --strength: 66%; }
 .usage-fill { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) var(--strength), var(--surface)); transition: width .25s; }
 .usage-value { position: relative; display: block; padding-inline: 7px; color: var(--el-text-color-primary); font-weight: 600; line-height: var(--meter-height); text-align: right; }
-.usage-empty { color: var(--muted); line-height: 22px; }
+.usage-empty { color: var(--muted-foreground); line-height: 22px; }
 .cpu-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 0; max-width: min(360px, calc(100vw - 52px)); }
 .cpu-details dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 

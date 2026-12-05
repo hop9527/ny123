@@ -64,6 +64,6 @@ const resources = [
 <style scoped>
 .probe-table { width: 100%; border: 1px solid var(--border); border-radius: 12px; font-variant-numeric: tabular-nums; }
 .probe-table strong { font-weight: 600; }
-.probe-table-note { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.probe-table-note { display: block; margin-top: 3px; color: var(--muted-foreground); font-size: 12px; }
 .probe-status { white-space: nowrap; }
 </style>

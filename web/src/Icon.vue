@@ -10,6 +10,7 @@ const paths: Record<string, string> = {
  shop:'M4 7h16v14H4zM8 8V6a4 4 0 0 1 8 0v2', wallet:'M3 6h17v15H3zM3 6V3h14v3M15 11h7v5h-7z', orders:'M5 2h14v20l-3-2-4 2-4-2-3 2zM8 7h8M8 12h8M8 16h5',
  settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2',
  sliders: 'M3 7h3m6 0h9M3 17h9m6 0h3M12 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm6 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+ filter: 'M3 5h18l-7 8v6l-4 2v-8z',
  home: 'm3 10 9-7 9 7M5 9v12h5v-7h4v7h5V9', user: 'M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M4 22v-3a8 8 0 0 1 16 0v3',
  rules: 'M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1', node: 'M3 4h18v13H3zM8 21h8M12 17v4',
  search: 'M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14m5 12 6 6', refresh: 'M20 7a9 9 0 0 0-15-1L2 9m0-6v6h6M4 17a9 9 0 0 0 15 1l3-3m0 6v-6h-6',
@@ -22,6 +23,14 @@ const paths: Record<string, string> = {
  help: 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20M9 8a3 3 0 0 1 6 0c0 3-3 2-3 6m0 3h.1',
  moon: 'M21 14A9 9 0 0 1 10 3 9 9 0 1 0 21 14Z', sun: 'M8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2',
  check: 'M4 12l5 5L20 6', menu: 'M3 6h18M3 12h18M3 18h18', close: 'm5 5 14 14M5 19 19 5', rename: 'M5 20 18 7l-4-4L1 16v4zm4-4 4 4M12 22h10',
+ 'arrow-left': 'M19 12H5m7 7-7-7 7-7', 'chevron-right': 'm9 6 6 6-6 6', 'chevron-down': 'm6 9 6 6 6-6',
+ command: 'M15 6a3 3 0 1 1 3 3h-3V6Zm0 12a3 3 0 1 0 3-3h-3v3ZM9 6a3 3 0 1 0-3 3h3V6Zm0 12a3 3 0 1 1-3-3h3v3Zm0-12v12M9 9h6v6H9z',
+ bell: 'M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8M10 21a2 2 0 0 0 4 0',
+ server: 'M3 4h18v6H3zM3 14h18v6H3zM6 7h.1M6 17h.1', activity: 'M3 12h4l3 8 4-16 3 8h4',
+ 'log-out': 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14 5-5-5-5m5 5H9', plus: 'M12 5v14M5 12h14',
+ inbox: 'M3 12h5l2 3h4l2-3h5M3 12l2-8h14l2 8v7H3z', shield: 'M12 2 4 5v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V5l-8-3Z',
+ 'credit-card': 'M2 6h20v12H2zM2 10h20', users: 'M8 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M2 22v-2a6 6 0 0 1 12 0v2M17 3a4 4 0 0 1 0 8m2 3a5 5 0 0 1 3 5v3',
+ layers: 'm12 2 9 5-9 5-9-5 9-5Zm9 10-9 5-9-5m18 5-9 5-9-5', bold: 'M6 3h7a5 5 0 0 1 0 10H6zm0 10h8a5 5 0 0 1 0 10H6z',
 }
 </script>
 <template><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="paths[name] || paths.rules" /></svg></template>

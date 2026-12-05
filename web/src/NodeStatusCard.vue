@@ -55,7 +55,7 @@ const traffic = (v: number | null) => v == null ? '—' : bytes(v)
 .status-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .status-card-title { display: grid; min-width: 0; flex: 1; }
 .status-card-title strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.status-card-title small, .status-note, .status-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.status-card-title small, .status-note, .status-meta { font-size: 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .status-note { margin: -6px 0 0; }
 .status-move { display: inline-flex; gap: 4px; }
 .status-move button { width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; }
@@ -64,7 +64,7 @@ const traffic = (v: number | null) => v == null ? '—' : bytes(v)
 .status-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; margin: 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; }
 .status-facts > div { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
 .status-facts > .wide { grid-column: 1 / -1; }
-.status-facts dt { color: var(--muted); white-space: nowrap; }
+.status-facts dt { color: var(--muted-foreground); white-space: nowrap; }
 .status-facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .status-card-foot { display: grid; gap: 8px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); }
 @media (max-width: 600px) {

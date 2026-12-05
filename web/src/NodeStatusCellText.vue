@@ -49,5 +49,5 @@ onBeforeUnmount(() => observer?.disconnect())
 .status-cell-first { display: flex; align-items: center; min-width: 0; }
 .status-cell-primary { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; }
 .status-cell-primary.single-line, .status-cell-secondary { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.status-cell-secondary { color: var(--muted); font-size: 12px; }
+.status-cell-secondary { color: var(--muted-foreground); font-size: 12px; }
 </style>

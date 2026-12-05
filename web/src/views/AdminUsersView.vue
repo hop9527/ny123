@@ -3,6 +3,7 @@ import {ref,reactive,computed,onMounted} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {yuan,requestKey} from '../commerce'
 import PageContent from '../PageContent.vue'
+import PageHeader from '../PageHeader.vue'
 import Icon from '../Icon.vue'
 import LimitInput from '../LimitInput.vue'
 import { resourcesOf, planResources, resourceChanges, type ResourceForm } from '../user-resource-form'
@@ -24,6 +25,11 @@ async function logoutUser(u:User){
  try{await ElMessageBox.confirm(`退出 ${u.username} 的所有登录设备？用户之后仍可重新登录。`,'强制退出登录',{confirmButtonText:'确定退出',cancelButtonText:'取消',type:'warning'})}catch{return}
  await run(async()=>{await api(`admin/users/${u.id}/logout`,'POST',{});if(u.id===me.value?.id){location.assign('/login');return};ElMessage.success('该用户的所有登录会话已撤销')})
 }
+function userState(u:User){
+  if(!u.enabled)return {label:'已禁用',tone:'muted'}
+  if(u.expires_at&&new Date(u.expires_at).getTime()<=Date.now())return {label:'已到期',tone:'danger'}
+  return {label:'已启用',tone:'healthy'}
+}
 function edit(u?:User){editID.value=u?.id||0;originalUser.value=u;originalResource.value=u?resourcesOf(u):undefined;Object.assign(resource,resourcesOf(u));Object.assign(form,{username:u?.username||'',password:'',enabled:u?.enabled??true,plan_id:u?.plan_id||0});Object.assign(referral,{enabled:u?.referral_enabled==null?'inherit':u.referral_enabled?'on':'off',mode:u?.referral_mode||'inherit',rate:u?.referral_rate_bps==null?'':String(u.referral_rate_bps/100)});dialog.value=true}
 function selectPlan(id:number){form.plan_id=id;Object.assign(resource,id===originalUser.value?.plan_id?resourcesOf(originalUser.value):planResources(plans.value.find(p=>p.id===id)))}
 async function save(){await run(async()=>{
@@ -33,15 +39,19 @@ async function save(){await run(async()=>{
  dialog.value=false;await refresh();ElMessage.success('用户已保存')
 })}
 </script>
-<template><PageContent :loading="loading" :error="error"><section class="surface">
-  <div class="section-header users-header">
-    <strong>用户管理</strong>
-    <div class="user-tools">
-      <el-input v-model="search" placeholder="搜索用户名" aria-label="搜索用户名" clearable class="user-search" @input="userPage = 1" />
-      <el-button type="primary" @click="edit()"><Icon name="add" />创建用户</el-button>
-    </div>
+<template><PageContent :loading="loading" :error="error">
+  <PageHeader title="用户管理" description="账号、套餐与额度分配">
+    <template #actions>
+      <el-button type="primary" @click="edit()"><Icon name="plus" />创建用户</el-button>
+    </template>
+  </PageHeader>
+  <section class="surface">
+  <div class="data-toolbar">
+    <el-input v-model="search" placeholder="搜索用户名" aria-label="搜索用户名" clearable class="user-search" @input="userPage = 1" />
+    <span class="toolbar-spacer" />
+    <span class="toolbar-count">共 {{ filtered.length }} 个用户</span>
   </div>
-  <div class="section-body"><el-table :data="paged" row-key="id" empty-text="暂无匹配的用户"><el-table-column prop="username" label="用户" min-width="150" /><el-table-column label="状态" width="90"><template #default="{row}">{{!row.enabled?'已禁用':row.expires_at&&new Date(row.expires_at).getTime()<=Date.now()?'已到期':'已启用'}}</template></el-table-column><el-table-column label="余额 / 元" width="120"><template #default="{row}">{{yuan(row.balance_cents||0)}}</template></el-table-column><el-table-column prop="plan_name" label="套餐" min-width="160" /><el-table-column label="每节点限速" width="140"><template #default="{row}">{{row.plan_id?limitText(row.speed_mbps,'Mbps'):'—'}}</template></el-table-column><el-table-column label="消耗额度 / 总额度" min-width="200"><template #default="{row}">{{bytes(row.traffic_bytes)}} / {{row.plan_id?quotaText(row.quota_bytes):'未分配套餐'}}<div class="subtle">实际传输 {{bytes(row.actual_traffic_bytes??row.traffic_bytes)}}</div></template></el-table-column><el-table-column label="规则上限" width="100"><template #default="{row}">{{row.plan_id?limitText(row.max_rules):'—'}}</template></el-table-column>
+  <div class="section-body"><el-table :data="paged" row-key="id" empty-text="暂无匹配的用户"><el-table-column prop="username" label="用户" min-width="150" /><el-table-column label="状态" width="110"><template #default="{row}"><span class="status-badge" :class="userState(row).tone">{{ userState(row).label }}</span></template></el-table-column><el-table-column label="余额 / 元" width="120"><template #default="{row}">{{yuan(row.balance_cents||0)}}</template></el-table-column><el-table-column prop="plan_name" label="套餐" min-width="160" /><el-table-column label="每节点限速" width="140"><template #default="{row}">{{row.plan_id?limitText(row.speed_mbps,'Mbps'):'—'}}</template></el-table-column><el-table-column label="消耗额度 / 总额度" min-width="200"><template #default="{row}">{{bytes(row.traffic_bytes)}} / {{row.plan_id?quotaText(row.quota_bytes):'未分配套餐'}}<div class="subtle">实际传输 {{bytes(row.actual_traffic_bytes??row.traffic_bytes)}}</div></template></el-table-column><el-table-column label="规则上限" width="100"><template #default="{row}">{{row.plan_id?limitText(row.max_rules):'—'}}</template></el-table-column>
     <el-table-column label="操作" fixed="right" width="108" align="center">
       <template #default="{row}">
         <div class="user-row-actions">

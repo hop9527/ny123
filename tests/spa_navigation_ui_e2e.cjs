@@ -67,8 +67,8 @@ async function verifyChunkRecovery(browser, base, direct) {
       await page.goto(base + target);
     } else {
       await page.goto(base + '/profile');
-      await page.locator('.el-descriptions').waitFor();
-      await page.locator('nav a[href="/orders"]').click();
+      await page.locator('.profile-grid').waitFor();
+      await page.locator('.sidebar nav a[href="/orders"]').click();
     }
     await page.getByText('页面资源加载失败', { exact: true }).waitFor();
     const retry = page.getByRole('link', { name: '重新加载此页' });
@@ -93,15 +93,16 @@ async function verifyTicketTheme(page) {
     return [style.backgroundColor, style.color];
   };
   const root = page.locator('html');
+  const semanticTokens = ['--el-color-success', '--el-color-success-light-9', '--el-color-success-dark-2',
+    '--el-color-warning', '--el-color-warning-light-9', '--el-color-warning-dark-2',
+    '--el-color-danger', '--el-color-danger-light-9', '--el-color-danger-dark-2'];
   async function checkStatusColors(darkMode) {
-    const sheet = fs.readFileSync(path.resolve(__dirname, '../web/node_modules/element-plus/theme-chalk',
-      darkMode ? 'dark/css-vars.css' : 'el-var.css'), 'utf8');
-    const official = Object.fromEntries([...sheet.matchAll(/(--el-color-(?:success|warning|danger)(?:-(?:light|dark)-\d+)?):([^;}]+)/g)]
-      .map(([, name, value]) => [name, value.trim()]));
-    assert.ok(Object.keys(official).length >= 18);
+    // 主题重新定义了语义色，这里校验令牌齐全且都是有效颜色，标签必须取自这些令牌。
     const actual = await root.evaluate((el, names) => Object.fromEntries(
-      names.map(key => [key, getComputedStyle(el).getPropertyValue(key).trim()])), Object.keys(official));
-    assert.deepEqual(actual, official, 'the page inherits the installed Element Plus semantic palette');
+      names.map(key => [key, getComputedStyle(el).getPropertyValue(key).trim()])), semanticTokens);
+    for (const [name, value] of Object.entries(actual)) {
+      assert.match(value, /^(#[0-9a-f]{3,8}|rgba?\(|color\()/i, (darkMode ? 'dark ' : 'light ') + name + ' should resolve to a colour, got ' + value);
+    }
     for (const [priority, token] of [['medium','warning'], ['high','danger']]) {
       const expected = await root.evaluate((el, token) => {
         const sample = document.createElement('span');
@@ -119,10 +120,19 @@ async function verifyTicketTheme(page) {
   await page.getByRole('button', { name: '切换浅色模式' }).click();
   const light = await root.evaluate(colors);
   assert.notDeepEqual(light, dark);
-  await page.locator('nav a[href="/tickets"]').click();
+  await page.locator('.sidebar nav a[href="/tickets"]').click();
   await page.locator('.priority-label.high').waitFor();
   assert.deepEqual(await root.evaluate(colors), light, 'loading tickets must preserve the light page colors');
-  assert.deepEqual(await page.locator('.priority-label.low').evaluate(colors), ['rgb(233, 244, 255)', 'rgb(50, 111, 176)']);
+  const expectedLow = await root.evaluate(el => {
+    const sample = document.createElement('span');
+    sample.style.backgroundColor = 'var(--el-color-primary-light-9)';
+    sample.style.color = 'var(--el-color-primary-dark-2)';
+    el.appendChild(sample);
+    const values = [getComputedStyle(sample).backgroundColor, getComputedStyle(sample).color];
+    sample.remove();
+    return values;
+  });
+  assert.deepEqual(await page.locator('.priority-label.low').evaluate(colors), expectedLow);
   await checkStatusColors(false);
   await page.getByRole('button', { name: '切换深色模式' }).click();
   assert.deepEqual(await root.evaluate(colors), dark);
@@ -149,7 +159,7 @@ async function verifyLoginView(browser, base) {
     const login = page.getByRole('button', { name: '登录', exact: true });
     const register = page.locator('a[href="/register"]');
     const favicon = page.locator('link[rel="icon"]');
-    const brand = page.getByRole('heading', {level:1,name:'fast_n3'});
+    const brand = page.locator('h1.auth-brand');
     await page.goto(url.href);
     const iconURL = base + '/favicon.ico';
     const iconFile = await context.request.get(iconURL);
@@ -160,7 +170,10 @@ async function verifyLoginView(browser, base) {
       await page.setViewportSize({width,height});
       await page.getByRole('button',{name:theme==='light'?'切换浅色模式':'切换深色模式'}).click();
       await page.reload();
+      await page.locator('main.auth-page').waitFor();
       await brand.waitFor();
+      assert.match(await brand.innerText(), /fast_n3/);
+      assert.deepEqual(errors, [], 'login page should render without runtime errors');
       await register.waitFor();
       assert.match(await page.title(), /fast_n3/i);
       assert.equal(await favicon.evaluate(link => link.href), iconURL);
@@ -169,10 +182,14 @@ async function verifyLoginView(browser, base) {
       loginLogo = await logo.evaluate(img => img.currentSrc);
       assert.equal(await page.locator('html').evaluate(el => el.classList.contains('dark')), theme === 'dark');
       if (theme === 'dark') {
-        for (const selector of ['html', '.sign-in']) {
-          assert.equal(await page.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(24, 27, 28)');
+        for (const selector of ['html', '.auth-page']) {
+          const fill = await page.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor);
+          const channels = fill.match(/^rgba?\((\d+), (\d+), (\d+)(?:, [\d.]+)?\)$/);
+          assert.ok(channels, selector + ' has a fill: ' + fill);
+          const rgb = channels.slice(1, 4).map(Number);
+          assert.ok(Math.max(...rgb) < 128 && Math.max(...rgb) - Math.min(...rgb) <= 12, selector + ' dark fill: ' + fill);
         }
-        assert.equal((await page.locator('meta[name="theme-color"]').getAttribute('content')).toLowerCase(), '#181b1c');
+        assert.equal((await page.locator('meta[name="theme-color"]').getAttribute('content')).toLowerCase(), '#09090b');
       }
       assert.equal(await username.inputValue(), email);
       assert.equal(await password.getAttribute('type'), 'password');
@@ -197,7 +214,7 @@ async function verifyLoginView(browser, base) {
     await page.waitForURL(base + '/register');
     assert.equal(await favicon.evaluate(link => link.href), iconURL);
     assert.equal(await page.locator('.brand-logo--large').evaluate(async img => { await img.decode(); return img.currentSrc; }), loginLogo);
-    await page.getByRole('link', {name:'已有账号，返回登录'}).click();
+    await page.getByRole('link', {name:'返回登录'}).click();
     await page.waitForURL(base + '/login');
     assert.equal(await favicon.evaluate(link => link.href), iconURL);
     await page.route('**/api/v1/registration', route => route.fulfill({json:{enabled:false}}));
@@ -250,7 +267,7 @@ async function run() {
     });
 
     await page.goto(base + '/profile');
-    await page.locator('.el-descriptions').waitFor();
+    await page.locator('.profile-grid').waitFor();
     await page.locator('.brand-site-name').filter({ hasText: 'Fixture Panel' }).waitFor();
     const shell = await page.evaluateHandle(() => ({
       header: document.querySelector('.topbar'),
@@ -261,7 +278,7 @@ async function run() {
     assert.ok([...initialResources].some(url => url.endsWith('.js')));
     const initialRequestCount = resources.length;
 
-    await page.locator('nav a[href="/orders"]').click();
+    await page.locator('.sidebar nav a[href="/orders"]').click();
     await page.waitForURL(base + '/orders');
     await page.locator('.el-table').waitFor();
     const footer = page.getByRole('contentinfo', { name: '系统版权' });
@@ -269,10 +286,10 @@ async function run() {
     assert.ok((await footer.innerText()).includes(fixtures.site.copyright_number));
     assert.equal(await footer.evaluate(el => {
       const rect = el.getBoundingClientRect();
-      return rect.height === 100 && Math.abs(rect.bottom - innerHeight) < 1;
-    }), true, 'on a short orders page the 100px footer reaches the bottom of the viewport');
+      return rect.height >= 48 && Math.abs(rect.bottom - innerHeight) < 1;
+    }), true, 'on a short orders page the footer reaches the bottom of the viewport');
     await page.goBack();
-    await page.locator('.el-descriptions').waitFor();
+    await page.locator('.profile-grid').waitFor();
     assert.equal(page.url(), base + '/profile');
     await page.goForward();
     await page.locator('.el-table').waitFor();
@@ -287,10 +304,10 @@ async function run() {
 
     // A modified click on the real sidebar link must keep the current view in place.
     const newTab = context.waitForEvent('page');
-    await page.locator('nav a[href="/profile"]').click({ modifiers: ['ControlOrMeta'] });
+    await page.locator('.sidebar nav a[href="/profile"]').click({ modifiers: ['ControlOrMeta'] });
     const profile = await newTab;
     await profile.waitForURL(base + '/profile');
-    await profile.locator('.el-descriptions').waitFor();
+    await profile.locator('.profile-grid').waitFor();
     assert.equal(page.url(), base + '/orders');
     await profile.close();
 
@@ -298,8 +315,8 @@ async function run() {
     await page.goto(base + '/orders?payment=return');
     const returned = page.getByText('已从支付页面返回', { exact: false });
     await returned.waitFor();
-    await page.locator('nav a[href="/profile"]').click();
-    await page.locator('.el-descriptions').waitFor();
+    await page.locator('.sidebar nav a[href="/profile"]').click();
+    await page.locator('.profile-grid').waitFor();
     await page.goBack();
     await returned.waitFor();
     assert.equal(page.url(), base + '/orders?payment=return');

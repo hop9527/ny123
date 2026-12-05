@@ -63,7 +63,11 @@ const oldRule={id:3,user_id:2,name:'旧组规则',node_id:10,node_name:'入口�
   await field(dlg,'出口').locator('.el-select').click();
   const exit=page.getByRole('option',{name:'多机出口',exact:true});
   assert.equal(await page.getByRole('option',{name:group.name,exact:true}).count(),0);
-  assert.equal(await exit.locator('.is-node .ui-icon').evaluate(e=>getComputedStyle(e).color),'rgb(103, 194, 58)');
+ const successColor=await page.evaluate(()=>{
+  const sample=document.createElement('span');sample.style.color='var(--el-color-success)';
+  document.body.appendChild(sample);const value=getComputedStyle(sample).color;sample.remove();return value;
+ });
+ assert.equal(await exit.locator('.is-node .ui-icon').evaluate(e=>getComputedStyle(e).color),successColor,'node marker uses the success token');
   assert.match(await exit.innerText(),/2 倍/);assert.match(await exit.innerText(),/2 台服务器/);
   await exit.click();assert.match(await field(dlg,'出口').innerText(),/2 台.*加权轮询/);
   await field(dlg,'目标地址').locator('textarea').fill('target.example.test:443');

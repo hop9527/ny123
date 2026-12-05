@@ -100,7 +100,7 @@ async function copyUpgradeCommand() {
 <style scoped>
 .server-info { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; margin: 0 0 16px; font-size: 13px; }
 .server-info > div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); min-width: 0; }
-.server-info dt { color: var(--muted); white-space: nowrap; }
+.server-info dt { color: var(--muted-foreground); white-space: nowrap; }
 .server-info dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 @media (max-width: 600px) { .server-info { grid-template-columns: minmax(0, 1fr); } }
 </style>
