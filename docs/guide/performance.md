@@ -309,6 +309,22 @@ ExecStart=/usr/local/sbin/nekopass-rps.sh
 修好后 `rps_cpus` 为 `ffff`（16 核全用）、`rps_flow_cnt=4096`、`rps_sock_flow_entries=65536`，
 服务 `active`。复测进程 CPU 23.5%（此前 18.5–29.9%，同一时段波动范围内），无错误日志。
 
+**修复前后的实测对比**（同机、同一时段，60 秒采样，按进程统计 socket 丢包）：
+
+| 指标 | RPS 修复前 | RPS 修复后 |
+| --- | --- | --- |
+| 全机 UDP 收包 | 32 885 pkt/s | 25 836 pkt/s |
+| 全机缓冲溢出 | 2 034 /s（6.19%） | 284 /s（1.10%） |
+| `nekopass-agent` 丢包 | 0 | **0** |
+| `rel_nodeclient` 丢包 | ~1 800 /s | ~284 /s |
+
+Agent 一直是 0；所有改善都体现在同机那个 `rel_nodeclient` 上——它的接收缓冲溢出减少了
+**6 倍多**，全机丢包率从 6.19% 降到 1.10%。这正是 RPS 该有的效果：软中断分散到 16 个核后，
+每个 socket 被及时取走的概率大幅提高，208 KiB 的默认接收缓冲不再那么容易被灌满。
+
+`softnet_dropped` 始终为 0，说明瓶颈从来不在软中断队列，而在应用层读取跟不上——RPS 缓解了
+后者，但要彻底解决还得让那个进程自己读得更快，或者把它的 socket 缓冲调大。
+
 **这个坑的普适性**：任何在 systemd unit 里内联 shell 的写法都会踩到 specifier 展开；
 而且坏掉的 unit 只要 `enabled` 就会一直显示"已启用"，除非主动查 `is-active` 和实际 sysfs 值，
 否则永远不会发现它其实一次都没跑起来。
