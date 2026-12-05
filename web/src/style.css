@@ -465,7 +465,7 @@ html.dark .el-dialog, html.dark .el-message-box { box-shadow: 0 24px 60px rgb(0 
 .sidebar nav { display: flex; flex-direction: column; gap: 4px; }
 .sidebar-group + .sidebar-group { margin-top: 24px; }
 .sidebar-group-label {
-  padding: 0 12px 8px; font-size: 12px; font-weight: 500;
+  padding: 0 12px 4px; font-size: 12px; font-weight: 500;
   color: var(--muted-foreground); letter-spacing: .01em;
 }
 .sidebar :is(a, button) {

@@ -275,13 +275,14 @@ async function checkHoverLines(page, traffic, dark) {
   const activeColor = assertDarkNeutral(await activeLink.evaluate(background));
   const sidebarColor = assertDarkNeutral(await page.locator('.sidebar').evaluate(background));
   assert.ok(activeColor.every((channel, i) => channel > sidebarColor[i]), 'selected menu item stands out from its sidebar');
+  // Lock the sidebar metrics: taller rows and a rounder selected pill.
   const linkStyle = el => {
    const s = getComputedStyle(el);
-   return [s.borderRadius, s.fontWeight, s.boxShadow];
+   return [s.borderRadius, s.fontWeight, s.boxShadow, s.height, s.fontSize];
   };
-  assert.deepEqual(await activeLink.evaluate(linkStyle), ['6px','550','none']);
+  assert.deepEqual(await activeLink.evaluate(linkStyle), ['8px','550','none','40px','14px']);
   await page.getByRole('button',{name:'切换浅色模式',exact:true}).click();
-  assert.deepEqual(await activeLink.evaluate(linkStyle), ['6px','550','none']);
+  assert.deepEqual(await activeLink.evaluate(linkStyle), ['8px','550','none','40px','14px']);
   assert.deepEqual(errors,[]);console.log('PASS dashboard native ECharts palette, tooltip, legend, adaptive units, idle without polling, manual refresh, ranges, responsive layout, empty states and shortcuts');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r))}
 })().catch(e=>{console.error(e);process.exitCode=1});
