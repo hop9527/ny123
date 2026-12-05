@@ -467,7 +467,7 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-LimitNOFILE=65536
+LimitNOFILE=1048576
 
 [Install]
 WantedBy=multi-user.target

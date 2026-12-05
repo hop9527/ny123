@@ -5,102 +5,54 @@ import (
 	"time"
 )
 
-// relayCheckInterval is how often an active relayed connection re-checks that
-// it is still authorized and not idle.
-const relayCheckInterval = time.Second
-
-// relaySlowEvery is how many intervals apart an idle connection's checks are.
-// A revocation from the panel wakes every relay immediately, so this interval
-// only governs time-based expiry: a rule or account running out while the
-// panel is unreachable. Two intervals keep that within two seconds of the
-// deadline while still halving the wakeups of connections that carry nothing.
-const relaySlowEvery = 2
-
-// relayTicker hands shared ticks to every subscribed relay.
+// The relay no longer wakes every connection on a fixed interval. A periodic
+// check costs one wakeup per connection per interval no matter how idle the
+// link is: measured on an exit carrying a few hundred mostly-idle streams it
+// was the largest source of CPU time in the process, while a comparable closed
+// client that never woke idle connections spent its time on bytes instead.
 //
-// A ticker per connection put each relayed stream's goroutine on the runtime
-// timer heap and woke it through its own timer. Production measurements on an
-// exit node showed ~15k established connections, almost all idle, and waking
-// every one of them once a second cost syscall and scheduler time that had
-// nothing to do with the traffic being relayed.
+// A relay therefore re-checks its authorization on three events only:
 //
-// One source timer now feeds two lanes: a fast one every second and a slow one
-// every relaySlowEvery seconds. A relay follows the fast lane while it moves
-// bytes and drops to the slow lane once an interval passes with nothing to
-// relay. A configuration revision wakes both lanes at once, so a revocation
-// reaches every connection immediately; the slow lane only bounds how long a
-// time-based expiry can go unnoticed.
+//   - a configuration revision, broadcast by relayTicker.wake;
+//   - the account or rule expiry instant, from relayCheckAt;
+//   - its idle timeout instant, from relayCheckAt.
+//
+// All three are real events, so an idle connection costs nothing until one of
+// them happens.
 type relayTicker struct {
 	mu     sync.Mutex
-	source *time.Ticker
-	subs   map[*relaySub]struct{}
-	done   chan struct{}
+	subs   map[chan struct{}]struct{}
 	closed bool
 }
 
-type relaySub struct {
-	fast chan struct{}
-	slow chan struct{}
-}
+func newRelayTicker() *relayTicker { return &relayTicker{subs: map[chan struct{}]struct{}{}} }
 
-func newRelayTicker() *relayTicker {
-	t := &relayTicker{source: time.NewTicker(relayCheckInterval), subs: map[*relaySub]struct{}{}, done: make(chan struct{})}
-	go t.run()
-	return t
-}
-
-func (t *relayTicker) run() {
-	round := 0
-	for {
+// wake tells every subscribed relay that a revision changed its authorization.
+// A wakeup that arrives while a relay is already checking is dropped, exactly
+// as a coalescing timer would drop it.
+func (t *relayTicker) wake() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for c := range t.subs {
 		select {
-		case <-t.done:
-			return
-		case <-t.source.C:
-			round++
-			slow := round%relaySlowEvery == 0
-			t.mu.Lock()
-			for s := range t.subs {
-				// A relay busy with a write keeps the tick it already has; the
-				// next one is dropped, exactly as a coalescing timer would.
-				offer(s.fast)
-				if slow {
-					offer(s.slow)
-				}
-			}
-			t.mu.Unlock()
+		case c <- struct{}{}:
+		default:
 		}
 	}
 }
 
-func offer(c chan struct{}) {
-	select {
-	case c <- struct{}{}:
-	default:
-	}
-}
-
-// wake checks every subscriber now, regardless of the lane it is following.
-// A configuration revision is exactly the moment an idle relay must stop
-// trusting its cached authorization, so the slow lane's interval never delays
-// a revocation that came from the panel.
-func (t *relayTicker) wake() {
-	t.mu.Lock()
-	for s := range t.subs {
-		offer(s.slow)
-	}
-	t.mu.Unlock()
-}
-
-// subscribe returns the fast and slow lanes and the function that unsubscribes.
+// subscribe returns the revision channel and the function that unsubscribes.
 // The unsubscribe function is safe to call once, from the subscribing goroutine.
-func (t *relayTicker) subscribe() (fast, slow <-chan struct{}, unsubscribe func()) {
-	s := &relaySub{fast: make(chan struct{}, 1), slow: make(chan struct{}, 1)}
+func (t *relayTicker) subscribe() (<-chan struct{}, func()) {
+	c := make(chan struct{}, 1)
 	t.mu.Lock()
-	t.subs[s] = struct{}{}
+	if !t.closed {
+		t.subs[c] = struct{}{}
+	}
 	t.mu.Unlock()
-	return s.fast, s.slow, func() {
+	return c, func() {
 		t.mu.Lock()
-		delete(t.subs, s)
+		delete(t.subs, c)
 		t.mu.Unlock()
 	}
 }
@@ -112,8 +64,40 @@ func (t *relayTicker) stop() {
 		return
 	}
 	t.closed = true
-	t.subs = map[*relaySub]struct{}{}
+	t.subs = map[chan struct{}]struct{}{}
 	t.mu.Unlock()
-	t.source.Stop()
-	close(t.done)
+}
+
+// relayMinWait is the shortest re-check interval. Expiry instants are whole
+// seconds and wallSeconds trails the real clock by up to its refresh, so a
+// timer can fire just before the cached clock reaches the deadline. Without a
+// floor the relay would see a deadline already due, find itself still
+// authorized, and wait for a revision that never comes.
+const relayMinWait = 200 * time.Millisecond
+
+// relayWait converts a deadline from relayCheckAt into a timer delay. The
+// second result is false when no deadline exists at all.
+func relayWait(at time.Time) (time.Duration, bool) {
+	if at.IsZero() {
+		return 0, false
+	}
+	wait := time.Until(at)
+	if wait < relayMinWait {
+		wait = relayMinWait
+	}
+	return wait, true
+}
+
+func relayCheckAt(expiresUnix, activityMillis int64, idleTimeout time.Duration) time.Time {
+	var at time.Time
+	if idleTimeout > 0 {
+		at = time.UnixMilli(activityMillis + idleTimeout.Milliseconds())
+	}
+	if expiresUnix > 0 {
+		expiry := time.Unix(expiresUnix, 0)
+		if at.IsZero() || expiry.Before(at) {
+			at = expiry
+		}
+	}
+	return at
 }

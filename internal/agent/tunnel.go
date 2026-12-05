@@ -422,35 +422,43 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 	// almost every connection on a busy exit is idle at any moment.
 	activity := &atomic.Int64{}
 	activity.Store(wallMillis())
-	fast, slow, unsubscribe := e.ticker.subscribe()
+	wake, unsubscribe := e.ticker.subscribe()
 	defer unsubscribe()
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
+		// Re-check on real events only: a revision broadcast or the rule's
+		// expiry. A stream that carries nothing costs nothing.
 		check := func() bool {
-			return e.targetAllowed(targetConn) && e.plainTunnelAllowed(ruleID, ingress, userID, epoch, target, key)
+			if e.targetAllowed(targetConn) && e.plainTunnelAllowed(ruleID, ingress, userID, epoch, target, key) {
+				return true
+			}
+			cancel()
+			return false
 		}
-		last := activity.Load()
 		for {
+			var timer *time.Timer
+			var fire <-chan time.Time
+			if wait, ok := relayWait(relayCheckAt(allowed.ExpiresUnix, activity.Load(), 0)); ok {
+				timer = time.NewTimer(wait)
+				fire = timer.C
+			}
 			select {
 			case <-ctx.Done():
+				if timer != nil {
+					timer.Stop()
+				}
 				return
-			case <-fast:
-				if current := activity.Load(); current == last {
-					continue
-				} else {
-					last = current
-				}
-				if !check() {
-					cancel()
-					return
-				}
-			case <-slow:
-				last = activity.Load()
-				if !check() {
-					cancel()
-					return
-				}
+			case <-wake:
+				check()
+			case <-fire:
+				check()
+			}
+			if timer != nil {
+				timer.Stop()
+			}
+			if ctx.Err() != nil {
+				return
 			}
 		}
 	}()

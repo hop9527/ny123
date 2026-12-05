@@ -38,6 +38,7 @@ func run() error {
 	terminalKey := flag.String("terminal-key", "", "panel public key for terminal tickets (default /etc/nekopass/terminal.pub, or /etc/<service>/terminal.pub)")
 	serviceName := flag.String("service", "nekopass-agent", "service name of this installation, used by -terminal-helper")
 	mode := flag.String("mode", "serve", "serve or udpot-bridge")
+	debugListen := flag.String("debug-listen", "", "serve pprof on this address, e.g. 127.0.0.1:6060; empty disables it")
 	udpotListen := flag.String("udpot-listen", "0.0.0.0:8443", "udpot-bridge: TCP listen address of the UDP over TCP bridge")
 	udpotToken := flag.String("udpot-token", os.Getenv("NEKOPASS_UDPOT_TOKEN"), "udpot-bridge: shared token the exit proves (or NEKOPASS_UDPOT_TOKEN)")
 	udpotAllow := flag.String("udpot-allow", "", "udpot-bridge: comma separated target CIDRs; empty allows every target")
@@ -77,6 +78,11 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *debugListen != "" {
+		if err := startDebugServer(ctx, *debugListen); err != nil {
+			return err
+		}
+	}
 	for restarts := 0; ; restarts++ {
 		err := runAgent(ctx, *server, *statePath)
 		// After joining a new server the state is archived when it is opened

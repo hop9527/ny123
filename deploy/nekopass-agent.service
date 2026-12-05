@@ -22,7 +22,11 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-LimitNOFILE=65536
+# An exit carries one descriptor per relayed stream plus one pipe pair per
+# active splice: the packaged default was 65536, which a busy node reaches at
+# roughly thirty thousand connections. The kernel caps the rest at
+# fs.nr_open, so asking for more than it allows is harmless.
+LimitNOFILE=1048576
 
 [Install]
 WantedBy=multi-user.target

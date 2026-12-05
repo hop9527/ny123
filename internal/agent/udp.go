@@ -364,7 +364,7 @@ func (e *Engine) runUDP(s *udpAssociation, a *Account, count *atomic.Int64) {
 	defer func() { s.cancel(); target.Close(); <-done }()
 	write := datagramBatchWriterFor(datagramStream(target))
 	if write == nil {
-		write = singleDatagramWriter(func(p []byte) (int, error) { return writeDatagramWithDeadline(target, p) })
+		write = deadlineDatagramWriter(target, 10*time.Second)
 	}
 	var batch udpBillingBatch
 	queued := make([]udpIngressPacket, 0, datagramBatchSize)

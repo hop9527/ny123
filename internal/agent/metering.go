@@ -251,7 +251,19 @@ func (a *Account) finishUDPBatch(out []trafficReservation, ok []bool, written []
 	}
 }
 
+// billingAllowed answers the relay's periodic re-check without taking mu in the
+// common case. A busy exit asked this for every stream, and the mutex queued
+// those questions behind the quota accounting of the streams that were actually
+// moving bytes. The locked path stays for every case the snapshot cannot decide.
 func (a *Account) billingAllowed(rate int64) bool {
+	if a.authReady.Load() {
+		expires := a.authExpires.Load()
+		if expires == 0 || wallSeconds() < expires {
+			if rate == 0 || !a.authQuotaBlocked.Load() {
+				return true
+			}
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.validLocked() && (rate == 0 || !a.policy.MeteringConfigured || !a.policy.QuotaBlocked)

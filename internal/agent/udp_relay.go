@@ -25,23 +25,7 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 		read := datagramReader(src)
 		write := datagramBatchWriterFor(dst)
 		if write == nil {
-			// This runs once per datagram, and a clock read traps to the
-			// hypervisor on hosts without a fast clock source, so the deadline
-			// is renewed off the shared millisecond clock and not per datagram.
-			// The refresh interval is half the deadline, so the armed deadline
-			// has never expired when a write skips the renewal, and a relay
-			// that sat idle renews it before the next write.
-			const refresh = 5 * time.Second
-			deadlineAt := int64(0)
-			write = singleDatagramWriter(func(p []byte) (int, error) {
-				if now := wallMillis(); deadlineAt == 0 || now-deadlineAt >= refresh.Milliseconds() {
-					if err := dst.SetWriteDeadline(time.Now().Add(2 * refresh)); err != nil {
-						return 0, err
-					}
-					deadlineAt = now
-				}
-				return dst.Write(p)
-			})
+			write = deadlineDatagramWriter(dst, 10*time.Second)
 		}
 		var policy targetPolicyCache
 		for {
@@ -62,6 +46,9 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 	if cfg := e.node.Load(); cfg != nil && cfg.UdpIdleTimeoutSeconds > 0 {
 		timeout = time.Duration(cfg.UdpIdleTimeoutSeconds) * time.Second
 	}
+	// One tick a second: datagram streams are short-lived and few next to TCP
+	// relays, and the tick is what notices an authorization that expires while
+	// the stream is silent, which no revision broadcast announces.
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	lastActive, previous := start, start
@@ -87,11 +74,24 @@ func (e *Engine) relayDatagrams(ctx context.Context, peer, target net.Conn, allo
 	}
 }
 
-func writeDatagramWithDeadline(dst net.Conn, p []byte) (int, error) {
-	_ = dst.SetWriteDeadline(time.Now().Add(time.Second))
-	n, err := dst.Write(p)
-	_ = dst.SetWriteDeadline(time.Time{})
-	return n, err
+// deadlineDatagramWriter writes datagrams one at a time to a destination that
+// has no batch writer, such as a TLS or padded tunnel. The write deadline is
+// renewed off the shared millisecond clock rather than per datagram: on a host
+// without a fast clock source every time.Now() traps to the hypervisor, and
+// this runs once per datagram. The refresh interval is half the deadline, so
+// the armed deadline has never expired when a write skips the renewal.
+func deadlineDatagramWriter(dst net.Conn, timeout time.Duration) datagramBatchWriter {
+	refresh := max(timeout/2, time.Millisecond).Milliseconds()
+	armAt := int64(0)
+	return singleDatagramWriter(func(p []byte) (int, error) {
+		if now := wallMillis(); armAt == 0 || now-armAt >= refresh {
+			if err := dst.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+				return 0, err
+			}
+			armAt = now
+		}
+		return dst.Write(p)
+	})
 }
 
 type httpDatagramConn struct {

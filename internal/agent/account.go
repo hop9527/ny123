@@ -32,11 +32,14 @@ type Account struct {
 	// noSpeedLimit lets the relay skip the limiter for an account without a
 	// speed cap: WaitN still takes its lock and reads the clock for every
 	// 32 KiB it is asked about.
-	noSpeedLimit atomic.Bool
-	active       atomic.Int64
-	wanted       time.Time
-	fatal        error
-	ips          map[string]int
+	noSpeedLimit     atomic.Bool
+	authReady        atomic.Bool
+	authExpires      atomic.Int64
+	authQuotaBlocked atomic.Bool
+	active           atomic.Int64
+	wanted           time.Time
+	fatal            error
+	ips              map[string]int
 	// hold keeps idle allowance from being released while the panel's quota
 	// period for this user is behind the local one: the panel has no grant
 	// to record the release against and would refuse the node's reports.
@@ -77,15 +80,34 @@ func (a *Account) configure(p *pb.UserPolicy) error {
 	if p.Issued > a.disk.Issued {
 		a.disk.Issued = p.Issued
 	}
+	a.publishLocked()
 	return nil
 }
 func (a *Account) persist() error {
 	e := a.state.SaveUser(a.id, a.disk)
 	if e != nil {
 		a.fatal = e
+		a.publishLocked()
 	}
 	return e
 }
+
+// publishLocked republishes the lock-free authorization answers; caller holds mu.
+func (a *Account) publishLocked() {
+	ready := a.fatal == nil && a.policy != nil && a.policy.Enabled
+	var expires int64
+	var blocked bool
+	if ready {
+		expires = a.policy.ExpiresUnix
+		blocked = a.policy.MeteringConfigured && a.policy.QuotaBlocked
+	}
+	a.authExpires.Store(expires)
+	a.authQuotaBlocked.Store(blocked)
+	a.authReady.Store(ready)
+}
+
+// expiresAt reports the expiry the lock-free snapshot knows, or 0 for never.
+func (a *Account) expiresAt() int64 { return a.authExpires.Load() }
 func (a *Account) validLocked() bool {
 	return a.fatal == nil && a.policy != nil && a.policy.Enabled && (a.policy.ExpiresUnix == 0 || time.Now().Unix() < a.policy.ExpiresUnix)
 }

@@ -268,6 +268,7 @@ func (e *Engine) apply(c *pb.ControlMessage) error {
 				continue
 			}
 			a.policy = nil
+			a.publishLocked()
 			if err := a.persist(); err != nil {
 				a.mu.Unlock()
 				return err
@@ -293,6 +294,7 @@ func (e *Engine) apply(c *pb.ControlMessage) error {
 		if !wantedUsers[id] {
 			a.mu.Lock()
 			a.policy = nil
+			a.publishLocked()
 			a.mu.Unlock()
 		}
 	}
@@ -504,35 +506,49 @@ func (e *Engine) forwardPrepared(l *listener, client net.Conn, addresses proxyAd
 	activity.Store(wallMillis())
 	stopped := make(chan struct{})
 	defer close(stopped)
-	fast, slow, unsubscribe := e.ticker.subscribe()
+	wake, unsubscribe := e.ticker.subscribe()
 	defer unsubscribe()
 	go func() {
-		// The fast lane only re-checks a connection that moved something in
-		// the last interval; an idle one is left to the slow lane.
-		check := func() {
-			if !a.billingAllowed(rate) || (l.rule.EgressNodeId == 0 && l.rule.EgressGroupId == 0 && !e.targetAllowed(target)) || (l.runtime.idleTimeout > 0 && wallMillis()-activity.Load() >= l.runtime.idleTimeout.Milliseconds()) {
-				cancel()
+		// Authorization is re-checked only on a real event: a revision
+		// broadcast, the account expiry or the idle timeout. An idle stream
+		// therefore costs no timer, no wakeup and no lock.
+		check := func() bool {
+			if a.billingAllowed(rate) && (l.rule.EgressNodeId != 0 || l.rule.EgressGroupId != 0 || e.targetAllowed(target)) && (l.runtime.idleTimeout <= 0 || wallMillis()-activity.Load() < l.runtime.idleTimeout.Milliseconds()) {
+				return true
 			}
+			cancel()
+			return false
 		}
-		last := activity.Load()
 		for {
+			var timer *time.Timer
+			var fire <-chan time.Time
+			if wait, ok := relayWait(relayCheckAt(a.expiresAt(), activity.Load(), l.runtime.idleTimeout)); ok {
+				timer = time.NewTimer(wait)
+				fire = timer.C
+			}
 			select {
 			case <-ctx.Done():
 				client.Close()
 				target.Close()
+				if timer != nil {
+					timer.Stop()
+				}
 				return
 			case <-stopped:
-				return
-			case <-fast:
-				if current := activity.Load(); current == last {
-					continue
-				} else {
-					last = current
+				if timer != nil {
+					timer.Stop()
 				}
+				return
+			case <-wake:
 				check()
-			case <-slow:
-				last = activity.Load()
+			case <-fire:
 				check()
+			}
+			if timer != nil {
+				timer.Stop()
+			}
+			if ctx.Err() != nil {
+				return
 			}
 		}
 	}()
