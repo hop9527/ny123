@@ -89,7 +89,7 @@ async function remove(method: PaymentMethod) {
 
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="支付方式" description="配置用户可选的支付渠道，同一接口可创建多套商户参数">
+    <PageHeader title="支付方式">
       <template #actions>
         <el-button type="primary" @click="edit()">添加支付方式</el-button>
       </template>

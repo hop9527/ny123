@@ -66,7 +66,6 @@ function securitySaved(config: NodeSecurityInput) {
   <PageContent :loading="loading" :error="error">
     <PageHeader
       :title="`${details?.node_name || '节点'} · 连接配置`"
-      description="配置入口节点、出口地址与传输协议"
       :back="{ label: '返回节点管理', to: '/admin/nodes' }"
     >
       <template #actions>

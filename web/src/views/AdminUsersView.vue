@@ -40,7 +40,7 @@ async function save(){await run(async()=>{
 })}
 </script>
 <template><PageContent :loading="loading" :error="error">
-  <PageHeader title="用户管理" description="账号、套餐与额度分配">
+  <PageHeader title="用户管理">
     <template #actions>
       <el-button type="primary" @click="edit()"><Icon name="plus" />创建用户</el-button>
     </template>

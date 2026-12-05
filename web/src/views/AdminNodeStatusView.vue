@@ -173,7 +173,7 @@ function clearAll() {
 <template>
   <PageContent :loading="!loaded && !error" :error="error">
     <div class="status-page">
-      <PageHeader title="节点状态" description="实时查看各节点服务器的负载、带宽与连接情况" />
+      <PageHeader title="节点状态" />
       <header class="status-toolbar">
         <div class="status-heading">
           <!-- <h1>节点状态</h1> -->

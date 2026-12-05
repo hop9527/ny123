@@ -4,7 +4,6 @@ import Icon from './Icon.vue'
 type Crumb = { label: string; to?: string }
 defineProps<{
   title: string
-  description?: string
   crumbs?: Crumb[]
   back?: { label: string; to: string }
 }>()
@@ -27,7 +26,6 @@ defineProps<{
         </template>
       </nav>
       <h1>{{ title }}</h1>
-      <p v-if="description">{{ description }}</p>
     </div>
     <div v-if="$slots.actions" class="page-header-actions">
       <slot name="actions" />

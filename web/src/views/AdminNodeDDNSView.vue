@@ -118,7 +118,6 @@ async function update() {
   <PageContent :loading="loading" :error="error">
     <PageHeader
       :title="`${data?.node_name || '节点'} · DDNS`"
-      description="节点定时把公网地址写入 DNS 记录"
       :back="{ label: '返回节点管理', to: '/admin/nodes' }"
     >
       <template #actions>

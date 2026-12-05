@@ -304,7 +304,7 @@ async function copyKey() {
 </script>
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="系统设置" description="站点、注册、通知、安全与更新策略">
+    <PageHeader title="系统设置">
       <template #actions>
         <el-button type="primary" :loading="busy" @click="save">保存设置</el-button>
       </template>

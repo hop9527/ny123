@@ -186,7 +186,10 @@ async function logout() {
   height: 32px; padding: 0 10px; margin-right: 4px;
   border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--surface); color: var(--muted-foreground); font-size: 12px;
+  /* 顶栏空间紧张时按钮不能被压扁把文字挤成两行。 */
+  flex: 0 0 auto; white-space: nowrap;
 }
+.palette-trigger-text { white-space: nowrap; }
 .palette-trigger:hover { background: var(--muted); color: var(--foreground); }
 .palette-trigger .ui-icon { width: 14px; height: 14px; }
 .palette-trigger kbd {

@@ -458,27 +458,28 @@ html.dark .el-dialog, html.dark .el-message-box { box-shadow: 0 24px 60px rgb(0 
 .sidebar {
   position: fixed; width: var(--sidebar-width);
   inset: var(--topbar-height) auto 0 0; z-index: 30;
-  padding: 14px 10px; overflow-y: auto; overscroll-behavior-y: contain;
+  padding: 16px 12px 20px; overflow-y: auto; overscroll-behavior-y: contain;
   background: var(--page-bg); border-right: 1px solid var(--border);
 }
-.sidebar nav { display: flex; flex-direction: column; gap: 2px; }
-.sidebar-group + .sidebar-group { margin-top: 18px; }
+/* 参考新版侧栏：条目更高、组之间留白更大，读起来不拥挤。 */
+.sidebar nav { display: flex; flex-direction: column; gap: 4px; }
+.sidebar-group + .sidebar-group { margin-top: 24px; }
 .sidebar-group-label {
-  padding: 0 10px 6px; font-size: 11px; font-weight: 500;
-  color: var(--muted-foreground); letter-spacing: .02em;
+  padding: 0 12px 8px; font-size: 12px; font-weight: 500;
+  color: var(--muted-foreground); letter-spacing: .01em;
 }
 .sidebar :is(a, button) {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  height: 34px; padding: 0 10px; border: 0; border-radius: var(--radius-sm);
+  display: flex; align-items: center; gap: 11px; width: 100%;
+  height: 40px; padding: 0 12px; border: 0; border-radius: var(--radius);
   background: transparent; color: var(--muted-foreground);
-  font-size: 13px; font-weight: 450; text-align: left;
+  font-size: 14px; font-weight: 450; text-align: left;
   transition: background .12s, color .12s;
 }
 .sidebar :is(a, button):hover { background: var(--muted); color: var(--foreground); }
 .sidebar :is(a, button).active {
   background: var(--muted); color: var(--foreground); font-weight: 550;
 }
-.sidebar :is(a, button) .ui-icon { width: 16px; height: 16px; opacity: .8; }
+.sidebar :is(a, button) .ui-icon { width: 18px; height: 18px; flex-basis: 18px; opacity: .8; }
 .sidebar :is(a, button).active .ui-icon { opacity: 1; }
 .sidebar-pending-count {
   margin-left: auto; min-width: 18px; padding: 0 5px;
@@ -538,7 +539,7 @@ html.dark .el-dialog, html.dark .el-message-box { box-shadow: 0 24px 60px rgb(0 
 .page-header h1 {
   margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; letter-spacing: -0.02em;
 }
-.page-header p { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+
 .page-header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .page-back {
   display: inline-flex; align-items: center; gap: 5px;

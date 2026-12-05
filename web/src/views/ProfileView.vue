@@ -31,7 +31,7 @@ const links = [
 
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="个人中心" description="账号、套餐与额度概览" />
+    <PageHeader title="个人中心" />
     <div class="profile-grid">
       <section class="surface">
         <div class="section-header">

@@ -134,7 +134,6 @@ async function reset() {
   <PageContent :loading="loading" :error="error">
     <PageHeader
       :title="`${data?.node_name || '节点'} · 自动换 IP`"
-      description="目标不可达时自动调用小助理更换实例 IP"
       :back="{ label: '返回节点管理', to: '/admin/nodes' }"
     >
       <template #actions>

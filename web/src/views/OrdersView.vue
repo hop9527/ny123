@@ -61,7 +61,7 @@ async function pay(order: Order) {
 
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="我的订单" description="充值、套餐购买与返利记录">
+    <PageHeader title="我的订单">
       <template #actions>
         <RouterLink class="area-link" to="/shop">前往商城</RouterLink>
         <el-button @click="refresh"><Icon name="refresh" />刷新</el-button>

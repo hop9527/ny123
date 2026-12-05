@@ -23,7 +23,7 @@ async function copy(value: string) {
 
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="邀请返利" description="分享邀请链接，获得余额返利">
+    <PageHeader title="邀请返利">
       <template #actions>
         <RouterLink class="area-link" to="/orders">查看返利订单</RouterLink>
       </template>

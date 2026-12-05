@@ -105,7 +105,7 @@ function content(order: Order) {
 </script>
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="订单查询" description="检索全部充值、购买与返利订单">
+    <PageHeader title="订单查询">
       <template #actions>
         <el-button :type="filtering ? 'primary' : 'default'" @click="openFilters"><Icon name="filter" />筛选</el-button>
         <el-button v-if="filtering" @click="reset">清除筛选</el-button>

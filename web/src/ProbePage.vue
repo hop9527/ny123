@@ -50,7 +50,7 @@ watch(details, node => { if (!node) detailsOpen.value = false })
 <template>
   <div class="probe-page">
     <div class="probe-page-heading">
-      <div><h2>节点状态</h2><p class="subtle">查看节点运行状态与实时趋势</p></div>
+      <div><h2>节点状态</h2></div>
       <div class="probe-view-controls">
         <span class="probe-live"><span></span>自动更新</span>
         <el-radio-group v-model="view" aria-label="显示方式">

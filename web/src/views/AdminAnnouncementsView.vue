@@ -50,7 +50,7 @@ async function remove(n: Notice) {
 
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="公告管理" description="发布与维护站点公告">
+    <PageHeader title="公告管理">
       <template #actions>
         <a class="area-link" href="/" target="_blank" rel="noopener">查看主页</a>
         <el-button type="primary" @click="edit()"><Icon name="plus" />添加公告</el-button>

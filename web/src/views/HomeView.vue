@@ -86,7 +86,7 @@ const quickLinks = [
 
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="主页" description="站点公告与常用入口" />
+    <PageHeader title="主页" />
 
     <div class="home-grid">
       <section class="surface announcement-panel" tabindex="0"

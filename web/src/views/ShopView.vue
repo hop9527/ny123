@@ -78,7 +78,7 @@ async function purchase() {
 </script>
 <template>
   <PageContent :loading="loading" :error="error">
-    <PageHeader title="商城" description="充值余额、购买或续费套餐">
+    <PageHeader title="商城">
       <template #actions>
         <RouterLink class="area-link" to="/orders">我的订单</RouterLink>
       </template>
