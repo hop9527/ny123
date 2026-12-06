@@ -135,5 +135,6 @@ const tablePaint = computed(() => {
   --critical-fill: var(--el-color-danger-light-3);
   --reading-color: #f4f6f9;
 }
-.status-page .table-track .usage-value { color: var(--reading-color); }
+/* Table readings stay plain: only the fill colour signals the level. */
+.status-page .table-track .usage-value { color: var(--reading-color); font-weight: 400; }
 </style>
