@@ -307,7 +307,10 @@ function clearAll() {
 .status-node-title { column-gap: 20px; max-width: 100%; }
 .status-node-title h2 { margin: 0; min-width: 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
 .status-node-title .subtle { font-size: 12px; }
-.status-node-bandwidth { display: grid; grid-template-columns: auto repeat(1, minmax(5.5rem, 1fr)); align-items: center; gap: 0 12px; max-width: 100%; box-sizing: border-box; padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; }
+/* The bandwidth summary reads as one grouped readout, so it sits on a light
+   fill instead of flush on the card. --muted is #e4e4e7 on white and #1f1f23
+   on the dark surface, so the same rule works in both themes. */
+.status-node-bandwidth { display: grid; grid-template-columns: auto repeat(1, minmax(5.5rem, 1fr)); align-items: center; gap: 0 12px; max-width: 100%; box-sizing: border-box; padding: 6px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--muted); }
 .bandwidth-caption, .bandwidth-label { color: var(--el-text-color-regular); font-size: 12px; line-height: 1.4; }
 .bandwidth-caption { font-weight: 600; }
 .bandwidth-caption small { display: block; margin-top: 2px; color: var(--el-text-color-secondary); font-weight: 400; }
