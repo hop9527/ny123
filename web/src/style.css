@@ -284,7 +284,18 @@ html.dark .el-dialog, html.dark .el-message-box { box-shadow: 0 24px 60px rgb(0 
 .el-dialog__body { color: var(--el-text-color-regular); padding: 0; font-size: 13px; }
 .el-dialog__footer { padding: 18px 0 0; display: flex; justify-content: flex-end; gap: 8px; }
 .el-dialog .el-select { width: 100%; }
-.el-overlay { backdrop-filter: blur(2px); }
+/* Dialogs must not blur what is behind them: the page underneath stays
+   readable while a dialog is open. The scrim is lightened to match, so the
+   dialog is separated by its own border and shadow instead of by haze. */
+.el-overlay {
+  backdrop-filter: none;
+  --el-overlay-color: rgb(9 9 11 / 0.28);
+  --el-overlay-color-lighter: rgb(9 9 11 / 0.28);
+}
+html.dark .el-overlay {
+  --el-overlay-color: rgb(0 0 0 / 0.55);
+  --el-overlay-color-lighter: rgb(0 0 0 / 0.55);
+}
 @media (max-width: 720px) {
   .el-dialog { width: calc(100vw - 24px) !important; max-width: calc(100vw - 24px); margin: 6vh auto 0; }
   .el-dialog__body { padding-right: 0; }
