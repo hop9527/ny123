@@ -35,6 +35,8 @@ import (
 )
 
 type Server struct {
+	// diagnostics carries rule Ping tasks to node streams; see rule_diagnostic.go.
+	diagnostics     ruleDiagnostics
 	telegramFactory func(string) telegram.API
 	telegramStatus  atomic.Pointer[telegramStatus]
 	panelProbe      atomic.Pointer[pb.Probe]
@@ -302,6 +304,7 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/v1/rules/batch", s.batchRules)
 	api.HandleFunc("POST /api/v1/rules/import", s.importRules)
 	api.HandleFunc("GET /api/v1/rules/stats", s.ruleStats)
+	api.HandleFunc("POST /api/v1/rules/{id}/diagnose", s.diagnoseRule)
 	api.HandleFunc("PUT /api/v1/nodes/{id}", s.saveNode)
 
 	api.HandleFunc("GET /api/v1/users", s.users)
@@ -348,6 +351,7 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/v1/admin/users/{userID}/rules/batch", s.managedUser(s.batchRules))
 	api.HandleFunc("POST /api/v1/admin/users/{userID}/rules/import", s.managedUser(s.importRules))
 	api.HandleFunc("GET /api/v1/admin/users/{userID}/rules/stats", s.managedUser(s.ruleStats))
+	api.HandleFunc("POST /api/v1/admin/users/{userID}/rules/{id}/diagnose", s.managedUser(s.diagnoseRule))
 	api.HandleFunc("GET /api/v1/admin/users/{userID}/rule-nodes", s.managedUser(s.ruleNodes))
 	api.HandleFunc("GET /api/v1/admin/users/{userID}/rule-egress-groups", s.managedUser(s.ruleEgressGroups))
 	api.HandleFunc("GET /api/v1/admin/users/{userID}/tls-inbounds", s.managedUser(s.tlsInboundChoices))

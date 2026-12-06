@@ -4,6 +4,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import Icon from './Icon.vue'
 import RuleBatchDialog from './RuleBatchDialog.vue'
+import RuleDiagnostic from './RuleDiagnostic.vue'
 import EgressSelect from './EgressSelect.vue'
 import { exitBalanceLabels, targetBalanceLabels } from './balance'
 import {egressValue,splitEgress,egressChoices} from './egress-options'
@@ -17,6 +18,7 @@ async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> 
 
 const owner = computed(() => actorID.value), group = ref(-1), query = ref(''), searching = ref(false), selected = ref<Rule[]>([]), busy = ref(false), page = ref(1), groups = ref<Group[]>([])
 const ruleDialog = ref(false), editID = ref(0), targetText = ref(''), groupDialog = ref(false), importDialog = ref(false), importText = ref(''), batchDialog = ref(false), batchValue = ref(0), statsDialog = ref(false), details = ref<Rule | null>(null), advanced = ref<string[]>([])
+const diagnosticRuleId = ref(0)
 const rowsPerPage = ref(20)
 const ruleTable = ref<{ clearSelection: () => void }>()
 const originDefaults=()=>({enabled:false,server_name:'',root_ca:'',alpn:[] as string[]})
@@ -181,6 +183,7 @@ async function showStats(r?: Rule) { await action(async () => { stats.value = aw
                 <el-button link type="primary" aria-label="更多规则操作">更多 ▾</el-button>
                 <template #dropdown><el-dropdown-menu>
                   <el-dropdown-item @click="details = row">规则详情</el-dropdown-item>
+                  <el-dropdown-item @click="diagnosticRuleId = row.id">规则诊断</el-dropdown-item>
                   <el-dropdown-item @click="batch(row.enabled ? 'disable' : 'enable', [row.id])">{{ row.enabled ? '暂停规则' : '恢复规则' }}</el-dropdown-item>
                   <el-dropdown-item @click="edit(row, true)">复制规则</el-dropdown-item>
                   <el-dropdown-item @click="rename(row)">重命名</el-dropdown-item>
@@ -200,6 +203,10 @@ async function showStats(r?: Rule) { await action(async () => { stats.value = aw
 <template v-if="form.protocol==='tcp'&&inboundMode!=='tls'&&form.origin_tls"><el-form-item label="回源 TLS"><el-switch v-model="form.origin_tls.enabled"/></el-form-item><template v-if="form.origin_tls.enabled"><el-form-item label="回源 SNI"><el-input v-model="form.origin_tls.server_name" placeholder="留空使用目标地址域名"/></el-form-item><el-form-item label="回源 CA"><el-input v-model="form.origin_tls.root_ca" type="textarea" :rows="3" placeholder="留空使用系统信任的公开 CA"/></el-form-item><el-form-item label="回源 ALPN"><el-input v-model="originALPN" placeholder="留空沿用入站协商的协议"/></el-form-item></template></template>
 <div class="field-tip">资源限制初始来自套餐「{{ policy?.plan_name || '未分配' }}」，个人设置由管理员调整。规则限速 {{ policy?.rule_speed_mbps ? policy.rule_speed_mbps + ' Mbps' : '不额外限制' }}，IP 上限 {{ policy?.rule_ip_limit || '不限' }}，连接数上限 {{ policy?.rule_connection_limit || '不限' }}。</div><el-form-item label="分组"><el-select v-model="form.group_id"><el-option label="未分组" :value="0" /><el-option v-for="g in groups.filter(g => g.user_id === form.user_id)" :key="g.id" :label="g.name" :value="g.id" /></el-select></el-form-item></el-collapse-item></el-collapse></el-form><template #footer><el-button @click="ruleDialog = false">取消</el-button><el-button type="primary" :loading="busy" @click="save">确定</el-button></template></el-dialog>
   <el-dialog v-model="groupDialog" title="管理分组" width="540px"><el-form :inline="true"><el-form-item><el-input v-model="groupForm.name" placeholder="分组名称" maxlength="64" /></el-form-item><el-button type="primary" :loading="busy" @click="addGroup">添加</el-button></el-form><el-table :data="groups.filter(g => g.user_id === actorID)"><el-table-column prop="name" label="名称" min-width="120" /><el-table-column prop="rule_count" label="规则数" width="90" /><el-table-column label="操作" fixed="right" width="102" align="center"><template #default="{ row }"><el-button link @click="renameGroup(row)">编辑</el-button><el-button link type="danger" @click="deleteGroup(row)">删除</el-button></template></el-table-column></el-table></el-dialog>
+  <el-dialog :model-value="!!diagnosticRuleId" title="规则诊断" width="560px" @close="diagnosticRuleId = 0">
+    <p class="subtle">由转发该规则的服务器对该规则的首个目标执行四次 ICMP Ping，IP 会掩码显示。同一账号请间隔 30 秒。</p>
+    <RuleDiagnostic v-if="diagnosticRuleId" :key="diagnosticRuleId" :rule-id="diagnosticRuleId" :managed-user-id="managedUser?.id" />
+  </el-dialog>
   <el-dialog v-model="importDialog" title="批量导入规则" width="620px">
     <p class="subtle">支持 nyanpass 逐行 JSON 和 Nekopass 完整备份。最多 500 条；失败时整批回滚。</p>
     <input type="file" accept="application/json,application/x-ndjson,text/plain,.json,.jsonl,.ndjson,.txt" @change="fileImport" />

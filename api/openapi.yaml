@@ -1122,6 +1122,18 @@ paths:
                 public_address: {type: string, description: IP or hostname without scheme or port; empty allowed}
       responses:
         '200': {description: Updated}
+  /rules/{id}/diagnose:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+    post:
+      summary: Ping the first target of one rule from the server that forwards it
+      description: A direct rule is pinged from its ingress server, a tunnelled rule from its exit server. The node runs four ICMP echoes within 7 s; addresses are masked in the answer. One diagnosis runs per server, one per user each 30 s.
+      requestBody: {content: {application/json: {schema: {type: object, additionalProperties: false}}}}
+      responses:
+        '200': {description: 'output: the ping transcript, or one sentence saying why no Ping ran (not listening, target changed, timeout, IP deny policy, DNS failure, Agent too old, node busy)'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {description: Rule paused, subscription unavailable, or forwarding configuration changed during the diagnosis}
+        '429': {description: Diagnosed within the last 30 s}
   /rules/batch:
     post:
       summary: Atomically mutate 1–500 accessible rules; all ownership checks precede writes
@@ -1399,6 +1411,20 @@ paths:
       responses:
         '200': {description: Scoped result}
         '403': {$ref: '#/components/responses/Error'}
+  /admin/users/{userID}/rules/{id}/diagnose:
+    parameters:
+      - {name: userID, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      - {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+    post:
+      summary: Administrator diagnosis of one rule of the managed user
+      description: Same behaviour as the user endpoint, scoped to the managed account. The 30 s cooldown is per managed account.
+      requestBody: {content: {application/json: {schema: {type: object, additionalProperties: false}}}}
+      responses:
+        '200': {description: 'output: the ping transcript, or one sentence saying why no Ping ran'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {description: Rule paused, subscription unavailable, or forwarding configuration changed}
+        '429': {description: Diagnosed within the last 30 s}
   /admin/users/{userID}/rules/batch:
     parameters:
       - name: userID

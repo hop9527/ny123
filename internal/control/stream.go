@@ -205,6 +205,9 @@ func (s *StreamServer) serve(ctx context.Context, stream nodeTransport, presente
 		if report.ProtocolVersion >= 12 {
 			result.ControlEndpoint = s.Server.advertisedEndpoint(report.ProtocolVersion)
 		}
+		if report.ProtocolVersion >= pb.RuleDiagnosticVersion {
+			result.RuleDiagnostic = s.Server.diagnostics.exchange(node.ID, result.Revision, report.RuleDiagnostic)
+		}
 		if report.ProtocolVersion >= pb.TerminalVersion {
 			s.Server.terminals.agentFailed(node.ID, report.TerminalFailures)
 			result.TerminalRequests = s.Server.terminals.requests(node.ID)
