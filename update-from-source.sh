@@ -145,8 +145,22 @@ if [[ ! -f "$release/SHA256SUMS" ]]; then
   trap cleanup EXIT
   chmod 0711 "$work"
   install -d -m 0750 -o ny123-build -g "$(id -gn ny123-build)" "$work/src" "$work/out" "$work/tmp"
-  git_cmd archive "$commit" -- go.mod go.sum api cmd internal third_party web scripts tests LICENSE |
+  # Not every commit carries every optional directory (tests/ and third_party/
+  # come and go), and one missing pathspec fails the whole `git archive`, which
+  # then feeds tar an empty stream. Keep only the paths this commit has.
+  archive_paths=(go.mod go.sum api cmd internal third_party web scripts deploy docs tests LICENSE README.md)
+  present=()
+  for path in "${archive_paths[@]}"; do
+    if git_cmd cat-file -e "$commit:$path" 2>/dev/null; then present+=("$path"); fi
+  done
+  for required in go.mod api cmd internal web scripts; do
+    [[ " ${present[*]} " == *" $required "* ]] || die "提交 $commit 缺少必需路径 $required"
+  done
+  git_cmd archive "$commit" -- "${present[@]}" |
     runuser -u ny123-build -- tar -x -C "$work/src" --no-same-owner --no-same-permissions
+  for required in go.mod web/index.html cmd/nekopass; do
+    [[ -e "$work/src/$required" ]] || die "源码解包不完整：缺少 $required"
+  done
   helper=$work/src/scripts/build-source-panel.sh
   if [[ ! -f $helper ]]; then
     helper=/usr/local/lib/ny123/build-source-panel.sh
