@@ -287,6 +287,20 @@ function clearAll() {
 .status-node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
 .status-node-title, .status-node-identity, .status-node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .status-node-actions :deep(.el-button + .el-button) { margin-inline-start: 0; }
+/* A group's own controls (order grip, move buttons, the ⋯ menu) are rarely
+   used, and repeating them under every group turned the page into a wall of
+   buttons. Keep them out of the way until the header is hovered or something
+   inside it holds keyboard focus. Touch and narrow screens have no hover, so
+   they keep the controls visible. */
+.status-node-actions { opacity: 0; pointer-events: none; transition: opacity .12s ease; }
+.status-node-head:hover > .status-node-actions,
+.status-node-actions:focus-within { opacity: 1; pointer-events: auto; }
+@media (hover: none), (max-width: 800px) {
+  .status-node-actions { opacity: 1; pointer-events: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-node-actions { transition: none; }
+}
 .status-node-order { display: inline-flex; align-items: center; gap: 3px; }
 .node-grip { padding: 2px 4px; color: var(--el-text-color-secondary); cursor: grab; user-select: none; font-size: 18px; line-height: 1; }
 .node-grip:active { cursor: grabbing; }
