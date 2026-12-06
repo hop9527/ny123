@@ -74,7 +74,14 @@ func run() error {
 			"current_version": release.Version, "latest": latest, "update_available": release.Newer(latest.Version, release.Version),
 		})
 	}
-	p, err := store.Open(ctx, os.Getenv("NEKOPASS_DATABASE_URL"))
+	// Only the long-running panel bounds a single statement. The one-shot modes
+	// (migrate, bootstrap, reset-admin) must be allowed to finish a large
+	// ALTER TABLE instead of failing halfway through.
+	options := store.Options{}
+	if *mode == "serve" {
+		options.StatementTimeout = store.ServeStatementTimeout()
+	}
+	p, err := store.OpenWithOptions(ctx, os.Getenv("NEKOPASS_DATABASE_URL"), options)
 	if err != nil {
 		return err
 	}

@@ -102,6 +102,7 @@ go build -mod=readonly -buildvcs=false -trimpath \
 [[ -s web/dist/index.html && -d web/dist/assets ]] || die 'Missing compiled web assets.'
 install -m 0755 scripts/nekopassctl.sh "$work/result/bin/nekopassctl"
 install -m 0755 scripts/nekopass-update.py "$work/result/bin/nekopass-update"
+install -m 0755 scripts/nekopass-backup.sh "$work/result/bin/nekopass-backup"
 install -m 0644 LICENSE "$work/result/LICENSE"
 cp -R web/dist "$work/result/web"
 if [[ -n ${NY123_COMMIT:-} ]]; then

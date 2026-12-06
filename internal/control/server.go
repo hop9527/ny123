@@ -62,6 +62,7 @@ type Server struct {
 	agentListener   *agentListener
 	databaseLog     outageLog
 	alertSettings   atomic.Pointer[panelAlertSettings]
+	metrics         *requestMetrics
 }
 type loginBucket struct {
 	limiter *rate.Limiter
@@ -74,7 +75,7 @@ func New(p *pgxpool.Pool) *Server {
 }
 
 func NewWithContext(ctx context.Context, p *pgxpool.Pool) *Server {
-	s := &Server{Pool: p, query: store.New(p), loginBuckets: map[string]*loginBucket{}, loginWorkers: make(chan struct{}, 4), terminals: newTerminalHub(), statusLive: newLiveSamples()}
+	s := &Server{Pool: p, query: store.New(p), loginBuckets: map[string]*loginBucket{}, loginWorkers: make(chan struct{}, 4), terminals: newTerminalHub(), statusLive: newLiveSamples(), metrics: newRequestMetrics()}
 	s.statusCountries = newStatusCountryCache(ctx, lookupIPinfoCountry)
 	if _, err := rand.Read(s.loginBucketKey[:]); err != nil {
 		panic(err)
@@ -376,6 +377,9 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 		http.Redirect(w, r, "/orders?payment=returned", http.StatusSeeOther)
 	})
 	root.Handle("/api/", s.auth(api))
+	// Answers only with a bearer token; without one configured it is a 404, so
+	// a public reverse proxy cannot scrape traffic shape.
+	root.HandleFunc("GET /metrics", s.metricsHandler)
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
@@ -387,6 +391,11 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	})
 	root.Handle("/", s.pages(static))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		s.metrics.inFlight.Add(1)
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		w = recorder
+		defer func() { s.metrics.observe(r.Method, recorder.status, time.Since(started)) }()
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")

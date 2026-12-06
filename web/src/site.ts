@@ -9,6 +9,9 @@ export async function loadSite(){
    const data=await response.json()
    site.name=data.site_name || 'Nekopass'
    site.copyrightNumber=data.copyright_number || ''
+   // The document ships a static title; replace it with the configured name so
+   // the browser tab matches the panel instead of the build-time default.
+   document.title=site.name
   }
  } catch { /* keep local fallback */ }
 }

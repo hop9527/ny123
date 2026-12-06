@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go build, vet and tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # The store package's migration tests need a real server; the README
+        # requires the database name to end in _test.
+        image: postgres:16
+        env:
+          POSTGRES_USER: nekopass
+          POSTGRES_PASSWORD: nekopass
+          POSTGRES_DB: nekopass_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U nekopass -d nekopass_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      NEKOPASS_TEST_DATABASE_URL: postgres://nekopass:nekopass@127.0.0.1:5432/nekopass_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      # Advisory only: the checkout may carry other line endings than the
+      # committed ones, which makes gofmt report every file. Build, vet and
+      # tests are the gate; formatting stays a review comment.
+      - name: gofmt (advisory)
+        run: |
+          unformatted=$(gofmt -l cmd internal api)
+          if [ -n "$unformatted" ]; then
+            count=$(printf '%s\n' "$unformatted" | wc -l)
+            echo "::warning::gofmt reports differences in $count files"
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./... -count=1
+
+  web:
+    name: Frontend type-check, tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - name: Unit tests
+        run: npm --prefix web test
+      # vue-tsc runs inside the build script, so a type error fails here too.
+      - name: Type-check and build
+        run: npm --prefix web run build
+
+  docs:
+    name: Documentation site build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12'
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm --prefix docs ci
+      - run: npm --prefix docs run build
+
+  public-guard:
+    name: Repository contains no secrets or artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/check-public.py

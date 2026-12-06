@@ -31,6 +31,8 @@ with tarfile.open(a.output, 'w:gz') as archive:
     if (repo/'LICENSE').is_file():
         add(repo/'LICENSE', 'LICENSE')
     add(repo / 'scripts/nekopass-update.py', 'bin/nekopass-update', True)
+    # The installer enables a daily dump with this; see nekopass-backup.service.
+    add(repo / 'scripts/nekopass-backup.sh', 'bin/nekopass-backup', True)
     for file in sorted(a.web.rglob('*')):
         if file.is_dir():
             assert not file.is_symlink()

@@ -21,6 +21,8 @@ Nekopass 服务管理（Linux / systemd）
   sudo nekopassctl agent configure         填写主控地址（面板地址或直连地址）和节点密钥
   sudo nekopassctl panel edit-service      编辑 systemd 服务覆盖配置
   sudo nekopassctl panel reset-password    重新生成管理员密码，并注销旧会话
+  sudo nekopassctl panel backup            立即备份数据库到 /var/backups/nekopass
+  sudo nekopassctl panel verify-backup     把最新备份恢复到临时库，验证可用
   sudo nekopassctl agent check-update      检查更新源已发布的版本（panel 也可用）
   sudo nekopassctl agent update            更新并重启服务，保留配置和状态
 
@@ -145,6 +147,30 @@ PY
  printf '连接配置已保存。请确认密钥属于此机器原来的节点；状态文件和节点身份均保留。\n'
  printf '执行 nekopassctl %s restart 启动并应用配置。\n' "$SERVICE"
 }
+backup_script() {
+ local candidate="${NEKOPASS_BACKUP_SCRIPT:-/usr/local/lib/nekopass/nekopass-backup.sh}"
+ if [[ -x "$candidate" ]]; then printf '%s' "$candidate"
+ elif [[ -x "$(dirname "$0")/nekopass-backup.sh" ]]; then printf '%s' "$(dirname "$0")/nekopass-backup.sh"
+ else return 1; fi
+}
+run_backup() {
+ [[ "$CONFIG" == */control.env ]] || { fail '数据库备份仅适用于面板端。'; return 1; }
+ local script
+ script=$(backup_script) || { fail '未安装备份脚本，请升级安装以获取 nekopass-backup.sh。'; return 1; }
+ NEKOPASS_BACKUP_SERVICE=$SERVICE NEKOPASS_BACKUP_ENV=$CONFIG bash "$script" "$@"
+}
+run_verify_backup() {
+ [[ "$CONFIG" == */control.env ]] || { fail '备份校验仅适用于面板端。'; return 1; }
+ local script dir latest
+ script=$(backup_script) || { fail '未安装备份脚本，请升级安装以获取 nekopass-backup.sh。'; return 1; }
+ dir=${NEKOPASS_BACKUP_DIR:-/var/backups/nekopass}
+ # Newest plain dump; an age-encrypted backup must be decrypted before this check.
+ latest=$(find "$dir" -maxdepth 1 -type f -name '*.dump' -printf '%T@ %p\n' 2>/dev/null \
+  | sort -rn | awk 'NR==1 {$1=""; sub(/^ /,""); print}')
+ [[ -n "$latest" ]] || { fail "在 $dir 中没有找到备份文件。"; return 1; }
+ printf '校验 %s\n' "$latest"
+ NEKOPASS_BACKUP_SERVICE=$SERVICE NEKOPASS_BACKUP_ENV=$CONFIG bash "$script" --verify "$latest"
+}
 run_action() {
  case "$1" in
   start|restart)
@@ -160,6 +186,8 @@ run_action() {
   configure) configure_agent;;
   reset-password) reset_password;;
   edit-service) systemctl edit "$SERVICE.service" && systemctl daemon-reload;;
+  backup) run_backup;;
+  verify-backup) run_verify_backup;;
   check-update|update)
    local base updater
    if [[ "$SERVICE" == nekopass && -f /etc/nekopass/source-updates ]]; then
@@ -198,6 +226,7 @@ service_menu() {
   printf '1 启动  2 停止  3 重启  4 查看状态\n5 开启自启  6 关闭自启  7 最近日志  8 实时日志\n9 编辑配置  10 填写节点连接信息  11 编辑服务配置\n'
   [[ "$CONFIG" != */control.env ]] || printf '12 重新生成管理员密码\n'
   printf '13 检查更新  14 更新到最新版本\n'
+  [[ "$CONFIG" != */control.env ]] || printf '15 立即备份数据库  16 校验最新备份\n'
   printf '0 返回/退出\n请选择：'
   read -r choice || return 0
   case "$choice" in
@@ -206,6 +235,7 @@ service_menu() {
    9) action=edit;; 10) action=configure;; 11) action=edit-service;;
    12) action=reset-password;;
    13) action=check-update;; 14) action=update;;
+   15) action=backup;; 16) action=verify-backup;;
    *) printf '请输入菜单中的编号。\n'; continue;;
   esac
   # Ctrl+C leaves the current operation (e.g. live logs), keeping the menu usable.

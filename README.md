@@ -98,7 +98,13 @@ sudo nekopassctl panel check-update # 检查更新
 sudo nekopassctl panel update       # 更新
 sudo nekopassctl agent configure    # 节点连接配置
 sudo nekopassctl panel reset-password # 重置管理员密码
+sudo nekopassctl panel backup       # 立即备份数据库
+sudo nekopassctl panel verify-backup # 恢复到临时库校验备份
 ```
+
+面板数据全在 PostgreSQL 中。安装脚本会配置每天 03:30 的自动备份（`nekopass-backup.timer`），归档写入 `/var/backups/nekopass/`，默认保留 14 份。归档含密码哈希、支付密钥和 Telegram Token，异地保存前请先加密：在 `/etc/nekopass/backup.env` 配置 `NEKOPASS_BACKUP_AGE_RECIPIENT` 与 `NEKOPASS_BACKUP_UPLOAD_CMD`。
+
+监控默认关闭。在 `/etc/nekopass/control.env` 设置 `NEKOPASS_METRICS_TOKEN` 后，可用 Bearer 令牌抓取 `/metrics` 的 Prometheus 指标；未设置时该路径返回 404。数据库连接池可用 `NEKOPASS_DB_MAX_CONNS`、`NEKOPASS_DB_MIN_CONNS`、`NEKOPASS_DB_CONN_MAX_LIFETIME`、`NEKOPASS_DB_CONN_MAX_IDLE_TIME` 和 `NEKOPASS_DB_STATEMENT_TIMEOUT` 调整。详见[备份与监控](docs/guide/operations.md)。
 
 节点也可在后台「节点管理」单独更新到面板已部署的提交。使用旧版更新器的节点，先在该节点主机执行一次页面提供的迁移命令，沿用原连接配置和本地状态。节点重启会中断现有连接。
 ## 文档
@@ -165,4 +171,3 @@ python scripts/check-public.py
 [nyanpass](https://nyanpass.pages.dev/) nyanpass是一款很好的被广泛使用的加密隧道中转面板，但是很不幸，他并非自由软件，而是一个闭源且需要每年支付200$才可以使用的商业软件，所以才诞生出了nekopass
 
 还需要感谢的是各种代理协议的设计者，本软件的加密隧道参考了多种代理协议的设计
-

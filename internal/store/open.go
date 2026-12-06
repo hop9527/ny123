@@ -183,21 +183,12 @@ func CheckSchema(ctx context.Context, p *pgxpool.Pool) error {
 	return nil
 }
 
-func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	p, err := pgxpool.New(ctx, url)
-	if err != nil {
-		// pgx parsing errors may quote the entire DSN, including its password.
-		return nil, errors.New("invalid PostgreSQL connection configuration; check NEKOPASS_DATABASE_URL")
-	}
-	if err = p.Ping(ctx); err != nil {
-		p.Close()
-		if cause := connectFailure(err); cause != "" {
-			return nil, fmt.Errorf("cannot connect to PostgreSQL: %s; check database availability and connection configuration", cause)
-		}
-		return nil, errors.New("cannot connect to PostgreSQL; check database availability and connection configuration")
-	}
-	return p, nil
-}
+// Open lives in pool.go, which also applies the environment sizing. These
+// messages never quote the DSN, whose password pgx echoes in parse errors.
+var (
+	errInvalidConfiguration = errors.New("invalid PostgreSQL connection configuration; check NEKOPASS_DATABASE_URL")
+	cannotConnectError      = errors.New("cannot connect to PostgreSQL; check database availability and connection configuration")
+)
 
 // connectFailure returns why a connection failed without exposing the DSN:
 // the server's SQLSTATE and message (57P03 recovering, 53100 disk full, 28P01

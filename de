@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily Nekopass panel PostgreSQL backup
+
+[Timer]
+# Early morning local time, when the panel is least busy. RandomizedDelaySec
+# spreads touching multiple panels sharing one backup host.
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=30m
+# Run once at boot if a scheduled run was missed while the host was down.
+Persistent=true
+Unit=nekopass-backup.service
+
+[Install]
+WantedBy=timers.target

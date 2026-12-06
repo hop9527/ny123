@@ -85,6 +85,7 @@ export default defineConfig({
           { text: 'Telegram Bot', link: '/guide/telegram' },
           { text: '转发安全', link: '/guide/security' },
           { text: '日常管理', link: '/guide/manage' },
+          { text: '备份与监控', link: '/guide/operations' },
           { text: '反向代理', link: '/guide/proxy' },
           { text: '常见问题', link: '/guide/troubleshooting' }
         ]

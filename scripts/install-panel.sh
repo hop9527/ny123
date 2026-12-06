@@ -391,6 +391,56 @@ install -m 644 "$WORK/panel.service" "$UNIT"
 install -d -m 755 /usr/local/bin
 install -m 755 "$WORK/nekopassctl" /usr/local/bin/nekopassctl
 install -m 755 "$WORK/nekopass-update" "$BASE/bin/nekopass-update"
+# Daily database dump. An older release package ships no backup script, so this
+# step is skipped instead of failing an otherwise good installation.
+backup_source=''
+if [[ -f "$WORK/release/bin/nekopass-backup" ]]; then
+ backup_source="$WORK/release/bin/nekopass-backup"
+elif [[ -f "$(dirname -- "${BASH_SOURCE[0]}")/nekopass-backup.sh" ]]; then
+ backup_source="$(dirname -- "${BASH_SOURCE[0]}")/nekopass-backup.sh"
+fi
+if [[ -n "$backup_source" ]]; then
+ install -d -m 755 /usr/local/lib/nekopass
+ tr -d '\r' < "$backup_source" > "$WORK/nekopass-backup.sh"
+ bash -n "$WORK/nekopass-backup.sh" || die '备份脚本语法不正确'
+ install -m 755 "$WORK/nekopass-backup.sh" /usr/local/lib/nekopass/nekopass-backup.sh
+ cat > "$WORK/backup.service" <<UNIT
+[Unit]
+Description=$SITE database backup
+After=postgresql.service $SERVICE.service
+ConditionPathExists=$CONFIG/control.env
+ConditionPathExists=/usr/local/lib/nekopass/nekopass-backup.sh
+[Service]
+Type=oneshot
+User=root
+Environment=NEKOPASS_BACKUP_SERVICE=$SERVICE
+Environment=NEKOPASS_BACKUP_DIR=/var/backups/$SERVICE
+Environment=NEKOPASS_BACKUP_KEEP=14
+ExecStart=/usr/local/lib/nekopass/nekopass-backup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3600
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=-/var/backups/$SERVICE
+UNIT
+ cat > "$WORK/backup.timer" <<UNIT
+[Unit]
+Description=Daily $SITE database backup
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=30m
+Persistent=true
+Unit=$SERVICE-backup.service
+[Install]
+WantedBy=timers.target
+UNIT
+ install -m 644 "$WORK/backup.service" "/etc/systemd/system/$SERVICE-backup.service"
+ install -m 644 "$WORK/backup.timer" "/etc/systemd/system/$SERVICE-backup.timer"
+fi
 if ((SOURCE_UPDATES)); then
  install -d -m 755 /usr/local/lib/ny123
  install -m 755 "$(dirname -- "${BASH_SOURCE[0]}")/source-panel-update.py" /usr/local/lib/ny123/source-panel-update.py
@@ -410,6 +460,11 @@ else
 fi
 systemctl daemon-reload
 systemctl enable --now "$SERVICE" >/dev/null
+# The backup timer is optional: it only exists when the release shipped the
+# script. Enabling it must never fail an otherwise healthy installation.
+if [[ -f "/etc/systemd/system/$SERVICE-backup.timer" ]]; then
+ systemctl enable --now "$SERVICE-backup.timer" >/dev/null 2>&1 || log '备份定时器启用失败，可稍后手动 systemctl enable --now '"$SERVICE"'-backup.timer'
+fi
 ready=0
 for ((i=0;i<30;i++)); do if curl --fail --silent "http://127.0.0.1:$HTTP_PORT/healthz" >/dev/null; then ready=1; break; fi; sleep 1; done
 ((ready)) && systemctl is-active --quiet "$SERVICE" || die '面板未能正常启动，请查看日志'
@@ -425,5 +480,8 @@ log "安装完成，面板及数据库已设置开机自启。"
 authority=$HOST; [[ "$HOST" != *:* ]] || authority="[$HOST]"
 printf '面板地址：http://%s:%s\n管理员账号：%s\n服务菜单：nekopassctl\n重置密码：nekopassctl %s reset-password\n' "$authority" "$HTTP_PORT" "$ADMIN" "$([[ "$SERVICE" == nekopass ]] && echo panel || echo "$SERVICE")"
 cat "$WORK/admin-result"
+if [[ -f "/etc/systemd/system/$SERVICE-backup.timer" ]]; then
+ log "已启用每日数据库备份：systemctl list-timers $SERVICE-backup.timer；手动备份 nekopassctl $([[ "$SERVICE" == nekopass ]] && echo panel || echo "$SERVICE") backup"
+fi
 if [[ "$TLS_MODE" == proxy ]]; then log "已选择现有代理模式，请确保外部 TLS 入口代理到 127.0.0.1:$GRPC_PORT。"; fi
 log "使用云服务器时，还需在云平台安全组放行网页 $HTTP_PORT 和节点连接 $AGENT_PORT。"
