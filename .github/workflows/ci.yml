@@ -1,9 +1,9 @@
 name: CI
 
+# 只在手动触发时运行（Actions 页面点 “Run workflow”）。
+# 之前挂在 push/pull_request 上，每次推送都会自动跑一遍完整构建，没有必要。
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
