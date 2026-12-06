@@ -92,8 +92,6 @@ const resources = [
    Progress bar fills keep their own colours so a high load still stands out. */
 .status-table :deep(.status-cell-primary),
 .status-table :deep(.status-cell-secondary),
-.status-table .rate-value { color: var(--muted-foreground); }
-.status-table .rate-direction { color: var(--muted-foreground); }
 .status-table :deep(.status-name .status-cell-primary) { color: var(--foreground); }
 .dark .status-table :deep(.status-name .status-cell-primary) { color: #fff; }
 .status-table :deep(.status-name .status-cell-first) { column-gap: 6px; }
