@@ -165,3 +165,4 @@ python scripts/check-public.py
 [nyanpass](https://nyanpass.pages.dev/) nyanpass是一款很好的被广泛使用的加密隧道中转面板，但是很不幸，他并非自由软件，而是一个闭源且需要每年支付200$才可以使用的商业软件，所以才诞生出了nekopass
 
 还需要感谢的是各种代理协议的设计者，本软件的加密隧道参考了多种代理协议的设计
+
