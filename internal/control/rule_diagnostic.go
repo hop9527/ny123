@@ -121,17 +121,27 @@ func (d *ruleDiagnostics) exchange(node, revision int64, report *pb.RuleDiagnost
 const diagnosticIPMask = "**.**.**.**"
 
 // diagnosticOutput renders the answer as a ping transcript with every address
-// masked, or one sentence saying why no Ping ran.
+// masked, or one sentence saying why no Ping ran. A failure names the server
+// that owes the upgrade, since a tunnelled rule pings from its exit.
 func diagnosticOutput(result *pb.RuleDiagnosticResult) string {
 	check := result.GetTarget()
-	if check == nil {
-		check = result.GetTunnel()
-	}
-	if check == nil {
-		check = result.GetIngress()
+	var origin string
+	switch {
+	case check != nil && result.GetEgressNodeId() > 0:
+		origin = diagnosticExitPrefix
+	case check != nil:
+		// A rule without a tunnel is probed from its own ingress.
+		origin = diagnosticIngressPrefix
+	case result.GetTunnel() != nil:
+		check, origin = result.GetTunnel(), diagnosticExitPrefix
+	default:
+		check, origin = result.GetIngress(), diagnosticIngressPrefix
 	}
 	if check.GetStatus() == pb.DiagnosticStatus_DIAGNOSTIC_OK && len(check.GetPingReplies()) == 4 {
 		var output strings.Builder
+		if origin == diagnosticExitPrefix {
+			output.WriteString("由出口服务器执行：\n")
+		}
 		fmt.Fprintf(&output, "正在 Ping %s 具有 32 字节的数据:\n", diagnosticIPMask)
 		for _, reply := range check.PingReplies {
 			if !reply.GetReceived() {
@@ -150,7 +160,16 @@ func diagnosticOutput(result *pb.RuleDiagnosticResult) string {
 		}
 		return output.String()
 	}
-	switch check.GetStatus() {
+	return origin + diagnosticReason(check.GetStatus())
+}
+
+const (
+	diagnosticIngressPrefix = "入口服务器："
+	diagnosticExitPrefix    = "出口服务器："
+)
+
+func diagnosticReason(status pb.DiagnosticStatus) string {
+	switch status {
 	case pb.DiagnosticStatus_DIAGNOSTIC_NOT_LISTENING:
 		return "规则未监听，无法执行 Ping。"
 	case pb.DiagnosticStatus_DIAGNOSTIC_CHANGED:

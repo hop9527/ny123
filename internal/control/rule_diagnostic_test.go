@@ -98,6 +98,30 @@ func TestDiagnosticOutputMasksAddresses(t *testing.T) {
 	}
 }
 
+func TestDiagnosticOutputNamesTheServer(t *testing.T) {
+	old := &pb.DiagnosticCheck{Status: pb.DiagnosticStatus_DIAGNOSTIC_OLD_AGENT}
+	ok := &pb.DiagnosticCheck{Status: pb.DiagnosticStatus_DIAGNOSTIC_OK}
+	direct := diagnosticOutput(&pb.RuleDiagnosticResult{Ingress: ok, Target: old})
+	if direct != diagnosticIngressPrefix+"节点端需升级后才能执行 Ping。" {
+		t.Fatalf("a direct rule pings from its ingress: %q", direct)
+	}
+	tunnelled := diagnosticOutput(&pb.RuleDiagnosticResult{Ingress: ok, Tunnel: ok, Target: old, EgressNodeId: 5})
+	if tunnelled != diagnosticExitPrefix+"节点端需升级后才能执行 Ping。" {
+		t.Fatalf("a tunnelled rule pings from its exit: %q", tunnelled)
+	}
+	offline := diagnosticOutput(&pb.RuleDiagnosticResult{Ingress: ok, Tunnel: old})
+	if offline != diagnosticExitPrefix+"节点端需升级后才能执行 Ping。" {
+		t.Fatalf("an exit that never ran the Ping must still name itself: %q", offline)
+	}
+	transcript := diagnosticOutput(&pb.RuleDiagnosticResult{Ingress: ok, Tunnel: ok, EgressNodeId: 5, Target: &pb.DiagnosticCheck{
+		Status:      pb.DiagnosticStatus_DIAGNOSTIC_OK,
+		PingReplies: make([]*pb.DiagnosticPingReply, 4),
+	}})
+	if !strings.HasPrefix(transcript, "由出口服务器执行：\n") {
+		t.Fatalf("the transcript must say where it ran: %q", transcript)
+	}
+}
+
 func TestDiagnosticOutputExplainsSkippedPing(t *testing.T) {
 	cases := map[pb.DiagnosticStatus]string{
 		pb.DiagnosticStatus_DIAGNOSTIC_NOT_LISTENING:    "未监听",
