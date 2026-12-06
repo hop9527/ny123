@@ -25,11 +25,13 @@ const resources = [
 <template>
   <el-table :data="rows" row-key="server.id" stripe flexible class="status-table"
     :aria-label="`${node.name} 的服务器`" :scrollbar-tabindex="0" empty-text="此节点尚无服务器">
-    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="76">
+    <!-- The badge carries its own horizontal padding, so the column needs room
+         for a three-character state such as 已停用. -->
+    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="88">
       <template #default="{ row }">
         <NodeStatusCellText :primary="stateText(row.server)"
           :secondary="!row.server.metrics && row.server.enabled && row.server.online ? (row.server.probe_received_at ? '采样已过期' : '等待采样') : undefined">
-          <NodeStatusBadge :server="row.server" plain />
+          <NodeStatusBadge :server="row.server" />
         </NodeStatusCellText>
       </template>
     </el-table-column>
