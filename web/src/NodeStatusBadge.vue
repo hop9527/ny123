@@ -12,7 +12,7 @@ defineProps<{ server: StatusServer; plain?: boolean }>()
 <style scoped>
 .status-badge {
   display: inline-flex; align-items: center; gap: 5px; vertical-align: middle; flex: none;
-  font-size: 12px; line-height: 20px; font-weight: 600; color: var(--muted-foreground); white-space: nowrap;
+  font-size: 12px; line-height: 20px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap;
 }
 .status-badge:not(.plain) { padding: 0 7px; border-radius: 4px; background: var(--badge-bg, var(--el-fill-color-light)); }
 .status-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--badge-dot, currentColor); }
