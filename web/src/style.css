@@ -317,12 +317,15 @@ html.dark .el-dialog, html.dark .el-message-box { box-shadow: 0 24px 60px rgb(0 
 .el-table .el-table__body-wrapper tr td.el-table-fixed-column--right,
 .el-table .el-table__header-wrapper tr th.el-table-fixed-column--left,
 .el-table .el-table__header-wrapper tr th.el-table-fixed-column--right { background: var(--surface); }
+/* A fixed column keeps its own fill while a row is hovered: a highlighted
+   strip inside a scrolling column reads as a seam. Element Plus applies the
+   hover colour through `.hover-row > td.el-table__cell`, so the selector has
+   to stay this specific to keep winning. No extra border is drawn here; the
+   table only shows its built-in scroll shadow. */
 .el-table .el-table__body-wrapper tr:hover > td.el-table-fixed-column--left,
-.el-table .el-table__body-wrapper tr:hover > td.el-table-fixed-column--right { background: var(--muted); }
-.el-table td.el-table-fixed-column--right.is-first-column,
-.el-table th.el-table-fixed-column--right.is-first-column { border-inline-start: 1px solid var(--border); }
-.el-table td.el-table-fixed-column--left.is-last-column,
-.el-table th.el-table-fixed-column--left.is-last-column { border-inline-end: 1px solid var(--border); }
+.el-table .el-table__body-wrapper tr:hover > td.el-table-fixed-column--right,
+.el-table .el-table__body-wrapper tr.hover-row > td.el-table-fixed-column--left,
+.el-table .el-table__body-wrapper tr.hover-row > td.el-table-fixed-column--right { background: var(--surface); }
 .el-table::before, .el-table__inner-wrapper::before { display: none; }
 .el-table__empty-text { color: var(--muted-foreground); font-size: 13px; }
 
