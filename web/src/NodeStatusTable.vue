@@ -31,7 +31,7 @@ const resources = [
       <template #default="{ row }">
         <NodeStatusCellText :primary="stateText(row.server)"
           :secondary="!row.server.metrics && row.server.enabled && row.server.online ? (row.server.probe_received_at ? '采样已过期' : '等待采样') : undefined">
-          <NodeStatusBadge :server="row.server" />
+          <NodeStatusBadge :server="row.server" swatch />
         </NodeStatusCellText>
       </template>
     </el-table-column>
