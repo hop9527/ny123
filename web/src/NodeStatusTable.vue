@@ -25,16 +25,10 @@ const resources = [
 <template>
   <el-table :data="rows" row-key="server.id" stripe flexible class="status-table"
     :aria-label="`${node.name} 的服务器`" :scrollbar-tabindex="0" empty-text="此节点尚无服务器">
-    <!-- The tile is 22px and the state text beside it can run to three
-         characters (已停用), so the fixed column needs room for both plus the
-         cell padding. -->
-    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="96">
-      <template #default="{ row }">
-        <NodeStatusCellText :primary="stateText(row.server)"
-          :secondary="!row.server.metrics && row.server.enabled && row.server.online ? (row.server.probe_received_at ? '采样已过期' : '等待采样') : undefined">
-          <template #prefix><NodeStatusBadge :server="row.server" swatch /></template>
-        </NodeStatusCellText>
-      </template>
+    <!-- The tile alone carries the state; the header and its title name it.
+         Fifty-six pixels hold the 22px tile and the cell padding, nothing more. -->
+    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="56" align="center">
+      <template #default="{ row }"><NodeStatusBadge :server="row.server" swatch /></template>
     </el-table-column>
     <el-table-column label="服务器" class-name="status-name" :fixed="compact ? false : 'left'" min-width="152">
       <template #default="{ row }">

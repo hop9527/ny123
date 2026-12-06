@@ -11,7 +11,10 @@ const kind = () => stateClass(props.server)
 </script>
 
 <template>
-  <span class="status-badge" :class="[kind(), { swatch }]" :title="stateText(server)">
+  <!-- Without the label the tile still has to say what it means, so the swatch
+       exposes the state as its accessible name. -->
+  <span class="status-badge" :class="[kind(), { swatch }]" :title="stateText(server)"
+    :role="swatch ? 'img' : undefined" :aria-label="swatch ? stateText(server) : undefined">
     <svg v-if="swatch" class="status-badge-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
       <circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.8" />
       <circle v-if="kind() === 'online'" cx="8" cy="8" r="2" fill="currentColor" />

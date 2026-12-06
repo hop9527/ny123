@@ -537,6 +537,8 @@ async function main() {
     assert.equal(await table.getByRole('button', {name: /^(上移|下移) /}).count(), 0);
     assert.ok(!headers.includes('信息'), 'server details are available from the node menu');
     assert.deepEqual(headers, ['状态', '服务器', '速率', '开机时长', 'CPU', '内存', '磁盘', '今日转发', '出口 IP', '操作']);
+    const statusHeader = await table.getByRole('columnheader', {name: '状态', exact: true}).boundingBox();
+    assert.ok(Math.round(statusHeader.width) <= 56, 'the state column is a narrow icon column');
     const serverRow = (nodeTable, id) => nodeTable.locator('.el-table__body tr.el-table__row')
       .filter({has: page.locator(`.status-name [data-server-id="${id}"]`)});
     const cell = (nodeTable, id, label) => serverRow(nodeTable, id).locator(':scope > td').nth(headers.indexOf(label));
@@ -591,9 +593,10 @@ async function main() {
         const badge = statusCell.locator('.status-badge.swatch.' + stateClass);
         await badge.waitFor();
         assert.equal(await badge.getAttribute('title'), label);
-        assert.equal((await statusCell.locator('.status-cell-primary').innerText()).trim(), label, 'the state is printed beside the tile');
-        assert.equal(await badge.locator('.status-badge-label').count(), 0, 'the printed state is the only label');
-        assert.equal((await statusCell.innerText()).trim(), label);
+        assert.equal(await badge.getAttribute('role'), 'img', 'the tile names the state for assistive tech');
+        assert.equal(await badge.getAttribute('aria-label'), label);
+        assert.equal(await badge.locator('.status-badge-label').count(), 0, 'the tile never prints the state');
+        assert.equal((await statusCell.innerText()).trim(), '', 'the state column holds only the tile');
         const box = await badge.boundingBox();
         assert.deepEqual([Math.round(box.width), Math.round(box.height)], [22, 22], 'the status tile is 22px square');
         const icon = badge.locator('svg.status-badge-icon');
@@ -824,7 +827,7 @@ async function main() {
       await page.setViewportSize({width, height: 844});
       assert.ok(await fits(page), 'the table view overflows the screen');
       assert.equal(await actionHeading.evaluate(el => getComputedStyle(el.querySelector('.cell')).textAlign), 'right');
-      assert.equal((await leftStatus.boundingBox()).width, 96, 'status column is 96px wide');
+      assert.equal((await leftStatus.boundingBox()).width, 56, 'status column is 56px wide');
       assert.equal(await actionHeading.locator('.cell').evaluate(el => getComputedStyle(el).paddingRight), '30px');
       assert.equal(await rightAction.locator('.cell').evaluate(el => getComputedStyle(el).paddingRight), '4px');
       const maxScroll = await scrollFrame.evaluate(wrap => wrap.scrollWidth - wrap.clientWidth);
