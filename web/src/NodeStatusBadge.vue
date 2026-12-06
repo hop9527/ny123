@@ -2,15 +2,23 @@
 import type { StatusServer } from './api'
 import { stateClass, stateText } from './node-status'
 
-// swatch drops the label and leaves only the coloured block. The status
+// swatch drops the label and leaves only the coloured tile. The status
 // column uses it under a 「状态」 header, so the word would be redundant; the
-// cards keep it because nothing there names the state.
-defineProps<{ server: StatusServer; swatch?: boolean }>()
+// cards keep it because nothing there names the state. The tile carries a
+// ring icon so a solid block alone does not read as a placeholder.
+const props = defineProps<{ server: StatusServer; swatch?: boolean }>()
+const kind = () => stateClass(props.server)
 </script>
 
 <template>
-  <span class="status-badge" :class="[stateClass(server), { swatch }]" :title="stateText(server)">
-    <span class="status-badge-label">{{ stateText(server) }}</span>
+  <span class="status-badge" :class="[kind(), { swatch }]" :title="stateText(server)">
+    <svg v-if="swatch" class="status-badge-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <circle v-if="kind() === 'online'" cx="8" cy="8" r="2" fill="currentColor" />
+      <line v-if="kind() === 'offline'" x1="4.7" y1="11.3" x2="11.3" y2="4.7"
+        stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+    </svg>
+    <span v-if="!swatch" class="status-badge-label">{{ stateText(server) }}</span>
   </span>
 </template>
 
@@ -32,15 +40,22 @@ defineProps<{ server: StatusServer; swatch?: boolean }>()
 .status-badge.offline { --badge-bg: var(--el-color-danger); color: #fff; --badge-dot: #fff; }
 html.dark .status-badge.online,
 html.dark .status-badge.offline { color: #09090b; --badge-dot: #09090b; }
-/* The block alone carries the state: no text, no inner dot. The label stays in
-   the accessibility tree so the column still reads as "在线" / "离线". */
-.status-badge.swatch.online,
-.status-badge.swatch.offline { width: 12px; height: 12px; padding: 0; gap: 0; border-radius: 3px; }
-.status-badge.swatch.online::before,
-.status-badge.swatch.offline::before { display: none; }
-.status-badge.swatch.online .status-badge-label,
-.status-badge.swatch.offline .status-badge-label {
-  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+/* The tile alone carries the state: no label, no inner dot, just a ring icon
+   (with a centre dot when online and a slash when offline). The title names
+   the state, and the table prints it as the cell's primary text, so no
+   hidden label is needed here. */
+.status-badge.swatch { width: 22px; height: 22px; padding: 0; gap: 0; border-radius: 7px; }
+.status-badge.swatch.muted { background: var(--el-fill-color); color: var(--el-text-color-secondary); }
+.status-badge.swatch::before { display: none; }
+.status-badge-icon { display: block; flex: none; width: 16px; height: 16px; }
+/* A soft ring pulse makes a live server noticeable without drawing the eye
+   away from the readings. */
+.status-badge.swatch.online { animation: status-pulse 2.6s ease-out infinite; }
+@keyframes status-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--el-color-success) 45%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 5px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-badge.swatch.online { animation: none; }
 }
 </style>

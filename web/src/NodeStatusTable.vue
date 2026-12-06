@@ -25,13 +25,14 @@ const resources = [
 <template>
   <el-table :data="rows" row-key="server.id" stripe flexible class="status-table"
     :aria-label="`${node.name} 的服务器`" :scrollbar-tabindex="0" empty-text="此节点尚无服务器">
-    <!-- The badge carries its own horizontal padding, so the column needs room
-         for a three-character state such as 已停用. -->
-    <el-table-column label="-" :fixed="compact ? false : 'left'" width="68">
+    <!-- The tile is 22px and the state text beside it can run to three
+         characters (已停用), so the fixed column needs room for both plus the
+         cell padding. -->
+    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="96">
       <template #default="{ row }">
         <NodeStatusCellText :primary="stateText(row.server)"
           :secondary="!row.server.metrics && row.server.enabled && row.server.online ? (row.server.probe_received_at ? '采样已过期' : '等待采样') : undefined">
-          <NodeStatusBadge :server="row.server" swatch />
+          <template #prefix><NodeStatusBadge :server="row.server" swatch /></template>
         </NodeStatusCellText>
       </template>
     </el-table-column>
@@ -96,9 +97,13 @@ const resources = [
 .status-table :deep(.status-cell-secondary),
 .status-table :deep(.status-name .status-cell-primary) { color: var(--foreground); }
 .dark .status-table :deep(.status-name .status-cell-primary) { color: #fff; }
-.status-table :deep(.status-name .status-cell-first) { column-gap: 6px; }
-.status-table :deep(.el-table__row) { --el-table-row-hover-bg-color: var(--el-table-tr-bg-color); }
-.status-table :deep(.el-table__row--striped) { --el-table-row-hover-bg-color: var(--el-fill-color-lighter); }
+.status-table :deep(.status-cell-first) { column-gap: 6px; }
+/* Element Plus paints a hovered row's fixed columns and its middle cells from
+   two different variables, which drift apart in the dark theme. One tone per
+   hovered row keeps the whole row even. */
+.status-table :deep(.el-table__body tr.hover-row > td.el-table__cell) {
+  background-color: var(--el-fill-color-light) !important;
+}
 .status-rate { display: flex; align-items: center; gap: 6px; line-height: 20px; text-align: left; }
 .rate-direction { display: inline-flex; flex: none; color: var(--el-text-color-regular); }
 .rate-direction .ui-icon { flex: none; width: 12px; height: 12px; stroke-width: 2; }

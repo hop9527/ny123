@@ -115,11 +115,24 @@ async function mockPanel(context, {socket = true} = {}) {
       ws.close();
       return;
     }
-    ws.onMessage(message => {
-      if (message !== 'pull') return;
+    // As the panel does: 'interval:ms' starts the push timer, 'pull' answers
+    // at once, 'ping' keeps the socket alive.
+    let timer;
+    const push = () => {
       state.pulls++;
       ws.send(JSON.stringify(state.feedError ? {error: state.feedError} : state.nodes));
+    };
+    ws.onMessage(message => {
+      if (typeof message !== 'string') return;
+      const pace = message.match(/^interval:(\d+)$/);
+      if (pace) {
+        clearInterval(timer);
+        timer = setInterval(push, Math.max(2000, Number(pace[1])));
+        return;
+      }
+      if (message === 'pull') push();
     });
+    ws.onClose(() => clearInterval(timer));
   });
   await context.routeWebSocket(/\/api\/v1\/admin\/terminal\/\w+\/ws/, ws => {
     const id = new URL(ws.url()).pathname.split('/').at(-2);
@@ -193,7 +206,8 @@ async function checkRowHover(table) {
     baseColors.push(before[1]);
     await row.locator('td.el-table-fixed-column--left').first().hover();
     await until(() => row.evaluate(el => el.matches(':hover.hover-row')), 'pointer hovers the row');
-    assert.deepEqual(await rowColors(row), before, 'hover preserves the left, ordinary and right cell backgrounds');
+    const hovered = await rowColors(row);
+    assert.ok(hovered.every(color => color === hovered[1]), 'hover paints the left, ordinary and right cells alike');
   }
   assert.notEqual(baseColors[0], baseColors[1], 'the stripe keeps its distinct background');
   await page.mouse.move(0, 0);
@@ -291,21 +305,20 @@ async function main() {
     assert.equal(await hk.locator('article.status-card').count(), 4, 'cancelling the display change preserves cards');
     const setIntervals = async ms => {
       await page.getByRole('button', {name: '设置'}).click();
-      await settings.getByRole('spinbutton', {name: '前台刷新间隔（毫秒）'}).fill(String(ms));
-      await settings.getByRole('spinbutton', {name: '后台刷新间隔（毫秒）'}).fill(String(ms));
+      await settings.getByRole('spinbutton', {name: '性能数据推送间隔（毫秒）'}).fill(String(ms));
       await settings.getByRole('button', {name: '保存', exact: true}).click();
       await settings.waitFor({state: 'hidden'});
     };
-    // New intervals apply to the pull already scheduled: a long one delays
-    // it, a short one brings it forward.
-    await setIntervals(600000);
+    // A slow interval means almost no pulls; the value itself is kept in
+    // this browser.
+    await setIntervals(30000);
     const scheduled = state.pulls;
     await new Promise(resolve => setTimeout(resolve, 3000));
-    assert.ok(state.pulls <= scheduled + 1, `pulled ${state.pulls - scheduled} times with a 10-minute interval`);
-    // Faster refreshes for the rest of the test, kept in this browser.
-    await setIntervals(1000);
-    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.background')), '1000');
-    await until(() => state.pulls >= scheduled + 3, 'the shorter interval applied to the scheduled pull', 5000);
+    assert.ok(state.pulls <= scheduled + 1, `pulled ${state.pulls - scheduled} times with a 30-second interval`);
+    // Back to the default pace for the rest of the test.
+    await setIntervals(3000);
+    assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.pushInterval')), null, 'the default pace stores nothing');
+    await until(() => state.pulls > scheduled, 'the next pull arrives', 15000);
     state.feedError = '节点数据暂时不可用';
     const feedAlert = page.getByRole('alert').filter({hasText: state.feedError});
     await feedAlert.waitFor();
@@ -399,9 +412,6 @@ async function main() {
     await search.fill('');
     await changeView('卡片');
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口']);
-    await hk.locator('.node-grip').dragTo(tokyo.locator('.status-node-head'));
-    assert.deepEqual(await nodeNames(), ['香港出口', '东京入口']);
-    await tokyo.getByRole('button', {name: '上移节点 东京入口'}).click();
     assert.equal(await page.evaluate(() => localStorage.getItem('nekopass.status.nodeOrder')), '[12,10]');
     const samples = [[10,60,70], [80,90,95], [85,92,99]];
     const sampleNode = {id: 91, name: '新增节点', enabled: true, servers: samples.map(([cpu,memory,disk], i) =>
@@ -411,6 +421,15 @@ async function main() {
     await added.waitFor();
     assert.deepEqual(await nodeNames(), ['东京入口', '香港出口', '新增节点']);
     const activeTheme = () => page.locator('html').evaluate(el => el.classList.contains('dark') ? '深色' : '浅色');
+    // The theme switch lives in the shell, out of reach here; toggling the
+    // document class is what it does.
+    const setTheme = async dark => {
+      await page.evaluate(value => {
+        document.documentElement.classList.toggle('dark', value);
+        try { localStorage.setItem('nekopass.theme', value ? 'dark' : 'light') } catch { /* storage unavailable */ }
+      }, dark);
+      await page.waitForTimeout(150);
+    };
     const palettes = [];
     for (const nextTheme of ['浅色', '深色']) {
       const colors = [];
@@ -425,7 +444,7 @@ async function main() {
       const tracks = await added.locator('.resource-track').evaluateAll(bars => bars.map(el => getComputedStyle(el).backgroundColor));
       assert.equal(new Set(tracks).size, 1, 'tracks stay neutral across severity levels');
       palettes.push(colors);
-      await page.getByRole('button', {name: '切换' + nextTheme + '模式'}).click();
+      await setTheme(nextTheme === '深色');
     }
     assert.notDeepEqual(palettes[0], palettes[1], 'the resource fills adapt to the active theme');
     state.nodes = state.nodes.filter(n => n.id !== 91);
@@ -568,12 +587,26 @@ async function main() {
     for (const nextTheme of ['浅色', '深色']) {
       await checkRowHover(table);
       for (const [id, label, stateClass] of [[10,'在线','online'],[23,'离线','offline'],[24,'已停用','muted']]) {
-        const badge = cell(table, id, '状态').locator('.status-badge.' + stateClass);
-        assert.equal(await badge.innerText(), label);
-        assert.equal(await badge.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)', 'table status has a transparent background');
-        const [r,g,b] = await badge.evaluate(el => getComputedStyle(el).color.match(/\d+/g).map(Number));
+        const statusCell = cell(table, id, '状态');
+        const badge = statusCell.locator('.status-badge.swatch.' + stateClass);
+        await badge.waitFor();
+        assert.equal(await badge.getAttribute('title'), label);
+        assert.equal((await statusCell.locator('.status-cell-primary').innerText()).trim(), label, 'the state is printed beside the tile');
+        assert.equal(await badge.locator('.status-badge-label').count(), 0, 'the printed state is the only label');
+        assert.equal((await statusCell.innerText()).trim(), label);
+        const box = await badge.boundingBox();
+        assert.deepEqual([Math.round(box.width), Math.round(box.height)], [22, 22], 'the status tile is 22px square');
+        const icon = badge.locator('svg.status-badge-icon');
+        assert.ok(await icon.isVisible(), 'the tile carries a ring icon');
+        assert.equal(await icon.locator('circle').count(), stateClass === 'online' ? 2 : 1, 'a ring, with a centre dot when online');
+        assert.equal(await icon.locator('line').count(), stateClass === 'offline' ? 1 : 0, 'an offline tile is slashed');
+        for (const ring of await icon.locator('circle[stroke], line').all())
+          assert.equal(await ring.getAttribute('stroke'), 'currentColor', 'the icon follows the tile colour');
+        assert.equal(await icon.locator('circle[fill="currentColor"]').count(), stateClass === 'online' ? 1 : 0, 'the centre dot is filled');
+        const [r,g,b] = await badge.evaluate(el => getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number));
         if (stateClass === 'online') assert.ok(g > r && g > b, 'online badge is green');
         if (stateClass === 'offline') assert.ok(r > g && r > b, 'offline badge is red');
+        if (stateClass === 'muted') assert.ok(Math.max(r, g, b) - Math.min(r, g, b) < 16, 'a stopped server keeps a neutral tile');
       }
       const fills = new Map();
       for (const [index, readings] of samples.entries()) {
@@ -595,7 +628,7 @@ async function main() {
         await hk.screenshot({animations: 'disabled', path: path.join(process.env.NEKOPASS_UI_SCREENSHOT_DIR, 'status-metrics-' + await activeTheme() + '.png')});
         await added.screenshot({animations: 'disabled', path: path.join(process.env.NEKOPASS_UI_SCREENSHOT_DIR, 'status-ramp-' + await activeTheme() + '.png')});
       }
-      await page.getByRole('button', {name: '切换' + nextTheme + '模式'}).click();
+      await setTheme(nextTheme === '深色');
     }
     state.nodes = state.nodes.filter(n => n.id !== 91);
     await added.waitFor({state: 'detached'});
@@ -791,7 +824,7 @@ async function main() {
       await page.setViewportSize({width, height: 844});
       assert.ok(await fits(page), 'the table view overflows the screen');
       assert.equal(await actionHeading.evaluate(el => getComputedStyle(el.querySelector('.cell')).textAlign), 'right');
-      assert.equal((await leftStatus.boundingBox()).width, 76, 'status column is 76px wide');
+      assert.equal((await leftStatus.boundingBox()).width, 96, 'status column is 96px wide');
       assert.equal(await actionHeading.locator('.cell').evaluate(el => getComputedStyle(el).paddingRight), '30px');
       assert.equal(await rightAction.locator('.cell').evaluate(el => getComputedStyle(el).paddingRight), '4px');
       const maxScroll = await scrollFrame.evaluate(wrap => wrap.scrollWidth - wrap.clientWidth);

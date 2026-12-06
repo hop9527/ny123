@@ -164,6 +164,14 @@ export function useStatusFeed(pushInterval: () => number = () => pushIntervalLim
     if (document.hidden) {
       clearTimeout(pollTimer)
       pollTimer = undefined
+      // A hidden tab needs nothing: closing the socket also stops the panel
+      // from pushing the whole page at it. The next visit reconnects.
+      open = false
+      clearInterval(keepaliveTimer)
+      const closing = socket
+      socket = undefined
+      closing?.close()
+      mode.value = 'connecting'
       return
     }
     if (open) {
