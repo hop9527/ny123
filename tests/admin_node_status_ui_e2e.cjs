@@ -528,7 +528,7 @@ async function main() {
     const table = hk.locator('.el-table.status-table');
     await table.waitFor();
     await bandwidth(hk, '185.00 Mbps', '183.00 Mbps');
-    for (const name of ['服务器', '状态', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日转发', '操作']) {
+    for (const name of ['服务器', 'CPU', '内存', '磁盘', '出口 IP', '速率', '开机时长', '今日转发', '操作']) {
       assert.equal(await table.getByRole('columnheader', {name, exact: true}).count(), 1, name);
     }
     const headers = (await table.getByRole('columnheader').allTextContents()).map(text => text.trim());
@@ -536,9 +536,8 @@ async function main() {
     assert.equal(await table.locator('.status-grip, [draggable="true"]').count(), 0);
     assert.equal(await table.getByRole('button', {name: /^(上移|下移) /}).count(), 0);
     assert.ok(!headers.includes('信息'), 'server details are available from the node menu');
-    assert.deepEqual(headers, ['状态', '服务器', '速率', '开机时长', 'CPU', '内存', '磁盘', '今日转发', '出口 IP', '操作']);
-    const statusHeader = await table.getByRole('columnheader', {name: '状态', exact: true}).boundingBox();
-    assert.ok(Math.round(statusHeader.width) <= 56, 'the state column is a narrow icon column');
+    assert.deepEqual(headers, ['服务器', '速率', '开机时长', 'CPU', '内存', '磁盘', '今日转发', '出口 IP', '操作']);
+    assert.equal(await table.getByRole('columnheader', {name: '状态', exact: true}).count(), 0, 'the table has no status column');
     const serverRow = (nodeTable, id) => nodeTable.locator('.el-table__body tr.el-table__row')
       .filter({has: page.locator(`.status-name [data-server-id="${id}"]`)});
     const cell = (nodeTable, id, label) => serverRow(nodeTable, id).locator(':scope > td').nth(headers.indexOf(label));
@@ -588,29 +587,15 @@ async function main() {
     await sampleTable.waitFor();
     for (const nextTheme of ['浅色', '深色']) {
       await checkRowHover(table);
-      for (const [id, label, stateClass] of [[10,'在线','online'],[23,'离线','offline'],[24,'已停用','muted']]) {
-        const statusCell = cell(table, id, '状态');
-        const badge = statusCell.locator('.status-badge.swatch.' + stateClass);
-        await badge.waitFor();
-        assert.equal(await badge.getAttribute('title'), label);
-        assert.equal(await badge.getAttribute('role'), 'img', 'the tile names the state for assistive tech');
-        assert.equal(await badge.getAttribute('aria-label'), label);
-        assert.equal(await badge.locator('.status-badge-label').count(), 0, 'the tile never prints the state');
-        assert.equal((await statusCell.innerText()).trim(), '', 'the state column holds only the tile');
-        const box = await badge.boundingBox();
-        assert.deepEqual([Math.round(box.width), Math.round(box.height)], [22, 22], 'the status tile is 22px square');
-        const icon = badge.locator('svg.status-badge-icon');
-        assert.ok(await icon.isVisible(), 'the tile carries a ring icon');
-        assert.equal(await icon.locator('circle').count(), stateClass === 'online' ? 2 : 1, 'a ring, with a centre dot when online');
-        assert.equal(await icon.locator('line').count(), stateClass === 'offline' ? 1 : 0, 'an offline tile is slashed');
-        for (const ring of await icon.locator('circle[stroke], line').all())
-          assert.equal(await ring.getAttribute('stroke'), 'currentColor', 'the icon follows the tile colour');
-        assert.equal(await icon.locator('circle[fill="currentColor"]').count(), stateClass === 'online' ? 1 : 0, 'the centre dot is filled');
-        const [r,g,b] = await badge.evaluate(el => getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number));
-        if (stateClass === 'online') assert.ok(g > r && g > b, 'online badge is green');
-        if (stateClass === 'offline') assert.ok(r > g && r > b, 'offline badge is red');
-        if (stateClass === 'muted') assert.ok(Math.max(r, g, b) - Math.min(r, g, b) < 16, 'a stopped server keeps a neutral tile');
+      // There is no status column: an offline server names itself in red.
+      const nameInk = id => cell(table, id, '服务器').locator('.status-cell-primary')
+        .evaluate(el => getComputedStyle(el).color.match(/[\d.]+/g).map(Number));
+      for (const [id, offline] of [[10, false], [22, false], [23, true], [24, false]]) {
+        const [r, g, b] = await nameInk(id);
+        if (offline) assert.ok(r > g + 40 && r > b + 40, 'an offline server name is red');
+        else assert.ok(!(r > g + 40 && r > b + 40), 'an online or stopped server keeps its ink');
       }
+      assert.equal(await table.locator('.status-badge').count(), 0, 'the table carries no status tile');
       const fills = new Map();
       for (const [index, readings] of samples.entries()) {
         for (const [offset, metric] of ['CPU','内存','磁盘'].entries()) {
@@ -827,7 +812,7 @@ async function main() {
       await page.setViewportSize({width, height: 844});
       assert.ok(await fits(page), 'the table view overflows the screen');
       assert.equal(await actionHeading.evaluate(el => getComputedStyle(el.querySelector('.cell')).textAlign), 'right');
-      assert.equal((await leftStatus.boundingBox()).width, 56, 'status column is 56px wide');
+      assert.ok((await leftStatus.innerText()).trim().length > 0, 'the server name opens the table');
       assert.equal(await actionHeading.locator('.cell').evaluate(el => getComputedStyle(el).paddingRight), '30px');
       assert.equal(await rightAction.locator('.cell').evaluate(el => getComputedStyle(el).paddingRight), '4px');
       const maxScroll = await scrollFrame.evaluate(wrap => wrap.scrollWidth - wrap.clientWidth);
@@ -856,9 +841,8 @@ async function main() {
         });
         assert.ok(aligned, 'the last action in each wrapped line aligns with the right edge');
         if (width > 800) {
-          const status = await leftStatus.boundingBox();
-          assert.ok(Math.abs(status.x - frame.x) < 2, 'status stays fixed on desktop');
-          assert.ok(Math.abs(name.x - status.x - status.width) < 2, 'server stays fixed immediately after status');
+          const name = await leftStatus.boundingBox();
+          assert.ok(Math.abs(name.x - frame.x) < 2, 'the server name stays fixed on desktop');
         } else if (scroll) assert.ok(name.x < frame.x - 2, 'server names still occupy the left side on mobile');
       }
     }

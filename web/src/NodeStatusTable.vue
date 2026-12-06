@@ -2,11 +2,10 @@
 import { bytes, type StatusNode, type StatusServer } from './api'
 import Icon from './Icon.vue'
 import NodeStatusActions from './NodeStatusActions.vue'
-import NodeStatusBadge from './NodeStatusBadge.vue'
 import NodeStatusCellText from './NodeStatusCellText.vue'
 import NodeStatusFlag from './NodeStatusFlag.vue'
 import NodeUsageMeter from './NodeUsageMeter.vue'
-import { exitIP, sampleBandwidth, shortStamp, stamp, stateText, uptimeText, type StatusRow } from './node-status'
+import { exitIP, sampleBandwidth, shortStamp, stamp, stateClass, uptimeText, type StatusRow } from './node-status'
 
 defineProps<{ node: StatusNode; rows: StatusRow[]; busy: number; now: number; compact: boolean }>()
 const emit = defineEmits<{ terminal: [StatusServer]; weight: [StatusServer]; info: [StatusServer]; upgrade: [StatusServer]; remove: [StatusServer] }>()
@@ -25,14 +24,12 @@ const resources = [
 <template>
   <el-table :data="rows" row-key="server.id" stripe flexible class="status-table"
     :aria-label="`${node.name} 的服务器`" :scrollbar-tabindex="0" empty-text="此节点尚无服务器">
-    <!-- The tile alone carries the state; the header and its title name it.
-         Fifty-six pixels hold the 22px tile and the cell padding, nothing more. -->
-    <el-table-column label="状态" :fixed="compact ? false : 'left'" width="56" align="center">
-      <template #default="{ row }"><NodeStatusBadge :server="row.server" swatch /></template>
-    </el-table-column>
+    <!-- No status column: a server that is offline says so by turning its
+         name red, which the eye finds faster than a separate badge column. -->
     <el-table-column label="服务器" class-name="status-name" :fixed="compact ? false : 'left'" min-width="152">
       <template #default="{ row }">
-        <NodeStatusCellText :data-server-id="row.server.id" :primary="row.title">
+        <NodeStatusCellText :data-server-id="row.server.id" :primary="row.title"
+          :class="{ 'is-offline': stateClass(row.server) === 'offline' }">
           <template #prefix><NodeStatusFlag :code="row.server.country_code" /></template>
           <strong>{{ row.title }}</strong>
         </NodeStatusCellText>
@@ -91,6 +88,15 @@ const resources = [
 .status-table :deep(.status-cell-secondary),
 .status-table :deep(.status-name .status-cell-primary) { color: var(--foreground); }
 .dark .status-table :deep(.status-name .status-cell-primary) { color: #fff; }
+/* An offline server's name is red in both themes; the rest of the row keeps
+   its ordinary ink so the name is what draws the eye. */
+.status-table :deep(.status-name .is-offline .status-cell-primary),
+.status-table :deep(.status-name .is-offline strong) { color: var(--el-color-danger); }
+/* In the dark theme Element Plus mixes its -light-N steps toward black and
+   its -dark-N steps toward white, so the readable (lighter) red here is the
+   -dark-2 step; the plain danger fill is too dim against the row. */
+.dark .status-table :deep(.status-name .is-offline .status-cell-primary),
+.dark .status-table :deep(.status-name .is-offline strong) { color: var(--el-color-danger-dark-2, #f78989); }
 .status-table :deep(.status-cell-first) { column-gap: 6px; }
 /* Element Plus paints a hovered row's fixed columns and its middle cells from
    two different variables, which drift apart in the dark theme. One tone per
