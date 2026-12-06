@@ -116,7 +116,7 @@ async function remove(server: Server) {
         </div>
         <el-table :data="inventory.servers" row-key="id" empty-text="暂无服务器">
           <el-table-column label="服务器" min-width="150"><template #default="{ row }">
-            <strong>{{ row.name }}</strong><small v-if="row.primary" class="subtle"> · 首台</small>
+<strong>{{ row.name }}</strong><small v-if="row.primary" class="subtle"> · 主服务器</small>
             <div v-if="row.hostname && row.hostname !== row.name" class="subtle small">{{ row.hostname }}</div>
           </template></el-table-column>
           <el-table-column :label="node.tunnel_exit_enabled ? '隧道对外地址' : '公网地址'" min-width="150"><template #default="{ row }">
@@ -135,7 +135,7 @@ async function remove(server: Server) {
             <el-button v-if="row.removable" link type="danger" :disabled="pending" @click="remove(row)">删除</el-button>
           </template></el-table-column>
         </el-table>
-        <p class="field-tip">离线超过 1 分钟或已停用的附加服务器可以删除；首台服务器随节点一起删除。</p>
+<p class="field-tip">离线超过 1 分钟或已停用的附加服务器可以删除；主服务器随节点一起删除，也可以由另一台在线服务器接管。</p>
       </template>
       <el-skeleton v-else-if="loading" :rows="3" animated />
       <el-button v-else @click="load">重新加载</el-button>
@@ -153,7 +153,7 @@ async function remove(server: Server) {
         </el-form-item>
         <el-form-item v-if="!editing.primary" label="启用服务器"><el-switch v-model="form.enabled" /></el-form-item>
       </div>
-      <p v-if="editing.primary" class="field-tip">首台服务器沿用节点的名称和地址。<el-button link type="primary" @click="emit('editNode')">编辑节点</el-button></p>
+<p v-if="editing.primary" class="field-tip">主服务器沿用节点的名称和地址。<el-button link type="primary" @click="emit('editNode')">编辑节点</el-button></p>
       <div class="server-form-actions">
         <el-button :disabled="pending" @click="editing = null">返回</el-button>
         <el-button type="primary" native-type="submit" :loading="pending">保存</el-button>

@@ -123,7 +123,7 @@ func (s *Server) saveNodeServer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if serverID == parentID {
-			fail(w, 409, "请从节点管理修改首台服务器的基本设置，权重可单独修改")
+			fail(w, 409, "请从节点管理修改主服务器的基本设置，权重可单独修改")
 			return
 		}
 	}
@@ -438,7 +438,7 @@ func (s *Server) replaceFirstServer(ctx context.Context, tx pgx.Tx, node, actor 
 		return false
 	}
 	if enabled && !offline {
-		fail(w, 409, "首台服务器已启用且在线：请先停用，或等它离线 1 分钟后再删除")
+		fail(w, 409, "主服务器已启用且在线：请先停用，或等它离线 1 分钟后再删除")
 		return false
 	}
 	var successor int64

@@ -24,7 +24,7 @@ const rows = computed(() => {
   return [
     ['服务器名称', s.name],
     ['主机名', s.hostname || '—'],
-    ['所属节点', `${n.name}${s.primary ? '（首台服务器）' : ''}`],
+    ['所属节点', `${n.name}${s.primary ? '（主服务器）' : ''}`],
     ['服务器 ID', String(s.id)],
     ['状态', stateText(s)],
     ...(n.tunnel_exit_enabled ? [['转发权重', s.weight === 0 ? '0（不参与隧道转发）' : String(s.weight)]] : []),

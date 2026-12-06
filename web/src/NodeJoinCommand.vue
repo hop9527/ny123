@@ -76,7 +76,7 @@ async function reset() {
       <p v-if="hostInvalid" class="field-tip danger">连接地址须为域名或 IP，不含协议和端口。</p>
       <el-input :model-value="command" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" readonly class="install-command" aria-label="对接命令内容" />
       <div class="join-command-actions">
-        <span class="field-tip">{{ answer.existing_node ? '新服务器运行后作为附加服务器加入本节点。' : '首台服务器尚未接入：第一台运行此命令的服务器将成为首台服务器。' }}</span>
+        <span class="field-tip">{{ answer.existing_node ? '新服务器运行后作为附加服务器加入本节点。' : '主服务器尚未接入：第一台运行此命令的服务器将成为主服务器。' }}</span>
         <el-button type="primary" :disabled="hostInvalid" @click="copy">复制命令</el-button>
       </div>
       <p class="field-tip">已用单独密钥安装的服务器请用「更新」升级，不要改用此命令重装，否则会作为新服务器加入。</p>

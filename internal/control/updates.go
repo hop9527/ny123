@@ -59,10 +59,10 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	var version string
-	var supported, online bool
-	var protocol int
-	err = tx.QueryRow(r.Context(), "SELECT agent_version,update_supported,protocol_version,COALESCE(last_seen>now()-interval '12 seconds',false) FROM nodes WHERE id=$1 FOR UPDATE", id).Scan(&version, &supported, &protocol, &online)
+	// The node row lock serializes concurrent requests for the same node: a
+	// second request sees the task queued by the first and is refused below.
+	var exists bool
+	err = tx.QueryRow(r.Context(), "SELECT true FROM nodes WHERE id=$1 AND parent_node_id IS NULL FOR UPDATE", id).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(w, 404, "节点不存在")
 		return
@@ -71,33 +71,70 @@ func (s *Server) updateNode(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
-	if !online {
-		fail(w, 409, "节点离线，请上线后更新")
-		return
-	}
-	if !supported || protocol < int(pb.SourceUpdateProtocol) || !release.ValidCommit(version) {
-		fail(w, 409, "此节点需先在节点服务器执行一次接入源码更新命令")
-		return
-	}
-	if !release.Newer(in.Version, version) {
-		fail(w, 409, "节点已经是该版本或更新版本")
-		return
-	}
-	var generation int64
-	err = tx.QueryRow(r.Context(), `INSERT INTO node_updates(node_id,version) VALUES($1,$2) ON CONFLICT(node_id) DO UPDATE SET generation=node_updates.generation+1,version=$2,state='queued',error='',requested_at=now(),updated_at=now() WHERE node_updates.state NOT IN ('queued','running') OR (node_updates.state='running' AND node_updates.updated_at<now()-interval '15 minutes') RETURNING generation`, id, in.Version).Scan(&generation)
-	if errors.Is(err, pgx.ErrNoRows) {
-		fail(w, 409, "节点已有更新任务，请等待完成")
-		return
-	}
+	// Every server of the node is updated, not only the one holding the node
+	// row: a node is one logical host made of several machines.
+	var bound, online, eligible, onboarding int
+	err = tx.QueryRow(r.Context(), `SELECT
+	 count(*) FILTER (WHERE s.instance_id<>'' OR s.last_seen IS NOT NULL),
+	 count(*) FILTER (WHERE COALESCE(s.last_seen>now()-interval '12 seconds',false)),
+	 count(*) FILTER (WHERE s.enabled AND s.update_supported AND s.protocol_version>=$2 AND s.agent_version ~ '^[0-9a-f]{40}$' AND s.agent_version<>$3),
+	 count(*) FILTER (WHERE (s.instance_id<>'' OR s.last_seen IS NOT NULL) AND (NOT s.update_supported OR s.protocol_version<$2 OR s.agent_version !~ '^[0-9a-f]{40}$'))
+	 FROM nodes s WHERE COALESCE(s.parent_node_id,s.id)=$1`, id, pb.SourceUpdateProtocol, in.Version).Scan(&bound, &online, &eligible, &onboarding)
 	if err != nil {
 		s.dbError(w, err)
+		return
+	}
+	if bound == 0 {
+		fail(w, 409, "节点下没有已接入的服务器，请先让服务器上线")
+		return
+	}
+	if online == 0 {
+		fail(w, 409, "节点当前离线，请让服务器上线后再更新")
+		return
+	}
+	if eligible == 0 {
+		if onboarding > 0 {
+			fail(w, 409, "此节点需先在节点服务器执行一次接入源码更新命令")
+			return
+		}
+		fail(w, 409, "节点下的服务器已经是该版本或更新版本")
+		return
+	}
+	var generation, queued int64
+	rows, err := tx.Query(r.Context(), `INSERT INTO node_updates(node_id,version)
+	 SELECT s.id,$2 FROM nodes s WHERE COALESCE(s.parent_node_id,s.id)=$1 AND s.enabled AND s.update_supported
+	  AND s.protocol_version>=$3 AND s.agent_version ~ '^[0-9a-f]{40}$' AND s.agent_version<>$2
+	 ON CONFLICT(node_id) DO UPDATE SET generation=node_updates.generation+1,version=EXCLUDED.version,state='queued',error='',requested_at=now(),updated_at=now()
+	 WHERE node_updates.state NOT IN ('queued','running') OR (node_updates.state='running' AND node_updates.updated_at<now()-interval '15 minutes')
+	 RETURNING generation`, id, in.Version, pb.SourceUpdateProtocol)
+	if err != nil {
+		s.dbError(w, err)
+		return
+	}
+	for rows.Next() {
+		var queuedGeneration int64
+		if err = rows.Scan(&queuedGeneration); err != nil {
+			rows.Close()
+			s.dbError(w, err)
+			return
+		}
+		generation = queuedGeneration
+		queued++
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		s.dbError(w, err)
+		return
+	}
+	if queued == 0 {
+		fail(w, 409, "节点已有更新任务，请等待完成")
 		return
 	}
 	if err = tx.Commit(r.Context()); err != nil {
 		s.dbError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"generation": generation, "version": in.Version, "state": "queued"})
+	writeJSON(w, 200, map[string]any{"generation": generation, "version": in.Version, "state": "queued", "servers": queued})
 }
 
 // QueueNodeUpdates runs after a healthy deployment has published the agent binaries.
