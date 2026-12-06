@@ -87,13 +87,21 @@ const resources = [
 <style scoped>
 .status-table { width: 100%; font-variant-numeric: tabular-nums; }
 .status-table strong { font-weight: 600; }
+/* Every value reads as secondary text; the server name is the only dark one.
+   Progress bar fills keep their own colours so a high load still stands out. */
+.status-table :deep(.status-cell-primary),
+.status-table :deep(.status-cell-secondary),
+.status-table .rate-value { color: var(--muted-foreground); }
+.status-table .rate-direction { color: var(--muted-foreground); }
+.status-table :deep(.status-name .status-cell-primary) { color: var(--foreground); }
+.dark .status-table :deep(.status-name .status-cell-primary) { color: #fff; }
 .status-table :deep(.status-name .status-cell-first) { column-gap: 6px; }
 .status-table :deep(.el-table__row) { --el-table-row-hover-bg-color: var(--el-table-tr-bg-color); }
 .status-table :deep(.el-table__row--striped) { --el-table-row-hover-bg-color: var(--el-fill-color-lighter); }
 .status-rate { display: flex; align-items: center; gap: 6px; line-height: 20px; text-align: left; }
 .rate-direction { display: inline-flex; flex: none; color: var(--el-text-color-regular); }
 .rate-direction .ui-icon { flex: none; width: 12px; height: 12px; stroke-width: 2; }
-.rate-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-primary); }
+.rate-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-table :deep(.status-action-cell .cell) { padding-inline: 4px; }
 .status-table :deep(th.status-action-cell .cell) { padding-right: 30px; }
 .status-table :deep(.status-action-cell.is-first-column) { border-inline-start: 0; }

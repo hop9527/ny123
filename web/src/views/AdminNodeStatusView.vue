@@ -4,7 +4,6 @@ import { ElMessage } from 'element-plus'
 import type { StatusNode, StatusServer } from '../api'
 import Icon from '../Icon.vue'
 import PageContent from '../PageContent.vue'
-import PageHeader from '../PageHeader.vue'
 import NodeStatusCard from '../NodeStatusCard.vue'
 import NodeStatusTable from '../NodeStatusTable.vue'
 import NodeTerminalDialog from '../NodeTerminalDialog.vue'
@@ -173,7 +172,6 @@ function clearAll() {
 <template>
   <PageContent :loading="!loaded && !error" :error="error">
     <div class="status-page">
-      <PageHeader title="节点状态" />
       <header class="status-toolbar">
         <div class="status-heading">
           <!-- <h1>节点状态</h1> -->
