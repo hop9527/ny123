@@ -107,6 +107,11 @@ type Engine struct {
 	identity agentIdentity
 	// Web terminal sessions relayed to the root terminal helper.
 	terminals terminalRelays
+
+	// Rule diagnostics: the revision the running configuration came from, and
+	// the single-run guard for the panel's Ping requests.
+	diagnosticRevision int64
+	diagnosticRunning  atomic.Bool
 }
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, BufferSize); return &b }}
@@ -192,6 +197,9 @@ func (e *Engine) apply(c *pb.ControlMessage) error {
 	if err := e.configureUpdate(c.Update); err != nil {
 		return err
 	}
+	// A diagnosis belongs to one configuration snapshot; a revision that fails
+	// to apply keeps the previous one, so its tasks are refused.
+	e.diagnosticRevision = 0
 	if err := validateMuxControl(c); err != nil {
 		return err
 	}
@@ -360,6 +368,7 @@ func (e *Engine) apply(c *pb.ControlMessage) error {
 	if !slices.ContainsFunc(errs, func(message string) bool { return !scopedSyncError(message) }) {
 		e.revision = c.Revision
 	}
+	e.diagnosticRevision = c.Revision
 	return nil
 }
 

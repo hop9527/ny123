@@ -1,7 +1,12 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 45
+const CurrentVersion int32 = 46
+
+// RuleDiagnosticVersion agents run the panel's rule Ping diagnostics
+// (ControlMessage.rule_diagnostic, AgentMessage.rule_diagnostic) and report
+// ICMP replies with byte counts and TTL.
+const RuleDiagnosticVersion int32 = 46
 
 // UDPOverTCPVersion exits accept NodeConfig.udp_over_tcp and carry a UDP
 // target through a TCP bridge instead of native datagrams, so a throttled

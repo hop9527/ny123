@@ -132,6 +132,8 @@ func storedConfig(c *pb.ControlMessage) ([]byte, error) {
 	saved.StateRestore = nil
 	saved.AcknowledgedUsage = nil
 	saved.ForgetRuleUsage = nil
+	// A diagnosis is one-off work for the session that carried it.
+	saved.RuleDiagnostic = nil
 	// One-time terminal tickets and an enrolment credential belong to the
 	// exchange that carried them.
 	saved.TerminalRequests = nil

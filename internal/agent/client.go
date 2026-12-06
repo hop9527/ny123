@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	pb "github.com/nekopass/nekopass/internal/protocol"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -208,6 +209,8 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, token stri
 	exchanged := false
 	var applyError, invalidEndpoint, probing string
 	probes := make(chan probeResult, 1)
+	// A finished rule diagnosis rides on the next report.
+	diagnostics := make(chan *pb.RuleDiagnosticResult, 1)
 	for {
 		select {
 		case result := <-probes:
@@ -228,6 +231,10 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, token stri
 		report, err := e.reportUsage(releaseIdle)
 		if err != nil {
 			return exchanged, err
+		}
+		select {
+		case report.RuleDiagnostic = <-diagnostics:
+		default:
 		}
 		// The administrator learns at once why a terminal cannot open.
 		report.TerminalFailures = e.terminals.takeFailures()
@@ -276,6 +283,9 @@ func runSession(ctx context.Context, e *Engine, stream controlStream, token stri
 		// Terminal sessions outlive this control session: they end with the
 		// Agent, not with a reconnect.
 		e.startTerminals(ctx, config.TerminalRequests, token)
+		if task := config.RuleDiagnostic; task != nil {
+			e.startRuleDiagnostic(ctx, task, endpoints.current, diagnostics)
+		}
 		if endpoint := config.ControlEndpoint; endpoint != "" && endpoint != invalidEndpoint && endpoint != probing {
 			if err := validControlEndpoint(endpoint); err != nil {
 				slog.Warn("ignoring invalid control endpoint advertised by the panel", "endpoint", endpoint, "error", err)

@@ -44,6 +44,60 @@ message AgentMessage {
   // Terminal requests this Agent could not carry, with the reason for the
   // administrator; each is reported once.
   repeated TerminalFailure terminal_failures = 22;
+  // Answer to ControlMessage.rule_diagnostic, sent in a later report.
+  RuleDiagnosticResult rule_diagnostic = 23;
+}
+
+// One rule diagnosis started by an administrator or the rule's owner.
+message RuleDiagnosticTask {
+  // Random id the panel uses to match the answer and drop stale ones.
+  string id = 1;
+  int64 rule_id = 2;
+  int64 user_id = 3;
+  // The server expected to serve this rule; target_only probes skip it.
+  int64 ingress_node_id = 4;
+  int64 revision = 5;
+  string target = 6;
+  // Set when the exit node, not the ingress, must run the Ping.
+  bool target_only = 7;
+  // Hosts and resolved addresses diagnostics must never probe.
+  repeated string protected_hosts = 8;
+}
+
+enum DiagnosticStatus {
+  DIAGNOSTIC_SKIPPED = 0;
+  DIAGNOSTIC_OK = 1;
+  DIAGNOSTIC_NOT_LISTENING = 2;
+  DIAGNOSTIC_CHANGED = 3;
+  DIAGNOSTIC_UNAVAILABLE = 4;
+  DIAGNOSTIC_TIMEOUT = 5;
+  DIAGNOSTIC_POLICY = 6;
+  DIAGNOSTIC_DNS = 7;
+  reserved 8, 9;
+  DIAGNOSTIC_OLD_AGENT = 10;
+  DIAGNOSTIC_BUSY = 11;
+  DIAGNOSTIC_PING_UNAVAILABLE = 12;
+}
+
+message DiagnosticPingReply {
+  bool received = 1;
+  int32 elapsed_ms = 2;
+  int32 hop_limit = 3;
+  int32 bytes = 4;
+}
+
+message DiagnosticCheck {
+  DiagnosticStatus status = 1;
+  reserved 2;
+  repeated DiagnosticPingReply ping_replies = 3;
+}
+
+message RuleDiagnosticResult {
+  string id = 1;
+  DiagnosticCheck ingress = 2;
+  DiagnosticCheck tunnel = 3;
+  DiagnosticCheck target = 4;
+  int64 egress_node_id = 5;
 }
 message PublicIPStatus {
  string ipv4 = 1;
@@ -165,6 +219,8 @@ message ControlMessage {
   // administrator deleted) must not be reported for it, so an Agent holding
   // such state archives it and restores from the panel.
   bool fresh_server = 14;
+  // Work for this server's Agent: probe a rule the panel asked about.
+  RuleDiagnosticTask rule_diagnostic = 15;
 }
 
 message TerminalFailure {
