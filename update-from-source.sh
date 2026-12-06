@@ -5,11 +5,14 @@ umask 077
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 help_text() {
   cat <<'HELP'
-用法：sudo bash update-from-source.sh [--check | --build-only] [--repo-dir DIR]
+用法：sudo bash update-from-source.sh [--check | --build-only] [--repo-dir DIR] [--rebuild] [--verbose]
 默认检出为脚本同级的 ny123/，跟踪 hop9527/ny123 的 main 分支。
 --check       读取站点的 /version.json，对比已安装版本和已发布版本。
 --build-only  构建并校验二进制及前端，保存在 /var/lib/ny123-source/builds/，不切换服务。
+--rebuild     丢弃该提交已有的构建缓存，强制重新编译。
+--verbose     逐步打印执行的每条命令，用于排查卡住或静默退出的情况。
 默认操作会快进检出并更新 nekopass 服务。数据库备份保存在 /var/backups/ny123-source/。
+每一步都会打印阶段提示，包括“已有构建复用”“线上已是最新”这类无需动作的情况。
 HELP
 }
 dir=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -19,10 +22,14 @@ original_args=("$@")
 repo=$dir/ny123
 if [[ ! -d "$repo/.git" && -d "$dir/.git" ]]; then repo=$dir; fi
 mode=deploy
+rebuild=0
+verbose=0
 while (($#)); do
   case "$1" in
     --check|--build-only) [[ $mode == deploy ]] || die '只能选择一种模式'; mode=${1#--}; shift ;;
     --repo-dir) [[ $# -ge 2 && -n $2 ]] || die '--repo-dir 缺少目录'; repo=$2; shift 2 ;;
+    --rebuild) rebuild=1; shift ;;
+    --verbose|-v) verbose=1; shift ;;
     -h|--help) help_text; exit 0 ;;
     *) die '未知参数，使用 --help 查看用法' ;;
   esac
@@ -83,6 +90,12 @@ if (not stat.S_ISREG(entry.st_mode) or s.st_uid != 0 or s.st_nlink != 1
     sys.exit('更新锁文件与已打开的描述符不匹配')
 PY
 flock -n 8 || die '另一次面板更新正在运行'
+if ((verbose)); then
+  # Trace every command so a silent stop is still explainable afterwards.
+  PS4='+ [${SECONDS}s] '
+  set -x
+  printf '调试模式已开启，逐行打印命令\n'
+fi
 origin=$(git_cmd remote get-url origin)
 case "$origin" in
   https://github.com/hop9527/ny123|https://github.com/hop9527/ny123.git|git@github.com:hop9527/ny123.git|ssh://git@github.com/hop9527/ny123.git) ;;
@@ -128,11 +141,19 @@ PY
     chmod 0700 "$replacement"
     mv -T -- "$replacement" "$entry"
     trap - EXIT
+    printf '更新脚本已随仓库刷新，用新脚本重新执行\n'
     exec /bin/bash "$entry" "${original_args[@]}"
   fi
 fi
 release=$state/builds/$commit
-if [[ ! -f "$release/SHA256SUMS" ]]; then
+if ((rebuild)) && [[ $commit =~ ^[0-9a-f]{40}$ && -d $release ]]; then
+  printf '按 --rebuild 要求丢弃 %s 的旧构建\n' "$commit"
+  rm -rf -- "${state:?}/builds/${commit:?}"
+fi
+if [[ -f "$release/SHA256SUMS" ]]; then
+  printf '复用已构建的产物 %s\n' "$release"
+else
+  printf '开始构建 %s\n' "$commit"
   if ! id ny123-build >/dev/null 2>&1; then
     useradd --system --user-group --home-dir /var/cache/ny123-build --no-create-home --shell /usr/sbin/nologin ny123-build
   fi
@@ -203,7 +224,9 @@ PY
   mv -T -- "$staged" "$release"
   cleanup
   trap - EXIT
+  printf '构建完成 %s\n' "$release"
 fi
+printf '校验构建产物清单\n'
 (cd "$release" && sha256sum -c --quiet SHA256SUMS)
 printf '已验证源码构建产物 %s\n' "$release"
 [[ $mode != build-only ]] || exit 0
@@ -223,6 +246,7 @@ python3 -I "$bridge" --verify-assets "$release/web" "$commit"
 python3 -I "$bridge" --prepare
 
 # Installation layout and addresses come from the live unit. Keep DSNs out of argv.
+printf '备份数据库与前端，随后切换到 %s\n' "$commit"
 python3 - "$release" "$state" "$commit" <<'PY'
 import ctypes
 import hashlib
@@ -384,7 +408,7 @@ def files_match():
     return all((web/p).is_file() and digest(web/p)==digest(release/'web'/p) for p in wanted)
 if files_match() and healthy(http, new_hash):
     save(state/'deployed.commit', commit+'\n')
-    print('线上程序、前端和健康检查均已核对，已同步提交记录。')
+    print(f'线上已是 {commit}，程序、前端与健康检查均一致，无需切换。')
     sys.exit(0)
 if not healthy(http,digest(binary)): sys.exit('切换前的线上健康检查未通过')
 backups.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -472,6 +496,7 @@ print(f'更新完成，提交 {commit}，运行程序 SHA-256 {new_hash}，回�
 PY
 # Switch channels and queue compatible nodes after the deployment is durable.
 # Rerun the script to finish a previous activation or enqueue failure.
+printf '同步站点版本信息并安装命令行工具\n'
 python3 -I "$bridge" --publish-version "$dir" /opt/nekopass/web "$commit"
 python3 -I "$bridge" --install "$entry" "$repo"
 install_git_file /usr/local/bin/nekopassctl scripts/nekopassctl.sh 0755

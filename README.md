@@ -63,7 +63,12 @@ wget -O install-from-source.sh https://raw.githubusercontent.com/hop9527/ny123/m
 sudo bash ./update-from-source.sh --check       # 比较站点已发布版本与本机版本
 sudo bash ./update-from-source.sh --build-only  # 构建并校验，服务继续运行
 sudo bash ./update-from-source.sh               # 部署更新
+sudo bash ./update-from-source.sh --verbose     # 逐条打印执行的命令，排查卡住或提前退出
+sudo bash ./update-from-source.sh --rebuild     # 忽略该提交的构建缓存，强制重新编译
 ```
+
+脚本会为每个阶段打印一行提示，包括“复用已构建的产物”“线上已是 <提交>，无需切换”这类没有实际动作的情况；如果执行完只看到几行就结束，那通常意味着已经是最新版本。想看每一条命令用 `--verbose`，构建缓存可疑时用 `--rebuild`。
+
 
 系统设置和节点管理通过[站点版本文件](https://ny333.fluxapi.pro/version.json)检查已发布的完整 Git 提交 SHA。发布服务器运行上述部署命令后，会构建面板、网页及两种架构的节点程序，备份数据库和程序，再切换服务。健康检查成功后，脚本在站点目录生成 `version.json`，再为已接入源码更新的启用节点安排升级。备份位于 `/var/backups/ny123-source/`。
 
