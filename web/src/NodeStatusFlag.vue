@@ -24,5 +24,5 @@ const flag = computed(() => {
 </template>
 
 <style scoped>
-.status-country-flag { display: block; width: 18px; height: auto; flex: none; border-radius: 2px; }
+.status-country-flag { display: block; width: 28px; height: auto; flex: none; border-radius: 2px; }
 </style>
