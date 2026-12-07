@@ -50,6 +50,7 @@ make_installer() {
   local root=$1 out=$2
   mkdir -p "$(dirname "$out")"
   sed -e "s|/etc/systemd/system|$root/etc/systemd/system|g" \
+      -e "s|CONFIG_DIR=\"/etc/|CONFIG_DIR=\"$root/etc/|g" \
       -e "s|/etc/nekopass|$root/etc/nekopass|g" \
       -e "s|/var/lib/|$root/var/lib/|g" \
       -e "s|/usr/local/bin|$root/usr/local/bin|g" \

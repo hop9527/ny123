@@ -128,13 +128,19 @@ class AgentDistributionTests(unittest.TestCase):
         real_path = pathlib.Path
         with tempfile.TemporaryDirectory() as temp:
             root = real_path(temp).resolve()
-            base = root / 'nekopass-agent'
+            # The original installer kept the default service in /opt/nekopass.
+            base = root / 'nekopass'
             binary = base / 'bin' / 'nekopass-agent'
             binary.parent.mkdir(parents=True)
             binary.write_bytes(b'previous')
 
             def fake_path(value):
-                return root if os.fspath(value) == '/opt' else real_path(value)
+                text = os.fspath(value)
+                if text == '/opt':
+                    return root
+                if text.startswith('/opt/'):
+                    return root / text[len('/opt/'):]
+                return real_path(value)
 
             def prepare(_base, _version, _arch, destination, _stage, _account, _cafile):
                 destination.write_bytes(b'new')
@@ -163,7 +169,12 @@ class AgentDistributionTests(unittest.TestCase):
             binary.write_bytes(b'previous')
 
             def fake_path(value):
-                return root if os.fspath(value) == '/opt' else real_path(value)
+                text = os.fspath(value)
+                if text == '/opt':
+                    return root
+                if text.startswith('/opt/'):
+                    return root / text[len('/opt/'):]
+                return real_path(value)
 
             def prepare(_base, _version, _arch, destination, _stage, _account, _cafile):
                 destination.write_bytes(b'new')
