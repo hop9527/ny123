@@ -220,6 +220,24 @@ fi
 # never be pointed at another installation's binary.
 LEGACY_CANDIDATES=("$LEGACY_BIN")
 ENV_FILE="$CONFIG_DIR/agent.env"; STATE_DIR="/var/lib/$SERVICE"; UNIT="/etc/systemd/system/$SERVICE.service"
+# The web terminal helper is a second unit that starts the same binary with
+# -terminal-helper. Every path that moves the executable must rewrite it too,
+# or terminals on an upgraded or relocated node die with 203/EXEC.
+TERMINAL_SOCKET_UNIT="/etc/systemd/system/$SERVICE-terminal.socket"
+TERMINAL_SERVICE_UNIT="/etc/systemd/system/$SERVICE-terminal@.service"
+TERMINAL_KEY="$CONFIG_DIR/terminal.pub"
+# terminal_unit_exec is the ExecStart line the helper template must carry for
+# the given binary; it is what a relocation or an upgrade writes back.
+terminal_unit_exec() { printf 'ExecStart=%s -terminal-helper -service %s -terminal-key %s' "$1" "$SERVICE" "$TERMINAL_KEY"; }
+# point_terminal_unit BIN rewrites the helper template to BIN when it exists.
+# Returns 0 when there was nothing to change.
+point_terminal_unit() {
+ local bin=$1 line
+ [[ -f $TERMINAL_SERVICE_UNIT ]] || return 0
+ line=$(terminal_unit_exec "$bin")
+ if grep -qxF "$line" "$TERMINAL_SERVICE_UNIT"; then return 0; fi
+ sed -i "s|^ExecStart=.*|$line|" "$TERMINAL_SERVICE_UNIT"
+}
 UPDATER="$(dirname "$BIN")/nekopass-update"
 SOURCE_FILE="$CONFIG_DIR/ny123-agent-source"
 if [[ -n $SOURCE_COMMIT ]]; then UPDATER="$(dirname "$BIN")/ny123-agent-update"; fi
@@ -351,11 +369,15 @@ if ((RELOCATE)); then
  if systemctl is-active --quiet "$SERVICE"; then WAS_ACTIVE=1; fi
  cp -p "$UNIT" "$WORK/relocate-unit"
  if [[ -f $UPDATE_UNIT ]]; then cp -p "$UPDATE_UNIT" "$WORK/relocate-update-unit"; fi
+ # The terminal helper starts the same binary; moving the executable without
+ # rewriting its template leaves every later terminal dying with 203/EXEC.
+ if [[ -f $TERMINAL_SERVICE_UNIT ]]; then cp -p "$TERMINAL_SERVICE_UNIT" "$WORK/relocate-terminal-unit"; fi
  relocate_rollback() {
   systemctl stop "$SERVICE" >/dev/null 2>&1 || true
   rm -f -- "$BIN"
   cp -p "$WORK/relocate-unit" "$UNIT"
   if [[ -f "$WORK/relocate-update-unit" ]]; then cp -p "$WORK/relocate-update-unit" "$UPDATE_UNIT"; fi
+  if [[ -f "$WORK/relocate-terminal-unit" ]]; then cp -p "$WORK/relocate-terminal-unit" "$TERMINAL_SERVICE_UNIT"; fi
   systemctl daemon-reload >/dev/null 2>&1 || true
   if ((WAS_ACTIVE)); then systemctl start "$SERVICE" >/dev/null 2>&1 || true; fi
   CHANGED=0
@@ -371,6 +393,7 @@ if ((RELOCATE)); then
  if ((ok)) && [[ -f $UPDATE_UNIT ]]; then
   sed -i -e "s|^ExecStart=.*|ExecStart=$UPDATER --service $SERVICE --request|" -e "s|^ReadWritePaths=.*|ReadWritePaths=$INSTALL_ROOT $STATE_DIR /run/lock|" "$UPDATE_UNIT" || ok=0
  fi
+ if ((ok)) && ! point_terminal_unit "$BIN"; then ok=0; fi
  if ((ok)) && systemctl daemon-reload; then :; else ok=0; fi
  if ((ok)) && ((!NO_START)); then
   if systemctl start "$SERVICE"; then
@@ -556,6 +579,9 @@ install -m 755 "$WORK/agent" "$BIN"
 if [[ -f $UNIT ]] && ! grep -q "^ExecStart=$BIN " "$UNIT"; then
  sed -i "s|^ExecStart=.*|ExecStart=$BIN -state $STATE_DIR/state.db|" "$UNIT"
 fi
+# Same binary, second unit: an upgrade that changes the path must carry the
+# terminal helper along or every terminal dies with 203/EXEC.
+point_terminal_unit "$BIN" || log 'Warning: could not update the web terminal helper unit.'
 if ((!UPGRADE_EXISTING)); then
 {
  printf 'NEKOPASS_SERVER=%s\nNEKOPASS_NODE_TOKEN=%s\n' "$SERVER" "$TOKEN"
@@ -673,9 +699,8 @@ fi
 # unprivileged. The Agent's sandbox (ProtectSystem=strict) mounts /run
 # read-only, which does not prevent connecting to a socket; the socket's
 # group gives the Agent access. Everything here only warns on failure.
-TERMINAL_SOCKET_UNIT="/etc/systemd/system/$SERVICE-terminal.socket"
-TERMINAL_SERVICE_UNIT="/etc/systemd/system/$SERVICE-terminal@.service"
-TERMINAL_KEY="$CONFIG_DIR/terminal.pub"
+# The unit paths and TERMINAL_KEY are defined with the other paths above, so
+# a relocation or upgrade can rewrite them before this block runs.
 terminal_panel_url() {
  # The panel that issues tickets: a WebSocket control endpoint (installed
  # with the panel URL), else the panel's own download base, else --panel-url.

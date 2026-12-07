@@ -85,6 +85,20 @@ User=$svc
 ExecStart=$exec_path -state $r/var/lib/$svc/state.db
 Restart=on-failure
 UNIT
+  cat > "$r/etc/systemd/system/$svc-terminal@.service" <<UNIT
+[Unit]
+Description=Nekopass web terminal session ($svc)
+CollectMode=inactive-or-failed
+
+[Service]
+User=root
+ExecStart=$legacy/bin/nekopass-agent -terminal-helper -service $svc -terminal-key $cfg/terminal.pub
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+KillMode=control-group
+RuntimeMaxSec=12h 5min
+UNIT
   cat > "$r/etc/systemd/system/$svc-update.service" <<UNIT
 [Unit]
 Description=Nekopass Agent release updater
@@ -122,6 +136,8 @@ expect_line "$root/etc/systemd/system/nekopass-agent-update.service" \
   "ExecStart=$root/opt/fastn3/bin/nekopass-update --service nekopass-agent --request" 'update unit ExecStart not updated'
 expect_line "$root/etc/systemd/system/nekopass-agent-update.service" \
   "ReadWritePaths=$root/opt/fastn3 $root/var/lib/nekopass-agent $root/run/lock" 'update unit ReadWritePaths not updated'
+expect_line "$root/etc/systemd/system/nekopass-agent-terminal@.service" \
+  "ExecStart=$root/opt/fastn3/bin/fastn3 -terminal-helper -service nekopass-agent -terminal-key $root/etc/nekopass/terminal.pub" 'terminal helper ExecStart not updated'
 echo 'PASS /opt/nekopass/bin/nekopass-agent is found, copied and both units are rewritten'
 
 echo '=== case 2: a second run is a no-op ==='
@@ -137,6 +153,8 @@ run_relocate "$root2" nekopass-agent-hk || fail 'relocation failed for a named i
 [[ -f $root2/opt/fastn3-hk/bin/fastn3 ]] || fail 'fastn3-hk binary missing'
 expect_line "$root2/etc/systemd/system/nekopass-agent-hk.service" \
   "ExecStart=$root2/opt/fastn3-hk/bin/fastn3 -state $root2/var/lib/nekopass-agent-hk/state.db" 'named unit ExecStart not updated'
+expect_line "$root2/etc/systemd/system/nekopass-agent-hk-terminal@.service" \
+  "ExecStart=$root2/opt/fastn3-hk/bin/fastn3 -terminal-helper -service nekopass-agent-hk -terminal-key $root2/etc/nekopass-agent-hk/terminal.pub" 'named terminal helper ExecStart not updated'
 echo 'PASS a named instance relocates to /opt/fastn3-<suffix>'
 
 echo '=== case 4: the unit points at a custom historical path ==='
@@ -165,5 +183,7 @@ expect_line "$root4/etc/systemd/system/nekopass-agent.service" \
   "ExecStart=$root4/opt/nekopass/bin/nekopass-agent -state $root4/var/lib/nekopass-agent/state.db" 'unit not rolled back'
 expect_line "$root4/etc/systemd/system/nekopass-agent-update.service" \
   "ExecStart=$root4/opt/nekopass/bin/nekopass-update --service nekopass-agent --request" 'update unit not rolled back'
+expect_line "$root4/etc/systemd/system/nekopass-agent-terminal@.service" \
+  "ExecStart=$root4/opt/nekopass/bin/nekopass-agent -terminal-helper -service nekopass-agent -terminal-key $root4/etc/nekopass/terminal.pub" 'terminal helper unit not rolled back'
 echo 'PASS failure restores both units and removes the new binary'
 echo 'ALL RELOCATION CHECKS PASSED'
