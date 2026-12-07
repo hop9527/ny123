@@ -36,6 +36,7 @@ class UpdaterTests(unittest.TestCase):
     self.assertNotIn('--request',unit)
     self.assertTrue((root/'var/lib/nekopass/panel-update-ready').exists())
     run.assert_any_call(['systemctl','enable','--now','nekopass-update.path'])
+ @unittest.skipIf(sys.platform=='win32','Linux lock and O_NONBLOCK flags')
  def test_normal_panel_update_prepares_integration_automatically(self):
   with tempfile.TemporaryDirectory() as temp:
    lock=pathlib.Path(temp)/'lock';real_open=pathlib.Path.open
@@ -55,6 +56,7 @@ class UpdaterTests(unittest.TestCase):
    finally:updater.os.umask(mask)
    self.assertEqual((stage/'bin').stat().st_mode&0o777,0o755)
    self.assertEqual((stage/'bin/nekopass').stat().st_mode&0o777,0o755)
+ @unittest.skipIf(sys.platform=='win32','Linux lock and O_NONBLOCK flags')
  def test_panel_request_can_use_existing_helper(self):
   # No system changes: exercise main() request handling with the updater mocked.
   request={'generation':1,'version':'v0.13.1'}
@@ -126,6 +128,25 @@ class UpdaterTests(unittest.TestCase):
     commands.assert_any_call(['systemctl','start','nekopass'])
     self.assertFalse(pending.exists());self.assertEqual((base/'web/index.html').read_text(),'new')
     self.assertEqual(binary.read_bytes(),b'\x7fELFnew')
+ def test_agent_layout_prefers_fastn3_then_falls_back(self):
+  original_path=pathlib.Path
+  with tempfile.TemporaryDirectory() as temp:
+   root=original_path(temp).resolve()
+   def paths(value):
+    value=str(value)
+    if value=='/opt' or value.startswith('/opt/'):return root/value.lstrip('/')
+    return original_path(value)
+   with patch.object(updater.pathlib,'Path',paths):
+    legacy=root/'opt/nekopass-agent/bin/nekopass-agent'
+    legacy.parent.mkdir(parents=True);legacy.write_bytes(b'x')
+    self.assertEqual(updater.agent_layout('nekopass-agent'),(root/'opt/nekopass-agent',legacy))
+    fastn3=root/'opt/fastn3/bin/fastn3'
+    fastn3.parent.mkdir(parents=True);fastn3.write_bytes(b'x')
+    self.assertEqual(updater.agent_layout('nekopass-agent'),(root/'opt/fastn3',fastn3))
+    named=root/'opt/fastn3-hk/bin/fastn3'
+    named.parent.mkdir(parents=True);named.write_bytes(b'x')
+    self.assertEqual(updater.agent_layout('nekopass-agent-hk'),(root/'opt/fastn3-hk',named))
+    with self.assertRaises(ValueError):updater.agent_layout('nekopass-agent-missing')
  @unittest.skipIf(sys.platform=='win32','Linux request flags')
  def test_request_schema_and_symlink(self):
   with tempfile.TemporaryDirectory() as temp:

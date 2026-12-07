@@ -71,6 +71,24 @@ bash <(curl -fsSL 'https://面板域名/install.sh') --upgrade-existing -u 'http
 
 连接配置位于 `/etc/nekopass/agent.env`，运行状态位于 `/var/lib/nekopass-agent/state.db`。同一节点下的服务器各自保留安装身份和运行状态。
 
+## 进程名与安装目录（fastn3）
+
+节点程序的安装路径为 `/opt/fastn3/bin/fastn3`（命名实例为 `/opt/fastn3-<后缀>/bin/fastn3`）。进程名取自程序文件名，因此 `ps`、`top`、`htop` 显示为 `fastn3`。systemd 服务名、运行用户、配置目录、状态目录和网页终端 socket 仍沿用 `nekopass-agent`，更新分发中下载的文件名也保持 `nekopass-agent-linux-*`。
+
+旧节点（程序在 `/opt/nekopass/bin/nekopass-agent`）执行一次迁移命令即可换到新路径，服务名、配置、状态和计费数据都不变；迁移失败会自动还原旧单元并重启原程序：
+
+```bash
+bash <(curl -fsSL 'https://面板域名/install.sh') --relocate
+```
+
+迁移会短暂重启节点（约 2 秒），重启后面板显示重新在线即完成。确认无误后可删除旧目录（迁移保留了它作为回滚副本）：
+
+```bash
+rm -rf /opt/nekopass
+```
+
+注意顺序：未迁移的节点仍由旧更新器把程序写到 `/opt/nekopass/bin/nekopass-agent`，所以应当**先迁移、再使用面板的更新按钮**。迁移后的节点由新更新器维护 `/opt/fastn3/bin/fastn3`，面板升级流程无需改动。
+
 ## 抢占实例重建
 
 服务器完全重建后，运行节点的对接命令会作为新服务器加入，原服务器离线后可在「对接服务器」中删除。主服务器要沿用原身份和计数时，使用节点编辑中的主服务器密钥安装。单台服务器的状态恢复需要 v0.16.1 或以上的面板及 Agent。

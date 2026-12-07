@@ -103,6 +103,24 @@ def run(args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+def agent_layout(service):
+    """Return (base, binary) for an installed agent.
+
+    The fastn3 layout is preferred; the original nekopass-agent layout stays
+    supported so nodes that have not been relocated keep updating.
+    """
+    suffix = '' if service == 'nekopass-agent' else '-' + service[len('nekopass-agent-'):]
+    layouts = ((pathlib.Path('/opt') / ('fastn3' + suffix), 'fastn3'),
+               (pathlib.Path('/opt') / service, 'nekopass-agent'))
+    for base, name in layouts:
+        binary = base / 'bin' / name
+        if base.resolve() != base:
+            continue
+        if binary.is_file() and not binary.is_symlink() and binary.resolve() == binary:
+            return base, binary
+    raise ValueError('Invalid agent executable')
+
+
 def current(binary, agent, account=None):
     args = [str(binary), '-version']
     if account:
@@ -313,12 +331,9 @@ def prepare_agent(base, version, arch, destination, check_dir, account, cafile=N
 
 
 def update_source_agent(service, version, source, requested, cafile=None):
-    base = pathlib.Path('/opt/nekopass' if service == 'nekopass-agent' else '/opt/' + service)
-    binary = base / 'bin/nekopass-agent'
-    if binary.resolve() != binary or not binary.is_file():
-        raise ValueError('Invalid agent executable')
+    base, binary = agent_layout(service)
     arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
-    backup = binary.with_name('nekopass-agent.previous')
+    backup = binary.with_name(binary.name + '.previous')
     active = subprocess.run(['systemctl', 'is-active', '--quiet', service]).returncode == 0
     installed = current(binary, True, service)
     with tempfile.TemporaryDirectory(prefix='.source-agent-', dir=base) as tmp:
@@ -354,10 +369,13 @@ def update_source_agent(service, version, source, requested, cafile=None):
 
 def update(service, version):
     agent = service.startswith('nekopass-agent')
-    base = pathlib.Path('/opt/nekopass' if service in {'nekopass', 'nekopass-agent'} else '/opt/' + service)
-    binary = base / 'bin' / ('nekopass-agent' if agent else 'nekopass')
-    if base.resolve() != base or binary.is_symlink() or not binary.is_file():
-        raise ValueError('Installation directory is invalid')
+    if agent:
+        base, binary = agent_layout(service)
+    else:
+        base = pathlib.Path('/opt/nekopass' if service == 'nekopass' else '/opt/' + service)
+        binary = base / 'bin' / 'nekopass'
+        if base.resolve() != base or binary.is_symlink() or not binary.is_file():
+            raise ValueError('Installation directory is invalid')
     pending = binary.with_name(binary.name + ".update-pending")
     candidate = binary.with_name(binary.name + ".next")
     resume_active = False
@@ -535,8 +553,12 @@ def main():
                 raise ValueError('Invalid release version')
             if args.check:
                 agent = args.service.startswith('nekopass-agent')
-                base = '/opt/nekopass' if args.service in {'nekopass', 'nekopass-agent'} else '/opt/' + args.service
-                installed = current(pathlib.Path(base) / 'bin' / ('nekopass-agent' if agent else 'nekopass'), agent, args.service if source else None)
+                if agent:
+                    binary = agent_layout(args.service)[1]
+                else:
+                    base = '/opt/nekopass' if args.service == 'nekopass' else '/opt/' + args.service
+                    binary = pathlib.Path(base) / 'bin' / 'nekopass'
+                installed = current(binary, agent, args.service if source else None)
                 url = version_url if source else 'https://github.com/' + REPOSITORY + '/releases/tag/' + version
                 print('Current:', installed, '\nLatest:', version, '\nSource:', url)
                 return

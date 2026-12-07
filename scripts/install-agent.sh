@@ -19,7 +19,7 @@ if [[ -n $SOURCE_COMMIT ]]; then VERSION=$SOURCE_COMMIT; DOWNLOAD_BASE=''; fi
 SERVICE='nekopass-agent'
 UPGRADE_EXISTING=0
 NO_TERMINAL=0
-NO_START=0; DRY_RUN=0; WORK=''; CHANGED=0; WAS_ACTIVE=0; WAS_ENABLED=0; STATE_BACKUP=''; RESET_STATE=0; RESET_MARKER=''
+NO_START=0; DRY_RUN=0; RELOCATE=0; WORK=''; CHANGED=0; WAS_ACTIVE=0; WAS_ENABLED=0; STATE_BACKUP=''; RESET_STATE=0; RESET_MARKER=''
 # auto: switch the kernel clock source to the TSC only when this host can
 # safely use it; off: never touch the boot loader; force: write it anyway.
 TUNE_CLOCK=auto
@@ -33,6 +33,8 @@ New node, connecting through the panel URL:
   bash <(curl -fsSL https://panel.example.com/install.sh) -t NODE_TOKEN -u https://panel.example.com
 Existing node, preserving its configuration and state:
   bash <(curl -fsSL https://panel.example.com/install.sh) --upgrade-existing -u https://panel.example.com
+Existing node, moving the executable to the fastn3 path (service name unchanged):
+  bash <(curl -fsSL https://panel.example.com/install.sh) --relocate
 
   -u, --url URL            Panel URL https://host[:port][/path]. The node connects
                            through it (WebSocket) and downloads from URL/downloads/ny123.
@@ -43,6 +45,8 @@ Existing node, preserving its configuration and state:
 A direct control port also works (the panel can advertise one later):
   bash install-agent.sh --server https://control.example.com:9443 --token-file /root/node.token --download-base https://panel.example.com/downloads/ny123
 With --upgrade-existing, -u or --download-base only selects the download source.
+--relocate moves /opt/nekopass/bin/nekopass-agent to /opt/fastn3/bin/fastn3 so the
+process shows as fastn3; the unit name, user, configuration and state stay.
 For a named instance add --service-name nekopass-agent-NAME.
 Add --no-terminal to skip (or remove) the root web terminal helper.
 HELP
@@ -79,6 +83,9 @@ Legacy installation credential (compatibility only):
       --service-name NAME     Default nekopass-agent; isolated suffix allowed
   --upgrade-existing      Migrate an installed node to this source distribution;
                           preserve its credentials, identity, state and service unit
+  --relocate              Move an installed agent to /opt/fastn3/bin/fastn3 (or
+                          /opt/fastn3-NAME) so ps/top show fastn3; the unit name,
+                          user, configuration and state are preserved; rollback on failure
       --no-start              Install files only; do not enable/start the service
       --no-terminal           Do not install the root web terminal helper; remove it if present
       --tune-clock MODE       Kernel clock source: auto (default) switches to the TSC
@@ -115,6 +122,7 @@ while (($#)); do
   --binary-url) need_value "$@"; BINARY_URL=$2; shift 2;;
   --service-name) need_value "$@"; SERVICE=$2; shift 2;;
   --upgrade-existing) UPGRADE_EXISTING=1; shift;;
+  --relocate) RELOCATE=1; shift;;
   --upgrade) shift;; # Compatibility with old copied commands; installation is automatic.
   --no-start) NO_START=1; shift;;
   --no-terminal) NO_TERMINAL=1; shift;;
@@ -191,7 +199,20 @@ fi
 case "$(uname -m)" in x86_64|amd64) MACHINE=amd64;; aarch64|arm64) MACHINE=arm64;; *) die 'Only Linux amd64/arm64 are supported';; esac
 [[ "$(uname -s)" == Linux ]] || die 'Linux is required'
 [[ "$ARCH" != auto ]] || ARCH=$MACHINE
-[[ "$ARCH" == "$MACHINE" ]] || die 'Selected architecture does not match this machine'
+# The service unit, user, configuration and state keep the nekopass-agent
+# name: only the executable moved, so a relocated node keeps its identity,
+# accounting and credentials. The binary basename is what ps/top display.
+if [[ "$SERVICE" == nekopass-agent ]]; then
+ INSTANCE=fastn3; CONFIG_DIR=/etc/nekopass
+else
+ INSTANCE="fastn3-${SERVICE#nekopass-agent-}"; CONFIG_DIR="/etc/$SERVICE"
+fi
+BIN="/opt/$INSTANCE/bin/fastn3"
+LEGACY_BIN="/opt/$SERVICE/bin/nekopass-agent"
+ENV_FILE="$CONFIG_DIR/agent.env"; STATE_DIR="/var/lib/$SERVICE"; UNIT="/etc/systemd/system/$SERVICE.service"
+UPDATER="$(dirname "$BIN")/nekopass-update"
+SOURCE_FILE="$CONFIG_DIR/ny123-agent-source"
+if [[ -n $SOURCE_COMMIT ]]; then UPDATER="$(dirname "$BIN")/ny123-agent-update"; fi
 if ((DRY_RUN)); then
  log "Dry run: architecture=$ARCH service=$SERVICE version=$VERSION"
  if [[ -n "$INSTALL_TOKEN" ]]; then log 'Configuration would be redeemed from the panel; no credential consumed.'; else log 'Direct installation; secrets are not displayed.'; fi
@@ -200,6 +221,7 @@ if ((DRY_RUN)); then
   if [[ $DOWNLOAD_BASE == "$URL/downloads/ny123" ]]; then log "Download base: $DOWNLOAD_BASE"; fi
  fi
  if [[ -n $CONNECT_HOST ]]; then log "Connect host: $CONNECT_HOST"; fi
+ if ((RELOCATE)); then log "Relocation: $LEGACY_BIN -> $BIN (service $SERVICE unchanged)"; fi
  exit 0
 fi
 [[ $(id -u) -eq 0 ]] || die 'Run this script as root'
@@ -211,21 +233,16 @@ if ! command -v curl >/dev/null || ! command -v python3 >/dev/null; then
  elif command -v yum >/dev/null; then yum install -y curl ca-certificates python3 coreutils
  else die 'Install curl, ca-certificates, python3 and coreutils first'; fi
 fi
-if [[ "$SERVICE" == nekopass-agent ]]; then
- BIN=/opt/nekopass/bin/nekopass-agent; CONFIG_DIR=/etc/nekopass
-else
- BIN="/opt/$SERVICE/bin/nekopass-agent"; CONFIG_DIR="/etc/$SERVICE"
-fi
-ENV_FILE="$CONFIG_DIR/agent.env"; STATE_DIR="/var/lib/$SERVICE"; UNIT="/etc/systemd/system/$SERVICE.service"
-UPDATER="$(dirname "$BIN")/nekopass-update"
-SOURCE_FILE="$CONFIG_DIR/ny123-agent-source"
-if [[ -n $SOURCE_COMMIT ]]; then UPDATER="$(dirname "$BIN")/ny123-agent-update"; fi
 for target in "$(dirname "$BIN")" "$CONFIG_DIR" "$STATE_DIR" /etc/systemd/system; do
  [[ "$(realpath -m "$target")" == "$target" ]] || die "Refusing symlinked installation directory: $target"
 done
 for target in "$BIN" "$ENV_FILE" "$UNIT" "$UPDATER" "$SOURCE_FILE" "/etc/systemd/system/$SERVICE-update.service" "/etc/systemd/system/$SERVICE-update.path"; do [[ ! -L "$target" ]] || die "Refusing symlink: $target"; done
+# A node installed before the fastn3 move still runs the legacy binary; the
+# upgrade turns that installation into a relocated one.
+EXISTING_BIN=$BIN
+[[ -f $EXISTING_BIN ]] || EXISTING_BIN=$LEGACY_BIN
 if ((UPGRADE_EXISTING)); then
- [[ -f $BIN && -f $ENV_FILE && -f $UNIT ]] || die 'Existing agent binary, unit and configuration are required'
+ [[ -f $EXISTING_BIN && -f $ENV_FILE && -f $UNIT ]] || die 'Existing agent binary, unit and configuration are required'
  [[ $(systemctl show "$SERVICE.service" -p FragmentPath --value) == "$UNIT" && $(systemctl show "$SERVICE.service" -p User --value) == "$SERVICE" ]] || die 'Service does not match the standard agent installation'
  if [[ -z $DOWNLOAD_BASE && -f $SOURCE_FILE ]]; then DOWNLOAD_BASE=$(<"$SOURCE_FILE"); fi
 fi
@@ -288,6 +305,68 @@ cleanup() {
  exit "$status"
 }
 trap cleanup EXIT
+# ---- BEGIN fastn3 relocation ----
+# Move an installed agent to the fastn3 path without touching its unit name,
+# user, configuration or state. The process name follows the binary basename,
+# so this is what changes ps/top output. The legacy tree stays behind as a
+# rollback copy and the service is restored if anything fails.
+if ((RELOCATE)); then
+ [[ -z $URL$SERVER$TOKEN$TOKEN_FILE$PANEL_URL$INSTALL_TOKEN$CONNECT_HOST$BINARY_URL ]] || die '--relocate uses only the installed configuration'
+ [[ -f $LEGACY_BIN ]] || die "No legacy agent at $LEGACY_BIN; nothing to relocate"
+ [[ -f $ENV_FILE && -f $UNIT ]] || die 'Existing agent configuration and unit are required'
+ [[ $(systemctl show "$SERVICE.service" -p FragmentPath --value) == "$UNIT" ]] || die 'Service does not use the standard unit'
+ [[ $(systemctl show "$SERVICE.service" -p User --value) == "$SERVICE" ]] || die 'Service user does not match the standard installation'
+ if [[ -f $BIN ]]; then log "Already relocated: $BIN"; exit 0; fi
+ LEGACY_DIR=$(dirname "$LEGACY_BIN")
+ if [[ -f "$LEGACY_DIR/ny123-agent-update" ]]; then UPDATER="$(dirname "$BIN")/ny123-agent-update"; fi
+ UPDATE_UNIT="/etc/systemd/system/$SERVICE-update.service"
+ INSTALL_ROOT=$(dirname "$(dirname "$BIN")")
+ WAS_ACTIVE=0
+ if systemctl is-active --quiet "$SERVICE"; then WAS_ACTIVE=1; fi
+ cp -p "$UNIT" "$WORK/relocate-unit"
+ if [[ -f $UPDATE_UNIT ]]; then cp -p "$UPDATE_UNIT" "$WORK/relocate-update-unit"; fi
+ relocate_rollback() {
+  systemctl stop "$SERVICE" >/dev/null 2>&1 || true
+  rm -f -- "$BIN"
+  cp -p "$WORK/relocate-unit" "$UNIT"
+  if [[ -f "$WORK/relocate-update-unit" ]]; then cp -p "$WORK/relocate-update-unit" "$UPDATE_UNIT"; fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if ((WAS_ACTIVE)); then systemctl start "$SERVICE" >/dev/null 2>&1 || true; fi
+  CHANGED=0
+ }
+ CHANGED=1
+ log "Relocating $LEGACY_BIN -> $BIN"
+ systemctl stop "$SERVICE" 2>/dev/null || true
+ ok=0
+ if install -d -m 755 "$(dirname "$BIN")" \
+    && install -m 755 "$LEGACY_BIN" "$BIN" \
+    && install -m 755 "$WORK/nekopass-update" "$UPDATER" \
+    && sed -i "s|^ExecStart=.*|ExecStart=$BIN -state $STATE_DIR/state.db|" "$UNIT"; then ok=1; fi
+ if ((ok)) && [[ -f $UPDATE_UNIT ]]; then
+  sed -i -e "s|^ExecStart=.*|ExecStart=$UPDATER --service $SERVICE --request|" -e "s|^ReadWritePaths=.*|ReadWritePaths=$INSTALL_ROOT $STATE_DIR /run/lock|" "$UPDATE_UNIT" || ok=0
+ fi
+ if ((ok)) && systemctl daemon-reload; then :; else ok=0; fi
+ if ((ok)) && ((!NO_START)); then
+  if systemctl start "$SERVICE"; then
+   sleep 2
+   if ! systemctl is-active --quiet "$SERVICE"; then ok=0
+   else
+    pid=$(systemctl show "$SERVICE" -p MainPID --value 2>/dev/null || true)
+    if [[ ! $pid =~ ^[1-9][0-9]*$ || ! /proc/$pid/exe -ef $BIN ]]; then ok=0; fi
+   fi
+  else ok=0; fi
+ fi
+ if ((ok)); then
+  CHANGED=0
+  log "Relocated to $BIN. ps/top now show fastn3; the service is still $SERVICE."
+  log "Rollback copy kept at $LEGACY_BIN; remove $LEGACY_DIR once confirmed."
+  if ((NO_START)); then log "Service is stopped. Start with: systemctl start $SERVICE"; else log 'Service running. Confirm the node is online in the panel.'; fi
+  exit 0
+ fi
+ relocate_rollback
+ die 'Relocation failed; the previous installation was restored'
+fi
+# ---- END fastn3 relocation ----
 read_env() {
  python3 - "$ENV_FILE" "$1" <<'PY'
 import pathlib,sys
@@ -420,7 +499,7 @@ if systemctl is-active --quiet "$SERVICE"; then WAS_ACTIVE=1; fi
 if systemctl is-enabled --quiet "$SERVICE" 2>/dev/null; then WAS_ENABLED=1; fi
 if ((UPGRADE_EXISTING && WAS_ACTIVE)); then
  pid=$(systemctl show "$SERVICE" -p MainPID --value)
- [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $BIN ]] || die 'Running agent executable does not match this installation'
+ [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $EXISTING_BIN ]] || die 'Running agent executable does not match this installation'
 fi
 CHANGED=1
 systemctl stop "$SERVICE" 2>/dev/null || true
@@ -445,6 +524,12 @@ elif ((RESET_STATE)); then
  log 'Connection settings changed; previous accounting state archived for recovery.'
 fi
 install -m 755 "$WORK/agent" "$BIN"
+# The unit still points at the legacy path after a relocation; only the
+# ExecStart line changes, every sandbox directive is kept as it was. A fresh
+# installation has no unit yet: the block below writes one.
+if [[ -f $UNIT ]] && ! grep -q "^ExecStart=$BIN " "$UNIT"; then
+ sed -i "s|^ExecStart=.*|ExecStart=$BIN -state $STATE_DIR/state.db|" "$UNIT"
+fi
 if ((!UPGRADE_EXISTING)); then
 {
  printf 'NEKOPASS_SERVER=%s\nNEKOPASS_NODE_TOKEN=%s\n' "$SERVER" "$TOKEN"
@@ -507,6 +592,11 @@ UNIT
 install -m 644 "$WORK/agent.service" "$UNIT"
 fi
 install -m 755 "$WORK/nekopass-update" "$UPDATER"
+UPDATE_UNIT="/etc/systemd/system/$SERVICE-update.service"
+if [[ -f $UPDATE_UNIT ]] && ! grep -q "^ExecStart=$UPDATER " "$UPDATE_UNIT"; then
+ sed -i -e "s|^ExecStart=.*|ExecStart=$UPDATER --service $SERVICE --request|" \
+        -e "s|^ReadWritePaths=.*|ReadWritePaths=$(dirname "$(dirname "$BIN")") $STATE_DIR /run/lock|" "$UPDATE_UNIT"
+fi
 if [[ -n $SOURCE_COMMIT ]]; then
  printf '%s\n' "$DOWNLOAD_BASE" > "$WORK/source-base"
  install -m 644 "$WORK/source-base" "$SOURCE_FILE"

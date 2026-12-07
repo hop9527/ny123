@@ -127,13 +127,14 @@ class AgentDistributionTests(unittest.TestCase):
     def test_failed_restart_restores_previous_binary(self):
         real_path = pathlib.Path
         with tempfile.TemporaryDirectory() as temp:
-            base = real_path(temp).resolve()
+            root = real_path(temp).resolve()
+            base = root / 'nekopass-agent'
             binary = base / 'bin' / 'nekopass-agent'
-            binary.parent.mkdir()
+            binary.parent.mkdir(parents=True)
             binary.write_bytes(b'previous')
 
             def fake_path(value):
-                return base if os.fspath(value) == '/opt/nekopass' else real_path(value)
+                return root if os.fspath(value) == '/opt' else real_path(value)
 
             def prepare(_base, _version, _arch, destination, _stage, _account, _cafile):
                 destination.write_bytes(b'new')
@@ -151,6 +152,36 @@ class AgentDistributionTests(unittest.TestCase):
                     updater.update_source_agent('nekopass-agent', COMMIT, BASE, True)
                 self.assertEqual(systemd.call_args_list.count(mock.call(['systemctl', 'restart', 'nekopass-agent'])), 2)
             self.assertEqual(binary.read_bytes(), b'previous')
+
+    def test_relocated_fastn3_binary_is_updated_in_place(self):
+        real_path = pathlib.Path
+        with tempfile.TemporaryDirectory() as temp:
+            root = real_path(temp).resolve()
+            base = root / 'fastn3'
+            binary = base / 'bin' / 'fastn3'
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'previous')
+
+            def fake_path(value):
+                return root if os.fspath(value) == '/opt' else real_path(value)
+
+            def prepare(_base, _version, _arch, destination, _stage, _account, _cafile):
+                destination.write_bytes(b'new')
+
+            def run(args):
+                if 'is-active' in args:
+                    raise RuntimeError('fixture: service failed')
+
+            with mock.patch.object(updater, 'pathlib', types.SimpleNamespace(Path=fake_path)), \
+                 mock.patch.object(updater, 'prepare_agent', prepare), \
+                 mock.patch.object(updater, 'current', return_value='v0.20.4'), \
+                 mock.patch.object(updater.subprocess, 'run', return_value=types.SimpleNamespace(returncode=0)), \
+                 mock.patch.object(updater.time, 'sleep'), mock.patch.object(updater, 'run', side_effect=run):
+                with self.assertRaisesRegex(RuntimeError, 'fixture: service failed'):
+                    updater.update_source_agent('nekopass-agent', COMMIT, BASE, True)
+            # The rollback restores the fastn3 path, not the legacy name.
+            self.assertEqual(binary.read_bytes(), b'previous')
+            self.assertFalse((base / 'bin' / 'nekopass-agent').exists())
 
 
 if __name__ == '__main__':

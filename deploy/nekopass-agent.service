@@ -9,7 +9,9 @@ Type=simple
 User=nekopass-agent
 Group=nekopass-agent
 EnvironmentFile=/etc/nekopass/agent.env
-ExecStart=/opt/nekopass/bin/nekopass-agent -state /var/lib/nekopass-agent/state.db
+# The binary basename is the process name, so ps/top show fastn3. The unit
+# name, user, configuration and state keep the nekopass-agent name.
+ExecStart=/opt/fastn3/bin/fastn3 -state /var/lib/nekopass-agent/state.db
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

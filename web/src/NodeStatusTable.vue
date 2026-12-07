@@ -81,7 +81,7 @@ const resources = [
 <style scoped>
 .status-table { width: 100%; font-variant-numeric: tabular-nums; }
 /* Values are plain text: only the muted/dark colour split carries hierarchy. */
-.status-table strong { font-weight: 400; }
+.status-table strong { font-weight: 500; }
 /* Every value reads as secondary text; the server name is the only dark one.
    Progress bar fills keep their own colours so a high load still stands out. */
 .status-table :deep(.status-cell-primary),

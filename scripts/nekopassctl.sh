@@ -200,7 +200,14 @@ run_action() {
     if [[ "$1" == check-update ]]; then bash "$updater" "${source_args[@]}" --check; else bash "$updater" "${source_args[@]}"; fi
     return $?
    fi
-   case "$SERVICE" in nekopass|nekopass-agent) base=/opt/nekopass;; *) base="/opt/$SERVICE";; esac
+   # Agents moved to the fastn3 path keep their service name; older
+   # installations still live under /opt/<service>.
+   case "$SERVICE" in
+    nekopass) base=/opt/nekopass;;
+    nekopass-agent) base=/opt/fastn3; [[ -d $base/bin ]] || base=/opt/nekopass;;
+    nekopass-agent-*) base="/opt/fastn3-${SERVICE#nekopass-agent-}"; [[ -d $base/bin ]] || base="/opt/$SERVICE";;
+    *) base="/opt/$SERVICE";;
+   esac
    updater="$base/bin/nekopass-update"
    if [[ "$SERVICE" == nekopass-agent* && -f "${CONFIG%/*}/ny123-agent-source" ]]; then
     updater="$base/bin/ny123-agent-update"

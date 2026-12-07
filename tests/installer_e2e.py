@@ -12,7 +12,8 @@ BASE='https://127.0.0.1:10443/nekopass'
 ASSETS=pathlib.Path(os.environ.get('NEKOPASS_INSTALL_ASSETS','/tmp/nekopass-oss'))
 SCRIPT=ASSETS/'nekopass/install-agent.sh'
 ROOT=pathlib.Path('/etc')/SERVICE
-BIN=pathlib.Path('/opt')/SERVICE/'bin/nekopass-agent'
+INSTANCE='fastn3-'+SERVICE.removeprefix('nekopass-agent-')
+BIN=pathlib.Path('/opt')/INSTANCE/'bin/fastn3'
 STATE=pathlib.Path('/var/lib')/SERVICE/'state.db'
 CA='/etc/nekopass/tls/server.crt'
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -84,7 +85,7 @@ def main():
   # Exact isolated fixture directories only; never remove the production state.
   import shutil
   for p in [ROOT,STATE.parent,BIN.parent.parent]:
-   assert p.name==SERVICE and SERVICE!='nekopass-agent'
+   assert p.name in (SERVICE,INSTANCE) and SERVICE!='nekopass-agent'
    if p.exists():shutil.rmtree(p)
   pathlib.Path('/etc/systemd/system/'+SERVICE+'.service').unlink(missing_ok=True)
   for suffix in ['-update.path','-update.service']:pathlib.Path('/etc/systemd/system/'+SERVICE+suffix).unlink(missing_ok=True)
