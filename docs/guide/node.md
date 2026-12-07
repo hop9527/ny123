@@ -71,6 +71,24 @@ bash <(curl -fsSL 'https://面板域名/install.sh') --upgrade-existing -u 'http
 
 连接配置位于 `/etc/nekopass/agent.env`，运行状态位于 `/var/lib/nekopass-agent/state.db`。同一节点下的服务器各自保留安装身份和运行状态。
 
+## 卸载
+
+在「节点管理」点击该行的「对接服务器」，展开「卸载命令」并复制，在对应服务器的 root shell 执行：
+
+```bash
+bash <(curl -fsSL 'https://面板域名/uninstall.sh')
+```
+
+脚本由面板自身提供，发布版面板同样可用。它会停止并删除节点服务、更新器和网页终端三类 systemd 单元，删除 `/etc/nekopass`、`/var/lib/nekopass-agent`、`/opt/fastn3`（旧安装的 `/opt/nekopass`）、`/usr/local/bin/nekopassctl`、运行时 socket 与更新锁，并删除 `nekopass-agent` 系统用户；安装器写入的内核时钟源参数也会撤销，下次重启后生效。
+
+先加 `--dry-run` 可只打印将删除的内容，不修改系统：
+
+```bash
+bash <(curl -fsSL 'https://面板域名/uninstall.sh') --dry-run
+```
+
+命令可重复执行，已不存在的内容会被跳过。以自定义服务名安装的实例，请在弹窗的「服务实例名」填写 `nekopass-agent-<后缀>`（或给命令加 `--service-name nekopass-agent-<后缀>`），否则只卸载默认实例。卸载后面板中的该服务器显示离线，但记录仍然保留，需要在「对接服务器」列表中删除；同一节点下的其他服务器不受影响。
+
 ## 进程名与安装目录（fastn3）
 
 节点程序的安装路径为 `/opt/fastn3/bin/fastn3`（命名实例为 `/opt/fastn3-<后缀>/bin/fastn3`）。进程名取自程序文件名，因此 `ps`、`top`、`htop` 显示为 `fastn3`。systemd 服务名、运行用户、配置目录、状态目录和网页终端 socket 仍沿用 `nekopass-agent`，更新分发中下载的文件名也保持 `nekopass-agent-linux-*`。

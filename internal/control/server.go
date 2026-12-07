@@ -251,6 +251,7 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/v1/admin/nodes/{id}/install-command", s.nodeInstallCommand)
 	api.HandleFunc("POST /api/v1/admin/nodes/{id}/join-token/reset", s.resetNodeJoinToken)
 	api.HandleFunc("GET /api/v1/admin/nodes/{id}/upgrade-command", s.nodeUpgradeCommand)
+	api.HandleFunc("GET /api/v1/admin/nodes/{id}/uninstall-command", s.nodeUninstallCommand)
 	api.HandleFunc("GET /api/v1/admin/nodes/{id}/ip-recovery", s.nodeIPRecovery)
 	api.HandleFunc("PUT /api/v1/admin/nodes/{id}/ip-recovery", s.saveNodeIPRecovery)
 	api.HandleFunc("POST /api/v1/admin/nodes/{id}/ip-recovery/reset", s.resetNodeIPRecovery)
@@ -375,6 +376,8 @@ func (s *Server) Handler(static http.Handler) http.Handler {
 	root.HandleFunc("GET /api/v1/agent/terminal-key", s.terminalPublicKey)
 	// The short node install command fetches this panel's installer here.
 	root.HandleFunc("GET /install.sh", installScript)
+	// The node uninstall command fetches the uninstaller from here.
+	root.HandleFunc("GET /uninstall.sh", uninstallScript)
 	root.HandleFunc("GET /api/v1/payments/notify/{interface}/{methodID}", s.paymentNotify)
 	root.HandleFunc("POST /api/v1/payments/notify/{interface}/{methodID}", s.paymentNotify)
 	root.HandleFunc("GET /api/v1/payments/return", func(w http.ResponseWriter, r *http.Request) {

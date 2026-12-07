@@ -847,6 +847,31 @@ paths:
               schema: {$ref: '#/components/schemas/NodeJoinCommand'}
         '404': {$ref: '#/components/responses/Error'}
         '409': {description: No usable panel URL or no source build}
+  /admin/nodes/{id}/uninstall-command:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      security: [{session: []}, {httpSession: []}, {adminKey: []}]
+      summary: The command that removes the panel's Agent from a node server
+      description: "bash <(curl -fsSL '<panel>/uninstall.sh') [--service-name '<instance>'], served by the panel itself (no source build required). {id} may be any server of the node. Run as root on the machine to remove: the agent, updater and web terminal systemd units, /etc/<service>, /var/lib/<service>, the program directory under /opt, /usr/local/bin/nekopassctl for the default instance, the boot-loader clock-source parameters the installer added, and the service user. The panel then shows the server offline; its record is deleted from the server list separately."
+      parameters:
+        - {name: service, in: query, required: false, schema: {type: string, pattern: '^nekopass-agent(-[a-z0-9]{1,16})?$'}, description: Named service instance to remove; omitted removes the default nekopass-agent instance}
+      responses:
+        '200':
+          description: The command for the selected instance
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [command, service, node_id]
+                properties:
+                  command: {type: string}
+                  service: {type: string, example: nekopass-agent}
+                  node_id: {type: integer, format: int64}
+        '400': {description: Invalid service instance name}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {description: No usable HTTPS panel URL setting}
   /admin/nodes/{id}/join-token/reset:
     parameters:
       - {$ref: '#/components/parameters/ID'}

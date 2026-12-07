@@ -5,6 +5,7 @@ import { api, type Node } from './api'
 import { exitBalanceLabels } from './balance'
 import { shortVersion } from './source-version'
 import NodeJoinCommand from './NodeJoinCommand.vue'
+import NodeUninstallCommand from './NodeUninstallCommand.vue'
 
 type Server = {
   id: number
@@ -103,6 +104,7 @@ async function remove(server: Server) {
   <el-dialog :model-value="true" @close="emit('close')" :title="`${node.name} · 对接服务器`" width="860px" top="6vh" class="managed-form-dialog">
     <!-- Kept while a server is edited, so the typed connect host stays. -->
     <NodeJoinCommand v-show="!editing" :node-id="node.id" :exit="node.tunnel_exit_enabled" />
+    <NodeUninstallCommand v-show="!editing" :node-id="node.id" />
     <template v-if="!editing">
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <template v-if="inventory">
