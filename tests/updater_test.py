@@ -136,16 +136,21 @@ class UpdaterTests(unittest.TestCase):
     value=str(value)
     if value=='/opt' or value.startswith('/opt/'):return root/value.lstrip('/')
     return original_path(value)
+   def place(path):
+    path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'x')
    with patch.object(updater.pathlib,'Path',paths):
-    legacy=root/'opt/nekopass-agent/bin/nekopass-agent'
-    legacy.parent.mkdir(parents=True);legacy.write_bytes(b'x')
-    self.assertEqual(updater.agent_layout('nekopass-agent'),(root/'opt/nekopass-agent',legacy))
-    fastn3=root/'opt/fastn3/bin/fastn3'
-    fastn3.parent.mkdir(parents=True);fastn3.write_bytes(b'x')
+    # The original installer kept the default service in /opt/nekopass.
+    legacy=root/'opt/nekopass/bin/nekopass-agent';place(legacy)
+    self.assertEqual(updater.agent_layout('nekopass-agent'),(root/'opt/nekopass',legacy))
+    # Once relocated, fastn3 wins even though the legacy copy is kept.
+    fastn3=root/'opt/fastn3/bin/fastn3';place(fastn3)
     self.assertEqual(updater.agent_layout('nekopass-agent'),(root/'opt/fastn3',fastn3))
-    named=root/'opt/fastn3-hk/bin/fastn3'
-    named.parent.mkdir(parents=True);named.write_bytes(b'x')
-    self.assertEqual(updater.agent_layout('nekopass-agent-hk'),(root/'opt/fastn3-hk',named))
+    # A named instance lives in /opt/<service> and moves to /opt/fastn3-<name>.
+    named=root/'opt/nekopass-agent-hk/bin/nekopass-agent';place(named)
+    self.assertEqual(updater.agent_layout('nekopass-agent-hk'),(root/'opt/nekopass-agent-hk',named))
+    named_fastn3=root/'opt/fastn3-hk/bin/fastn3';place(named_fastn3)
+    self.assertEqual(updater.agent_layout('nekopass-agent-hk'),(root/'opt/fastn3-hk',named_fastn3))
+    # A missing instance must never borrow another installation's directory.
     with self.assertRaises(ValueError):updater.agent_layout('nekopass-agent-missing')
  @unittest.skipIf(sys.platform=='win32','Linux request flags')
  def test_request_schema_and_symlink(self):

@@ -208,11 +208,37 @@ else
  INSTANCE="fastn3-${SERVICE#nekopass-agent-}"; CONFIG_DIR="/etc/$SERVICE"
 fi
 BIN="/opt/$INSTANCE/bin/fastn3"
-LEGACY_BIN="/opt/$SERVICE/bin/nekopass-agent"
+# Where the previous installer kept the agent: the default service used
+# /opt/nekopass, a named instance used /opt/<service>. The installed unit is
+# the authority; these are the fallbacks when it cannot be read.
+if [[ "$SERVICE" == nekopass-agent ]]; then
+ LEGACY_BIN=/opt/nekopass/bin/nekopass-agent
+else
+ LEGACY_BIN="/opt/$SERVICE/bin/nekopass-agent"
+fi
+# Only this service's own directory is a candidate: a named instance must
+# never be pointed at another installation's binary.
+LEGACY_CANDIDATES=("$LEGACY_BIN")
 ENV_FILE="$CONFIG_DIR/agent.env"; STATE_DIR="/var/lib/$SERVICE"; UNIT="/etc/systemd/system/$SERVICE.service"
 UPDATER="$(dirname "$BIN")/nekopass-update"
 SOURCE_FILE="$CONFIG_DIR/ny123-agent-source"
 if [[ -n $SOURCE_COMMIT ]]; then UPDATER="$(dirname "$BIN")/ny123-agent-update"; fi
+# legacy_binary: the executable the installed unit actually starts, else the
+# first legacy path that exists. Prints nothing when neither is available.
+legacy_binary() {
+ local line exec_start path candidate
+ if [[ -f $UNIT ]]; then
+  while IFS= read -r line; do
+   case $line in ExecStart=*) exec_start=${line#ExecStart=}; break;; esac
+  done < "$UNIT"
+  path=${exec_start%%[[:space:]]*}
+  if [[ -n $path && $path == /* && -f $path && ! -L $path ]]; then printf '%s' "$path"; return 0; fi
+ fi
+ for candidate in "${LEGACY_CANDIDATES[@]}"; do
+  if [[ -f $candidate && ! -L $candidate ]]; then printf '%s' "$candidate"; return 0; fi
+ done
+ return 1
+}
 if ((DRY_RUN)); then
  log "Dry run: architecture=$ARCH service=$SERVICE version=$VERSION"
  if [[ -n "$INSTALL_TOKEN" ]]; then log 'Configuration would be redeemed from the panel; no credential consumed.'; else log 'Direct installation; secrets are not displayed.'; fi
@@ -221,7 +247,7 @@ if ((DRY_RUN)); then
   if [[ $DOWNLOAD_BASE == "$URL/downloads/ny123" ]]; then log "Download base: $DOWNLOAD_BASE"; fi
  fi
  if [[ -n $CONNECT_HOST ]]; then log "Connect host: $CONNECT_HOST"; fi
- if ((RELOCATE)); then log "Relocation: $LEGACY_BIN -> $BIN (service $SERVICE unchanged)"; fi
+ if ((RELOCATE)); then log "Relocation: the installed agent -> $BIN (service $SERVICE unchanged)"; fi
  exit 0
 fi
 [[ $(id -u) -eq 0 ]] || die 'Run this script as root'
@@ -240,7 +266,7 @@ for target in "$BIN" "$ENV_FILE" "$UNIT" "$UPDATER" "$SOURCE_FILE" "/etc/systemd
 # A node installed before the fastn3 move still runs the legacy binary; the
 # upgrade turns that installation into a relocated one.
 EXISTING_BIN=$BIN
-[[ -f $EXISTING_BIN ]] || EXISTING_BIN=$LEGACY_BIN
+if [[ ! -f $EXISTING_BIN ]]; then EXISTING_BIN=$(legacy_binary) || EXISTING_BIN=''; fi
 if ((UPGRADE_EXISTING)); then
  [[ -f $EXISTING_BIN && -f $ENV_FILE && -f $UNIT ]] || die 'Existing agent binary, unit and configuration are required'
  [[ $(systemctl show "$SERVICE.service" -p FragmentPath --value) == "$UNIT" && $(systemctl show "$SERVICE.service" -p User --value) == "$SERVICE" ]] || die 'Service does not match the standard agent installation'
@@ -312,11 +338,11 @@ trap cleanup EXIT
 # rollback copy and the service is restored if anything fails.
 if ((RELOCATE)); then
  [[ -z $URL$SERVER$TOKEN$TOKEN_FILE$PANEL_URL$INSTALL_TOKEN$CONNECT_HOST$BINARY_URL ]] || die '--relocate uses only the installed configuration'
- [[ -f $LEGACY_BIN ]] || die "No legacy agent at $LEGACY_BIN; nothing to relocate"
+ if [[ -f $BIN ]]; then log "Already relocated: $BIN"; exit 0; fi
+ LEGACY_BIN=$(legacy_binary) || die "No agent to relocate: $UNIT has no usable ExecStart and none of ${LEGACY_CANDIDATES[*]} exists"
  [[ -f $ENV_FILE && -f $UNIT ]] || die 'Existing agent configuration and unit are required'
  [[ $(systemctl show "$SERVICE.service" -p FragmentPath --value) == "$UNIT" ]] || die 'Service does not use the standard unit'
  [[ $(systemctl show "$SERVICE.service" -p User --value) == "$SERVICE" ]] || die 'Service user does not match the standard installation'
- if [[ -f $BIN ]]; then log "Already relocated: $BIN"; exit 0; fi
  LEGACY_DIR=$(dirname "$LEGACY_BIN")
  if [[ -f "$LEGACY_DIR/ny123-agent-update" ]]; then UPDATER="$(dirname "$BIN")/ny123-agent-update"; fi
  UPDATE_UNIT="/etc/systemd/system/$SERVICE-update.service"

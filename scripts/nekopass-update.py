@@ -110,8 +110,13 @@ def agent_layout(service):
     supported so nodes that have not been relocated keep updating.
     """
     suffix = '' if service == 'nekopass-agent' else '-' + service[len('nekopass-agent-'):]
-    layouts = ((pathlib.Path('/opt') / ('fastn3' + suffix), 'fastn3'),
-               (pathlib.Path('/opt') / service, 'nekopass-agent'))
+    layouts = [(pathlib.Path('/opt') / ('fastn3' + suffix), 'fastn3')]
+    # The original installer kept the default service in /opt/nekopass and a
+    # named instance in /opt/<service>. Only that service's own directory is
+    # accepted, so a missing instance never borrows another installation.
+    legacy = ['/opt/nekopass'] if service == 'nekopass-agent' else ['/opt/' + service]
+    for path in legacy:
+        layouts.append((pathlib.Path(path), 'nekopass-agent'))
     for base, name in layouts:
         binary = base / 'bin' / name
         if base.resolve() != base:
