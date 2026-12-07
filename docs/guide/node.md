@@ -87,7 +87,9 @@ bash <(curl -fsSL 'https://面板域名/uninstall.sh')
 bash <(curl -fsSL 'https://面板域名/uninstall.sh') --dry-run
 ```
 
-命令可重复执行，已不存在的内容会被跳过。以自定义服务名安装的实例，请在弹窗的「服务实例名」填写 `nekopass-agent-<后缀>`（或给命令加 `--service-name nekopass-agent-<后缀>`），否则只卸载默认实例。卸载后面板中的该服务器显示离线，但记录仍然保留，需要在「对接服务器」列表中删除；同一节点下的其他服务器不受影响。
+命令可重复执行，已不存在的内容会被跳过。停掉 systemd 单元后脚本还会核对进程：属于该服务用户、或从本实例程序目录启动的进程会依次收到 `SIGTERM`、5 秒后 `SIGKILL`，因此手工启动过的节点程序也会被清理。若仍有进程无法结束（如处于不可中断状态），脚本会打印 `processes still running after SIGKILL` 并以非零状态退出，不会假装成功。
+
+以自定义服务名安装的实例，请在弹窗的「服务实例名」填写 `nekopass-agent-<后缀>`（或给命令加 `--service-name nekopass-agent-<后缀>`），否则只卸载默认实例。卸载后面板中的该服务器显示离线，但记录仍然保留，需要在「对接服务器」列表中删除；同一节点下的其他服务器不受影响。卸载完成后可用 `ps aux | grep fastn3` 与 `systemctl status <服务名>` 确认没有残留。
 
 ## 进程名与安装目录（fastn3）
 

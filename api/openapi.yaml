@@ -852,7 +852,7 @@ paths:
       - {$ref: '#/components/parameters/ID'}
     get:
       security: [{session: []}, {httpSession: []}, {adminKey: []}]
-      summary: The command that removes the panel's Agent from a node server
+      summary: The command that removes the panel's Agent from a node server, terminating leftover processes
       description: "bash <(curl -fsSL '<panel>/uninstall.sh') [--service-name '<instance>'], served by the panel itself (no source build required). {id} may be any server of the node. Run as root on the machine to remove: the agent, updater and web terminal systemd units, /etc/<service>, /var/lib/<service>, the program directory under /opt, /usr/local/bin/nekopassctl for the default instance, the boot-loader clock-source parameters the installer added, and the service user. The panel then shows the server offline; its record is deleted from the server list separately."
       parameters:
         - {name: service, in: query, required: false, schema: {type: string, pattern: '^nekopass-agent(-[a-z0-9]{1,16})?$'}, description: Named service instance to remove; omitted removes the default nekopass-agent instance}

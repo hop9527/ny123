@@ -33,6 +33,14 @@ func TestUninstallScriptIsServedWithoutASourceBuild(t *testing.T) {
 		"userdel",
 		"clocksource=tsc",
 		"--service-name",
+		// A stopped unit is not proof the process is gone; the agent must be
+		// terminated and a survivor must fail the run.
+		"kill -TERM",
+		"kill -KILL",
+		"pgrep -u",
+		"/proc/[0-9]*",
+		"processes still running after SIGKILL",
+		`exit "$((FAILED ? 1 : 0))"`,
 	} {
 		if !strings.Contains(body, expected) {
 			t.Fatalf("uninstaller does not handle %q", expected)
@@ -40,6 +48,19 @@ func TestUninstallScriptIsServedWithoutASourceBuild(t *testing.T) {
 	}
 	if strings.Contains(body, "\r") {
 		t.Fatal("uninstaller contains carriage returns")
+	}
+	// Detecting a unit must not go through list-unit-files: it can report
+	// nothing and used to make stop_unit return without stopping anything.
+	if strings.Contains(body, "list-unit-files") {
+		t.Fatal("uninstaller still gates on list-unit-files")
+	}
+	// The updater can restart the agent, so it has to be stopped first.
+	order := strings.Index(body, `STOP_ORDER=("$SERVICE-update.path"`)
+	stopUse := strings.Index(body, `for unit in "${STOP_UNITS[@]}"; do stop_unit`)
+	kill := strings.Index(body, `terminate_pids "$(pids_of_instance)"`)
+	removePrograms := strings.Index(body, `remove_tree "/opt/$INSTANCE"`)
+	if order < 0 || stopUse < order || kill < stopUse || removePrograms < kill {
+		t.Fatalf("order: stop_order=%d stop=%d kill=%d remove=%d", order, stopUse, kill, removePrograms)
 	}
 }
 
@@ -66,6 +87,57 @@ func TestUninstallServiceNamesMatchTheInstaller(t *testing.T) {
 	for _, name := range []string{"", "nekopass", "nekopass-agent-", "nekopass-agent-A", "nekopass-agent-a_b", "nekopass-agent-" + strings.Repeat("a", 17), "nekopass-agent-a;rm -rf /"} {
 		if uninstallServicePattern.MatchString(name) {
 			t.Fatalf("%q should be refused", name)
+		}
+	}
+}
+
+// TestUninstallKillBackstopStopsAProcess runs the shipped terminate_pids code
+// against real processes: one that exits on SIGTERM and one that ignores it.
+// This is the regression test for an uninstall that returned "success" while
+// the agent kept running.
+func TestUninstallKillBackstopStopsAProcess(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not available")
+	}
+	body := uninstallScriptBody
+	start := strings.Index(body, "pids_alive() {")
+	dry := strings.Index(body, `log "Dry run: service=`)
+	if start < 0 || dry < start {
+		t.Fatal("cannot locate the kill helpers in the uninstaller")
+	}
+	end := strings.LastIndex(body[:dry], "if ((DRY_RUN)); then")
+	if end < start {
+		t.Fatal("cannot locate the end of the kill helpers")
+	}
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "kill.sh")
+	script := "set -Eeuo pipefail\nSERVICE=nekopass-agent\nDRY_RUN=0\nFOUND=0\nFAILED=0\n" +
+		"log() { printf '[nekopass] %s\\n' \"$*\"; }\n" +
+		body[start:end] +
+		"\nterminate_pids \"$1\"\necho \"failed=$FAILED\"\n"
+	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	harness := "set -u\n" +
+		"sleep 300 &\npid=$!\n" +
+		"bash '" + helper + "' \"$pid\"\n" +
+		"if kill -0 \"$pid\" 2>/dev/null; then echo RESULT=alive; else echo RESULT=dead; fi\n" +
+		"bash -c 'trap \"\" TERM; exec sleep 300' &\npid2=$!\nsleep 0.5\n" +
+		"bash '" + helper + "' \"$pid2\"\n" +
+		"if kill -0 \"$pid2\" 2>/dev/null; then echo RESULT2=alive; else echo RESULT2=dead; fi\n"
+	harnessPath := filepath.Join(dir, "kill_test.sh")
+	if err := os.WriteFile(harnessPath, []byte(harness), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bash, harnessPath).CombinedOutput()
+	got := string(out)
+	if err != nil {
+		t.Fatalf("harness failed: %v\n%s", err, got)
+	}
+	for _, want := range []string{"failed=0", "RESULT=dead", "RESULT2=dead", "ignored SIGTERM"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in output:\n%s", want, got)
 		}
 	}
 }
