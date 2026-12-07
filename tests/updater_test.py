@@ -162,4 +162,45 @@ class UpdaterTests(unittest.TestCase):
     with self.assertRaises(ValueError):updater.read_request(request)
    link=root/'link';link.symlink_to(request)
    with self.assertRaises(OSError):updater.read_request(link)
+class TerminalHelperTests(unittest.TestCase):
+ """A relocated or upgraded node must keep its web terminal on one binary."""
+ HEAD='[Unit]\nDescription=Nekopass web terminal session (nekopass-agent)\n\n[Service]\nUser=root\n'
+ TAIL='\nStandardInput=socket\n'
+ def unit_text(self,binary):
+  # The sandbox maps /etc too, so build both lines with the same mapping.
+  key=str(self.isolated_path('/etc/nekopass/terminal.pub'))
+  return self.HEAD+'ExecStart='+binary+' -terminal-helper -service nekopass-agent -terminal-key '+key+self.TAIL
+ def wanted(self):
+  return self.unit_text('/opt/fastn3/bin/fastn3')
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory()
+  self.root=pathlib.Path(self.temp.name).resolve()
+  units=self.root/'etc/systemd/system'
+  units.mkdir(parents=True)
+  self.unit=units/'nekopass-agent-terminal@.service'
+ def tearDown(self):
+  self.temp.cleanup()
+ def isolated_path(self,value):
+  return self.root / value.lstrip('/')
+ def test_stale_helper_is_pointed_at_the_installed_binary(self):
+  self.unit.write_text(self.unit_text('/opt/nekopass/bin/nekopass-agent'))
+  with patch.object(updater.pathlib,'Path',self.isolated_path),patch.object(updater,'run') as run:
+   self.assertTrue(updater.point_terminal_unit('nekopass-agent','/opt/fastn3/bin/fastn3'))
+  text=self.unit.read_text()
+  self.assertIn(self.wanted(),text)
+  self.assertNotIn('/opt/nekopass/bin/nekopass-agent',text)
+  self.assertIn('StandardInput=socket',text)
+  run.assert_any_call(['systemctl','daemon-reload'],stdout=updater.subprocess.DEVNULL)
+ def test_correct_helper_is_left_alone(self):
+  self.unit.write_text(self.wanted())
+  with patch.object(updater.pathlib,'Path',self.isolated_path),patch.object(updater,'run') as run:
+   self.assertFalse(updater.point_terminal_unit('nekopass-agent','/opt/fastn3/bin/fastn3'))
+  run.assert_not_called()
+ def test_missing_helper_is_not_created(self):
+  with patch.object(updater.pathlib,'Path',self.isolated_path),patch.object(updater,'run') as run:
+   self.assertFalse(updater.point_terminal_unit('nekopass-agent','/opt/fastn3/bin/fastn3'))
+  self.assertFalse(self.unit.exists())
+  run.assert_not_called()
+
+
 if __name__=='__main__':unittest.main()

@@ -254,6 +254,39 @@ def config_dir(service):
     return pathlib.Path('/etc/nekopass' if service == 'nekopass-agent' else '/etc/' + service)
 
 
+def point_terminal_unit(service, binary):
+    """Point the web terminal helper at the installed binary.
+
+    The helper is a second unit that starts the same executable as the agent.
+    An upgrade or a relocation that leaves it on the old path makes every
+    opened terminal exit at once with systemd status=203/EXEC (or keeps an old
+    binary alive under the former name). Best effort: the agent runs without it.
+    """
+    unit = pathlib.Path('/etc/systemd/system') / (service + '-terminal@.service')
+    if not unit.is_file() or unit.is_symlink():
+        return False
+    line = 'ExecStart=' + str(binary) + ' -terminal-helper -service ' + service + ' -terminal-key ' + str(config_dir(service) / 'terminal.pub')
+    text = unit.read_text()
+    if line in text.splitlines():
+        return False
+    updated = re.sub(r'(?m)^ExecStart=.*$', lambda _match: line, text)
+    if updated == text:
+        return False
+    temporary = unit.with_name(unit.name + '.next')
+    temporary.write_text(updated)
+    temporary.chmod(0o644)
+    os.replace(temporary, unit)
+    run(['systemctl', 'daemon-reload'], stdout=subprocess.DEVNULL)
+    return True
+
+
+def repair_terminal(service, binary):
+    try:
+        point_terminal_unit(service, binary)
+    except Exception as error:
+        print('Warning: could not update the web terminal helper unit:', type(error).__name__, file=sys.stderr, flush=True)
+
+
 def check_config(path, size_limit):
     for directory in path.parents:
         entry = directory.lstat()
@@ -337,6 +370,9 @@ def prepare_agent(base, version, arch, destination, check_dir, account, cafile=N
 
 def update_source_agent(service, version, source, requested, cafile=None):
     base, binary = agent_layout(service)
+    # The root terminal helper must start this binary too, even when the agent
+    # itself is already current: a stale ExecStart breaks every terminal.
+    repair_terminal(service, binary)
     arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
     backup = binary.with_name(binary.name + '.previous')
     active = subprocess.run(['systemctl', 'is-active', '--quiet', service]).returncode == 0
@@ -376,6 +412,9 @@ def update(service, version):
     agent = service.startswith('nekopass-agent')
     if agent:
         base, binary = agent_layout(service)
+        # Same binary, second unit: keep the web terminal helper on it even
+        # when this run finds nothing else to update.
+        repair_terminal(service, binary)
     else:
         base = pathlib.Path('/opt/nekopass' if service == 'nekopass' else '/opt/' + service)
         binary = base / 'bin' / 'nekopass'
