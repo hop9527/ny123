@@ -6,7 +6,9 @@ const {form:nodeForm}=toRefs(props)
 const muxConnections=computed({get:()=>nodeForm.value.mux.max_connections||'',set:(v:string|number)=>{nodeForm.value.mux.max_connections=v===''?0:Number(v)}})
 const bridge=computed(()=>{if(!nodeForm.value.udp_over_tcp)nodeForm.value.udp_over_tcp=nodeUDPOverTCPDefaults();return nodeForm.value.udp_over_tcp})
 defineEmits<{submit:[]}>()
-watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value.tunnel_security='tls';if(value==='raw_udp')nodeForm.value.tunnel_udp_protocol=''})
+watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value.tunnel_security='tls';
+ // HTTP/3 already holds the UDP socket, so a second UDP listener would fail to bind.
+ if(value==='raw_udp'||value==='h3')nodeForm.value.tunnel_udp_protocol=''})
 </script>
 <template>
  <el-form label-position="top" data-testid="node-transport-form" @submit.prevent="$emit('submit')">
@@ -17,7 +19,7 @@ watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value
     <el-option label="raw(udp)" value="raw_udp"/>
    </el-select>
   </el-form-item>
-  <el-form-item v-if="nodeForm.tunnel_transport!=='raw_udp'" label="UDP 隧道协议">
+  <el-form-item v-if="!['raw_udp','h3'].includes(nodeForm.tunnel_transport)" label="UDP 隧道协议">
    <el-select v-model="nodeForm.tunnel_udp_protocol" data-testid="tunnel-udp-protocol">
     <el-option label="不启用" value=""/>
     <el-option label="raw(udp) 明文" value="plain_udp"/>

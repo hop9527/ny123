@@ -17,6 +17,12 @@ func udpTunnelProtocol(n *pb.NodeConfig) string {
 	if n == nil || !n.GetEnabled() || !n.GetTunnelExitEnabled() {
 		return ""
 	}
+	// HTTP/3 already holds the UDP socket on this host and port. A second UDP
+	// listener cannot bind, and that failure takes the whole sync down, so the
+	// HTTP/3 transport wins and the extra listener is skipped.
+	if tunnel.H3(n.GetTunnelProtocol()) {
+		return ""
+	}
 	if configured := n.GetTunnelUdpProtocol(); configured != "" {
 		return configured
 	}

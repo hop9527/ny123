@@ -4,6 +4,7 @@ package tunnel
 
 import (
 	"errors"
+
 	pb "github.com/nekopass/nekopass/internal/protocol"
 )
 
@@ -73,6 +74,11 @@ func Networks(mode string) []string {
 }
 func Raw(mode string) bool { t, _ := Split(mode); return t == "raw_tcp" }
 func UDP(mode string) bool { t, _ := Split(mode); return t == "raw_udp" }
+
+// UDPListener reports whether a mode holds the node's UDP listen socket. A raw
+// UDP tunnel does, and so does HTTP/3, which runs over QUIC. Only one of them
+// can bind the port, so a node may be configured with at most one.
+func UDPListener(mode string) bool { return UDP(mode) || H3(mode) }
 func MinimumVersion(mode string) int {
 	switch mode {
 	case "tls_h3":

@@ -243,8 +243,11 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 	}
 	// The UDP tunnel is a second transport on the same port, so it must be a UDP
 	// protocol and cannot duplicate a UDP tunnel_protocol (one UDP listener only).
-	if v.TunnelUDPProtocol != "" && (!tunnel.Valid(v.TunnelUDPProtocol) || !tunnel.UDP(v.TunnelUDPProtocol) || tunnel.UDP(v.TunnelProtocol)) {
-		fail(w, 400, "UDP 隧道协议无效：须为 UDP 传输，且不能与隧道协议同为 UDP")
+	// HTTP/3 runs over QUIC, so it holds the same UDP socket a UDP tunnel would.
+	// Two listeners cannot bind one port, and the second one fails the whole
+	// sync, so at most one of them may be configured.
+	if v.TunnelUDPProtocol != "" && (!tunnel.Valid(v.TunnelUDPProtocol) || !tunnel.UDP(v.TunnelUDPProtocol) || tunnel.UDPListener(v.TunnelProtocol)) {
+		fail(w, 400, "UDP 隧道协议无效：须为 UDP 传输，且不能与隧道协议同时占用同一端口（HTTP/3 本身就走 UDP）")
 		return
 	}
 	for _, list := range [][]string{v.NetworkInterfaces, v.ProbeRxInterfaces, v.ProbeTxInterfaces} {
