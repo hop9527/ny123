@@ -31,6 +31,7 @@ UDP 规则导入导出选择「Nekopass 完整备份」，保留协议类型和�
 ## UDP over TCP 落地桥
 
 出口到落地机这一段被 UDP 限速、而同一线路的 TCP 正常时，可以让出口把数据报封进 TCP 交给落地机还原成 UDP，入口到出口的隧道协议不受影响。启动命令与面板配置见 [UDP over TCP 落地桥](./udp-over-tcp.md)。
+
 ## 出口同时提供 TCP 与 UDP 隧道（`tunnel_udp_protocol`）
 
 `NodeConfig.tunnel_protocol` 描述出口的主隧道；`NodeConfig.tunnel_udp_protocol`（字段 37，可空）描述出口在同一 `tunnel_listen_host:tunnel_listen_port` 上额外监听的 UDP 隧道。
@@ -47,6 +48,6 @@ Agent 侧行为（`internal/agent/tunnel_udp_protocol.go`）：
 3. UDP 监听与 TCP 监听互不重建：只改 `tunnel_udp_protocol` 不会影响 TCP 会话；只改主协议只重建 TCP。
 4. 授权校验（`udp_native.go`、`random_udp_server.go`）读的是节点实际发布的 UDP 协议，而不是全局的 `tunnel_protocol`，所以「TCP 隧道 + UDP 隧道」并存时 UDP 规则能被正确放行。
 
-规则侧：`EgressRule.protocol = udp` 的规则使用出口的 UDP 协议，`tcp` 规则使用主协议；两者可以指向同一个 `host:port`，因为传输层不同、端口可以复用。
+规则侧：控制面在下发前按规则协议改写 `Rule.tunnel_protocol`（`internal/control/udp_tunnel_rule.go`）——`protocol = udp` 的规则取出口的 `tunnel_udp_protocol`（为空则保留主协议），`tcp` 规则仍用主协议。入口 Agent 的 `dialDatagramTunnel` 只读这个字段决定走原生 UDP、random UDP、HTTP/3 还是 TCP 帧化，因此这一步不能省：否则出口虽然监听了 UDP，UDP 规则仍会被塞进 TCP 隧道。两者可以指向同一个 `host:port`，因为传输层不同、端口可以复用。
 
 控制面：`nodes.tunnel_udp_protocol`（迁移 052）由节点配置保存与下发，`GET /admin/nodes/{id}/protocols` 会回读该字段。

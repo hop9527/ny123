@@ -581,6 +581,9 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 	if e != nil {
 		return nil, e
 	}
+	if e = applyUDPExitProtocols(ctx, tx, out); e != nil {
+		return nil, e
+	}
 	if out.Node.TunnelExitEnabled {
 		rows, e = tx.Query(ctx, `SELECT ingress_server_id,token FROM server_tunnel_links WHERE egress_server_id=$1 AND (ingress_server_id=ingress_node_id OR $2) ORDER BY ingress_server_id`, nodeID, r.ProtocolVersion >= pb.NodeServersVersion)
 		if e != nil {
