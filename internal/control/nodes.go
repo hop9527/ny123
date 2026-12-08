@@ -164,6 +164,12 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 			return
 		}
 	}
+	// HTTP/3 is QUIC: it only exists with TLS. A partial save that switches the
+	// transport to h3 carries no security choice, so pin it rather than failing
+	// with "unsupported tunnel transport or security".
+	if v.TunnelTransport == "h3" {
+		v.TunnelSecurity = "tls"
+	}
 	if v.TunnelTransport != "" || v.TunnelSecurity != "" {
 		v.TunnelProtocol, e = tunnel.Compose(v.TunnelTransport, v.TunnelSecurity)
 		if e != nil {
