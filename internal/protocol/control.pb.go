@@ -2602,9 +2602,15 @@ type NodeConfig struct {
 	// native UDP datagrams, so a throttled UDP path between this exit and the
 	// landing server can be avoided. The bridge unwraps the TCP stream back into
 	// UDP next to the target.
-	UdpOverTcp    *UDPOverTCPConfig `protobuf:"bytes,36,opt,name=udp_over_tcp,json=udpOverTcp,proto3" json:"udp_over_tcp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	UdpOverTcp *UDPOverTCPConfig `protobuf:"bytes,36,opt,name=udp_over_tcp,json=udpOverTcp,proto3" json:"udp_over_tcp,omitempty"`
+	// Optional second tunnel transport served on the same tunnel_listen_host and
+	// tunnel_listen_port, over UDP. Empty means TCP only. UDP and TCP ports do
+	// not collide, so an exit can carry TCP rules on its TCP tunnel and UDP
+	// rules on the UDP tunnel without a second address: the panel points UDP
+	// rules at the same host:port with this protocol.
+	TunnelUdpProtocol string `protobuf:"bytes,37,opt,name=tunnel_udp_protocol,json=tunnelUdpProtocol,proto3" json:"tunnel_udp_protocol,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *NodeConfig) Reset() {
@@ -2887,6 +2893,13 @@ func (x *NodeConfig) GetUdpOverTcp() *UDPOverTCPConfig {
 		return x.UdpOverTcp
 	}
 	return nil
+}
+
+func (x *NodeConfig) GetTunnelUdpProtocol() string {
+	if x != nil {
+		return x.TunnelUdpProtocol
+	}
+	return ""
 }
 
 type UDPOverTCPConfig struct {
@@ -4791,7 +4804,7 @@ const file_api_control_proto_rawDesc = "" +
 	"generation\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"\xfb\f\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\xab\r\n" +
 	"\n" +
 	"NodeConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1f\n" +
@@ -4833,7 +4846,8 @@ const file_api_control_proto_rawDesc = "" +
 	"\x13probe_rx_interfaces\x18\" \x03(\tR\x11probeRxInterfaces\x12.\n" +
 	"\x13probe_tx_interfaces\x18# \x03(\tR\x11probeTxInterfaces\x12?\n" +
 	"\fudp_over_tcp\x18$ \x01(\v2\x1d.nekopass.v1.UDPOverTCPConfigR\n" +
-	"udpOverTcp\"\xe2\x01\n" +
+	"udpOverTcp\x12.\n" +
+	"\x13tunnel_udp_protocol\x18% \x01(\tR\x11tunnelUdpProtocol\"\xe2\x01\n" +
 	"\x10UDPOverTCPConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x12\n" +
 	"\x04host\x18\x02 \x01(\tR\x04host\x12\x12\n" +

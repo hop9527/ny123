@@ -70,10 +70,13 @@ func (e *Engine) startRandomUDP(node *pb.NodeConfig) error {
 func (l *randomUDPListener) Close() { l.cancel(); l.socket.Close() }
 func (l *randomUDPListener) allowed(a *randomUDPAssociation) bool {
 	n, p := l.e.node.Load(), l.e.tunnelPolicy.Load()
+	// The UDP transport this node publishes, which differs from tunnel_protocol
+	// when the exit serves TCP and UDP side by side.
+	served := udpTunnelProtocol(n)
 	if a.datagrams != nil {
-		return a.ctx.Err() == nil && n != nil && n.Enabled && n.TunnelExitEnabled && n.TunnelProtocol == l.node.TunnelProtocol && n.Mux.GetEnabled() && p != nil && p.links[a.ingressID()] == a.linkKey
+		return a.ctx.Err() == nil && served == l.node.TunnelProtocol && n.Mux.GetEnabled() && p != nil && p.links[a.ingressID()] == a.linkKey
 	}
-	return a.ctx.Err() == nil && n != nil && n.Enabled && n.TunnelExitEnabled && n.TunnelProtocol == "random_udp" && n.Random.GetKey() == l.node.Random.GetKey() && n.Random.GetCipher() == l.node.Random.GetCipher() && p != nil && len(a.linkKey) == 64 && p.links[a.ingressID()] == a.linkKey
+	return a.ctx.Err() == nil && served == "random_udp" && n.Random.GetKey() == l.node.Random.GetKey() && n.Random.GetCipher() == l.node.Random.GetCipher() && p != nil && len(a.linkKey) == 64 && p.links[a.ingressID()] == a.linkKey
 }
 func (l *randomUDPListener) read() {
 	defer l.e.wg.Done()

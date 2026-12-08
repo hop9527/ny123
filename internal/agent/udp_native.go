@@ -375,7 +375,9 @@ func (e *Engine) runNativeUDP(l *nativeUDPListener, peer *nativePeer, open nativ
 	defer target.Close()
 	e.relayDatagrams(peer.ctx, conn, target, func() bool {
 		node, policy := e.node.Load(), e.tunnelPolicy.Load()
-		return node != nil && node.Enabled && node.TunnelExitEnabled && node.TunnelProtocol == l.node.TunnelProtocol && policy != nil && policy.links[open.Ingress] == peer.key && h2RuleAllowed(policy, open.h2Open)
+		// Compare against the UDP transport this node publishes, which is not the
+		// TCP tunnel_protocol when both run on one exit.
+		return node != nil && udpTunnelProtocol(node) == l.node.TunnelProtocol && policy != nil && policy.links[open.Ingress] == peer.key && h2RuleAllowed(policy, open.h2Open)
 	})
 }
 

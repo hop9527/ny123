@@ -49,10 +49,13 @@ type NodeInput struct {
 	TunnelTransport        string              `json:"tunnel_transport"`
 	TunnelSecurity         string              `json:"tunnel_security"`
 	TunnelProtocol         string              `json:"tunnel_protocol"`
-	TunnelListenHost       string              `json:"tunnel_listen_host"`
-	TunnelListenPort       int                 `json:"tunnel_listen_port"`
-	TunnelPublicHost       string              `json:"tunnel_public_host"`
-	AllowedIngressIDs      []int64             `json:"allowed_ingress_ids"`
+	// A second tunnel transport served on the same host and port over UDP, so
+	// an exit can carry UDP rules natively while its TCP tunnel keeps running.
+	TunnelUDPProtocol string  `json:"tunnel_udp_protocol"`
+	TunnelListenHost  string  `json:"tunnel_listen_host"`
+	TunnelListenPort  int     `json:"tunnel_listen_port"`
+	TunnelPublicHost  string  `json:"tunnel_public_host"`
+	AllowedIngressIDs []int64 `json:"allowed_ingress_ids"`
 }
 
 var nodeTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
@@ -220,6 +223,12 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 		fail(w, 400, "节点配置参数无效")
 		return
 	}
+	// The UDP tunnel is a second transport on the same port, so it must be a UDP
+	// protocol and cannot duplicate a UDP tunnel_protocol (one UDP listener only).
+	if v.TunnelUDPProtocol != "" && (!tunnel.Valid(v.TunnelUDPProtocol) || !tunnel.UDP(v.TunnelUDPProtocol) || tunnel.UDP(v.TunnelProtocol)) {
+		fail(w, 400, "UDP 隧道协议无效：须为 UDP 传输，且不能与隧道协议同为 UDP")
+		return
+	}
 	for _, list := range [][]string{v.NetworkInterfaces, v.ProbeRxInterfaces, v.ProbeTxInterfaces} {
 		for _, iface := range list {
 			if len(iface) == 0 || len(iface) > 64 || strings.ContainsAny(iface, " /\t\r\n") {
@@ -380,7 +389,7 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 			return
 		}
 	}
-	tag, e := tx.Exec(ctx, `UPDATE nodes SET name=$2,public_address=$3,notes=$4,enabled=$5,listen_host=$6,port_min=$7,port_max=$8,max_connections=$9,dial_timeout_seconds=$10,idle_timeout_seconds=$11,probe_interval_seconds=$12,disk_path=$13,network_interfaces=$14,allow_direct=$15,tunnel_exit_enabled=$16,tunnel_protocol=$17,tunnel_listen_host=$18,tunnel_listen_port=$19,tunnel_public_host=$20,token=$21,token_hash=$22,ingress_enabled=$23,probe_rx_interfaces=COALESCE($24,probe_rx_interfaces),probe_tx_interfaces=COALESCE($25,probe_tx_interfaces),config_revision=(SELECT value+1 FROM revision WHERE id=1) WHERE id=$1`, id, v.Name, v.PublicAddress, v.Notes, v.Enabled, v.ListenHost, v.PortMin, v.PortMax, v.MaxConnections, v.DialTimeoutSeconds, v.IdleTimeoutSeconds, v.ProbeIntervalSeconds, v.DiskPath, interfaces, v.AllowDirect, v.TunnelExitEnabled, v.TunnelProtocol, v.TunnelListenHost, v.TunnelListenPort, v.TunnelPublicHost, token, tokenHash, v.IngressEnabled, rxInterfaces, txInterfaces)
+	tag, e := tx.Exec(ctx, `UPDATE nodes SET name=$2,public_address=$3,notes=$4,enabled=$5,listen_host=$6,port_min=$7,port_max=$8,max_connections=$9,dial_timeout_seconds=$10,idle_timeout_seconds=$11,probe_interval_seconds=$12,disk_path=$13,network_interfaces=$14,allow_direct=$15,tunnel_exit_enabled=$16,tunnel_protocol=$17,tunnel_listen_host=$18,tunnel_listen_port=$19,tunnel_public_host=$20,token=$21,token_hash=$22,ingress_enabled=$23,probe_rx_interfaces=COALESCE($24,probe_rx_interfaces),probe_tx_interfaces=COALESCE($25,probe_tx_interfaces),tunnel_udp_protocol=$26,config_revision=(SELECT value+1 FROM revision WHERE id=1) WHERE id=$1`, id, v.Name, v.PublicAddress, v.Notes, v.Enabled, v.ListenHost, v.PortMin, v.PortMax, v.MaxConnections, v.DialTimeoutSeconds, v.IdleTimeoutSeconds, v.ProbeIntervalSeconds, v.DiskPath, interfaces, v.AllowDirect, v.TunnelExitEnabled, v.TunnelProtocol, v.TunnelListenHost, v.TunnelListenPort, v.TunnelPublicHost, token, tokenHash, v.IngressEnabled, rxInterfaces, txInterfaces, v.TunnelUDPProtocol)
 	if e != nil {
 		s.dbError(w, e)
 		return

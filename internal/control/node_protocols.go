@@ -26,6 +26,7 @@ type NodeProtocolsInput struct {
 	TunnelTransport        string              `json:"tunnel_transport"`
 	TunnelSecurity         string              `json:"tunnel_security"`
 	TunnelProtocol         string              `json:"tunnel_protocol"`
+	TunnelUDPProtocol      string              `json:"tunnel_udp_protocol"`
 	TunnelListenHost       string              `json:"tunnel_listen_host"`
 	TunnelListenPort       int                 `json:"tunnel_listen_port"`
 	TunnelPublicHost       string              `json:"tunnel_public_host"`
@@ -63,10 +64,10 @@ func loadNodeInput(ctx context.Context, db interface {
 	var v NodeInput
 	var hash string
 	var data []byte
-	err := db.QueryRow(ctx, `SELECT name,public_address,notes,enabled,listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,probe_rx_interfaces,probe_tx_interfaces,token,token_hash,ingress_enabled,allow_direct,tunnel_exit_enabled,tunnel_protocol,tunnel_listen_host,tunnel_listen_port,tunnel_public_host,tls_config,
+	err := db.QueryRow(ctx, `SELECT name,public_address,notes,enabled,listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,probe_rx_interfaces,probe_tx_interfaces,token,token_hash,ingress_enabled,allow_direct,tunnel_exit_enabled,tunnel_protocol,tunnel_udp_protocol,tunnel_listen_host,tunnel_listen_port,tunnel_public_host,tls_config,
  COALESCE((SELECT array_agg(group_id ORDER BY group_id) FROM node_group_members WHERE node_id=n.id),'{}'),
  COALESCE((SELECT array_agg(ingress_node_id ORDER BY ingress_node_id) FROM node_tunnel_links WHERE egress_node_id=n.id),'{}')
- FROM nodes n WHERE id=$1`, id).Scan(&v.Name, &v.PublicAddress, &v.Notes, &v.Enabled, &v.ListenHost, &v.PortMin, &v.PortMax, &v.MaxConnections, &v.DialTimeoutSeconds, &v.IdleTimeoutSeconds, &v.ProbeIntervalSeconds, &v.DiskPath, &v.NetworkInterfaces, &v.ProbeRxInterfaces, &v.ProbeTxInterfaces, &v.Token, &hash, &v.IngressEnabled, &v.AllowDirect, &v.TunnelExitEnabled, &v.TunnelProtocol, &v.TunnelListenHost, &v.TunnelListenPort, &v.TunnelPublicHost, &data, &v.GroupIDs, &v.AllowedIngressIDs)
+ FROM nodes n WHERE id=$1`, id).Scan(&v.Name, &v.PublicAddress, &v.Notes, &v.Enabled, &v.ListenHost, &v.PortMin, &v.PortMax, &v.MaxConnections, &v.DialTimeoutSeconds, &v.IdleTimeoutSeconds, &v.ProbeIntervalSeconds, &v.DiskPath, &v.NetworkInterfaces, &v.ProbeRxInterfaces, &v.ProbeTxInterfaces, &v.Token, &hash, &v.IngressEnabled, &v.AllowDirect, &v.TunnelExitEnabled, &v.TunnelProtocol, &v.TunnelUDPProtocol, &v.TunnelListenHost, &v.TunnelListenPort, &v.TunnelPublicHost, &data, &v.GroupIDs, &v.AllowedIngressIDs)
 	if err != nil {
 		return v, hash, err
 	}

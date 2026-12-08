@@ -387,3 +387,44 @@ ss -tin dst <出口隧道地址> | grep -o 'retrans:[0-9]*/[0-9]*'
 TCP 的丢包恢复会阻塞该关联的全部数据报）。若 UDP 规则持续偏慢，优先考虑让出口用
 原生 UDP 传输（`plain_udp`/`random_udp`/`dtls_udp`），或在规则上启用 Mux 把大量短
 TCP 连接收敛为少数长连接。
+## 同一端口同时承载 TCP 与 UDP 隧道
+
+出口节点可以在同一个 `tunnel_listen_host:tunnel_listen_port` 上同时提供两种隧道：
+
+- `tunnel_protocol`：TCP 隧道，承载 TCP 规则（也可以承载 UDP 规则，见下文）。
+- `tunnel_udp_protocol`：UDP 隧道，只承载 UDP 规则，取值必须是 UDP 传输（`plain_udp`、`dtls_udp`、`random_udp`）。
+
+TCP 与 UDP 是不同传输层，端口号相同不会冲突，所以两条隧道都指向同一个 `host:port`，规则不需要迁移端口。
+
+### 配置步骤
+
+1. 在「节点 → 连接设置 → 传输协议」里把出口的传输协议设为 `raw(tcp)`（或 `h2`、`http/3`），作为 TCP 隧道。
+2. 在同一表单的「UDP 隧道协议」里选择 `raw(udp) 明文`、`raw(udp) DTLS` 或 `raw(udp) 全随机`，作为 UDP 隧道。
+3. 保存后出口会同时监听该端口的 TCP 与 UDP，Agent 配置里分别出现 `tunnel_protocol` 与 `tunnel_udp_protocol`。
+4. 把该出口上 **UDP 规则** 的隧道协议改为步骤 2 选择的值；TCP 规则继续使用 `tunnel_protocol`。
+
+> 保存时如果 `tunnel_protocol` 本身就是 UDP 传输（例如旧布局里的 `plain_udp`），则不需要也不能再设置 `tunnel_udp_protocol`：一个出口只有一个 UDP 监听。
+
+### 为什么这样能解决 UDP 卡顿
+
+UDP 规则如果走 TCP 隧道，会话会被塞进 TCP 流：丢包触发整条连接重传，多个 UDP 会话在同一条连接上互相排队（Mux 关闭时更明显，每个会话还各占一条 TCP 连接）。表现为延迟抖动、丢包放大和握手变慢。把 UDP 规则改走同端口的原生 UDP 隧道后：
+
+- 每条 UDP 会话独立收发，丢包只影响自己的数据报；
+- 不再受 TCP 队头阻塞影响，RTT 抖动明显降低；
+- 出口上的 TCP 隧道继续服务 TCP 规则，互不干扰。
+
+### 防火墙与云安全组
+
+同端口双隧道要求该端口的 **TCP 与 UDP** 都放行：
+
+```bash
+# nftables / iptables 示例（30123 为本例的隧道端口）
+iptables -A INPUT -p tcp --dport 30123 -j ACCEPT
+iptables -A INPUT -p udp --dport 30123 -j ACCEPT
+```
+
+云厂商安全组（例如 Azure NSG、阿里云安全组）需要分别添加一条 TCP 规则和一条 UDP 规则；只放行 TCP 时 UDP 隧道会一直无法握手，规则表现为持续超时。
+
+### 回退
+
+把「UDP 隧道协议」设为「不启用」并保存，出口会在不重建 TCP 监听的前提下停掉 UDP 监听；此时把 UDP 规则的隧道协议改回 `tunnel_protocol` 即可恢复原来的单隧道布局。

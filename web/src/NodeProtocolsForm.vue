@@ -6,7 +6,7 @@ const {form:nodeForm}=toRefs(props)
 const muxConnections=computed({get:()=>nodeForm.value.mux.max_connections||'',set:(v:string|number)=>{nodeForm.value.mux.max_connections=v===''?0:Number(v)}})
 const bridge=computed(()=>{if(!nodeForm.value.udp_over_tcp)nodeForm.value.udp_over_tcp=nodeUDPOverTCPDefaults();return nodeForm.value.udp_over_tcp})
 defineEmits<{submit:[]}>()
-watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value.tunnel_security='tls'})
+watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value.tunnel_security='tls';if(value==='raw_udp')nodeForm.value.tunnel_udp_protocol=''})
 </script>
 <template>
  <el-form label-position="top" data-testid="node-transport-form" @submit.prevent="$emit('submit')">
@@ -16,6 +16,15 @@ watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value
     <el-option label="h2" value="h2"/><el-option label="HTTP/3" value="h3"/>
     <el-option label="raw(udp)" value="raw_udp"/>
    </el-select>
+  </el-form-item>
+  <el-form-item v-if="nodeForm.tunnel_transport!=='raw_udp'" label="UDP 隧道协议">
+   <el-select v-model="nodeForm.tunnel_udp_protocol" data-testid="tunnel-udp-protocol">
+    <el-option label="不启用" value=""/>
+    <el-option label="raw(udp) 明文" value="plain_udp"/>
+    <el-option label="raw(udp) DTLS" value="dtls_udp"/>
+    <el-option label="raw(udp) 全随机" value="random_udp"/>
+   </el-select>
+   <span class="field-tip switch-hint">出口在同一 host:port 上再开一个 UDP 隧道，UDP 规则把隧道协议设为该值即可走原生 UDP，TCP 规则不受影响。</span>
   </el-form-item>
   <el-form-item v-if="['h3','raw_udp'].includes(nodeForm.tunnel_transport)" label="拥塞控制">
    <el-select v-model="nodeForm.brutal_enabled" data-testid="brutal-enabled"><el-option label="默认" :value="false"/><el-option label="Brutal" :value="true"/></el-select>

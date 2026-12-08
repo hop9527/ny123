@@ -176,6 +176,11 @@ func (e *Engine) configureTunnel(c *pb.ControlMessage) error {
 	// Apply runs this right after egress.update. Group probes need the node
 	// dial timeout and user expiry, which the rules given to update omit.
 	e.egress.configure(c)
+	// The UDP tunnel is configured on its own: an exit may now serve TCP and UDP
+	// on the same port, so it no longer competes with the TCP tunnel below.
+	if err := e.configureUDPTunnel(c); err != nil {
+		return err
+	}
 	if e.h3Listener != nil {
 		old := e.h3Listener.config
 		if c.Node != nil && c.Node.Enabled && c.Node.TunnelExitEnabled && c.Node.TunnelProtocol == old.TunnelProtocol && e.sameBrutal(old, c) && c.Node.TunnelListenHost == old.TunnelListenHost && c.Node.TunnelListenPort == old.TunnelListenPort && sameH2Listener(old.Tls, c.Node.Tls) && proto.Equal(old.Tls.GetQuicPadding(), c.Node.Tls.GetQuicPadding()) {
@@ -191,25 +196,6 @@ func (e *Engine) configureTunnel(c *pb.ControlMessage) error {
 		e.h3Listener = nil
 	}
 
-	if e.randomUDP != nil {
-		old := e.randomUDP.node
-		if c.Node != nil && c.Node.Enabled && c.Node.TunnelExitEnabled && c.Node.TunnelProtocol == old.TunnelProtocol && e.sameBrutal(old, c) && c.Node.TunnelListenHost == old.TunnelListenHost && c.Node.TunnelListenPort == old.TunnelListenPort && c.Node.UdpIdleTimeoutSeconds == old.UdpIdleTimeoutSeconds && proto.Equal(old.Mux, c.Node.Mux) && proto.Equal(old.Random, c.Node.Random) {
-			e.tunnelPolicy.Store(policyOf(c))
-			return nil
-		}
-		e.randomUDP.Close()
-		e.randomUDP = nil
-	}
-
-	if e.nativeUDP != nil {
-		if c.Node != nil && c.Node.Enabled && c.Node.TunnelExitEnabled && c.Node.TunnelProtocol == e.nativeUDP.node.TunnelProtocol && e.sameBrutal(e.nativeUDP.node, c) && proto.Equal(c.Node.Mux, e.nativeUDP.node.Mux) && (!tunnel.TLS(c.Node.TunnelProtocol) || proto.Equal(c.Node.Random, e.nativeUDP.node.Random)) && c.Node.TunnelListenHost == e.nativeUDP.node.TunnelListenHost && c.Node.TunnelListenPort == e.nativeUDP.node.TunnelListenPort {
-			e.tunnelPolicy.Store(policyOf(c))
-			return nil
-		}
-		e.nativeUDP.cancel()
-		e.nativeUDP.conn.Close()
-		e.nativeUDP = nil
-	}
 	if e.tunnel != nil {
 		old := e.tunnel.config
 		if c.Node != nil && c.Node.Enabled && c.Node.TunnelExitEnabled && old.Node != nil && old.Node.TunnelExitEnabled && old.Node.TunnelProtocol == c.Node.TunnelProtocol && old.Node.TunnelListenHost == c.Node.TunnelListenHost && old.Node.TunnelListenPort == c.Node.TunnelListenPort && sameH2Listener(old.Node.Tls, c.Node.Tls) && proto.Equal(old.Node.Mux, c.Node.Mux) && proto.Equal(old.Node.Random, c.Node.Random) {
@@ -228,7 +214,9 @@ func (e *Engine) configureTunnel(c *pb.ControlMessage) error {
 		e.tunnel.ln.Close()
 		e.tunnel = nil
 	}
-	if c.Node == nil || !c.Node.Enabled || !c.Node.TunnelExitEnabled {
+	if tcpTunnelProtocol(c.Node) == "" {
+		// UDP-only exit, or no exit at all: configureUDPTunnel already owns the
+		// tunnel in that case, so nothing is left to listen for here.
 		return nil
 	}
 	if !tunnel.Valid(c.Node.TunnelProtocol) {
@@ -252,13 +240,6 @@ func (e *Engine) configureTunnel(c *pb.ControlMessage) error {
 	if tunnel.H3(c.Node.TunnelProtocol) {
 		e.tunnelPolicy.Store(policyOf(c))
 		return e.startH3(c.Node)
-	}
-	if tunnel.UDP(c.Node.TunnelProtocol) {
-		e.tunnelPolicy.Store(policyOf(c))
-		if tunnel.Random(c.Node.TunnelProtocol) {
-			return e.startRandomUDP(c.Node)
-		}
-		return e.startNativeUDP(c.Node)
 	}
 	ln, err := net.Listen("tcp", address)
 	if err != nil {

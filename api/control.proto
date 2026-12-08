@@ -302,7 +302,13 @@ message NodeConfig {
   // landing server can be avoided. The bridge unwraps the TCP stream back into
   // UDP next to the target.
   UDPOverTCPConfig udp_over_tcp = 36;
-}
+  // Optional second tunnel transport served on the same tunnel_listen_host and
+  // tunnel_listen_port, over UDP. Empty means TCP only. UDP and TCP ports do
+  // not collide, so an exit can carry TCP rules on its TCP tunnel and UDP
+  // rules on the UDP tunnel without a second address: the panel points UDP
+  // rules at the same host:port with this protocol.
+  string tunnel_udp_protocol = 37;
+ }
 
 message UDPOverTCPConfig {
  bool enabled = 1;
