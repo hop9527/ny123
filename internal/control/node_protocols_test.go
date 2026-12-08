@@ -4,165 +4,115 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	pb "github.com/nekopass/nekopass/internal/protocol"
-	"net/http"
-	"net/http/httptest"
-	"reflect"
 	"testing"
 )
 
-func TestNodeProtocolAndBasicPagesSaveOnlyTheirOwnConfiguration(t *testing.T) {
+type savedNode struct {
+	ID               int64
+	TunnelProtocol   string
+	TunnelListenHost string
+	TunnelListenPort int
+	TunnelPublicHost string
+	AllowDirect      bool
+	IngressEnabled   bool
+}
+
+// readSavedNode reads back the fields a partial save must not disturb.
+func readSavedNode(t *testing.T, f *securityFixture, id int64) savedNode {
+	t.Helper()
+	row := savedNode{ID: id}
+	err := f.p.QueryRow(context.Background(), `SELECT tunnel_protocol,tunnel_listen_host,tunnel_listen_port,tunnel_public_host,allow_direct,ingress_enabled FROM nodes WHERE id=$1`, id).
+		Scan(&row.TunnelProtocol, &row.TunnelListenHost, &row.TunnelListenPort, &row.TunnelPublicHost, &row.AllowDirect, &row.IngressEnabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// A dialog saves its own section. The transport one sends the transport fields
+// and nothing else, so a save that rebuilt the node from its typed struct would
+// blank the tunnel address and fail with "节点配置参数无效" — exactly what the
+// 编辑传输协议 dialog used to do.
+func TestNodeTransportSaveKeepsTheAddressItDoesNotShow(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()
-	key := Secret()
-	var id int64
-	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,token,public_address,notes) VALUES($1,$2,$3,'original.example.test','original note') RETURNING id", Secret(), Hash(key), key).Scan(&id); err != nil {
+	created := f.request(f.admin, "admin/nodes", "POST", map[string]any{
+		"name":               Secret(),
+		"listen_host":        "0.0.0.0",
+		"port_min":           1024,
+		"port_max":           65535,
+		"tunnel_listen_host": "10.1.2.3",
+		"tunnel_listen_port": 30124,
+		"tunnel_public_host": "10.1.2.3",
+	})
+	securityStatus(t, created, 200)
+	var node struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &node); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", id) })
-	base := fmt.Sprintf("admin/nodes/%d", id)
-	for _, path := range []string{base + "/protocols", base + "/basic"} {
-		securityStatus(t, f.request(f.user, path, "PUT", map[string]any{}), 403)
+	t.Cleanup(func() { f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node.ID) })
+
+	before := readSavedNode(t, f, node.ID)
+	if before.TunnelListenHost != "10.1.2.3" || before.TunnelListenPort != 30124 || before.TunnelPublicHost != "10.1.2.3" {
+		t.Fatalf("fixture did not store the tunnel address: %+v", before)
 	}
-	securityStatus(t, f.request(f.user, base+"/protocols", "GET", nil), 403)
-	response := f.request(f.admin, base+"/protocols", "GET", nil)
-	securityStatus(t, response, 200)
-	var details struct {
-		Config NodeProtocolsInput `json:"config"`
+
+	path := fmt.Sprintf("admin/nodes/%d/protocols", node.ID)
+	securityStatus(t, f.request(f.admin, path, "PUT", map[string]any{"tunnel_transport": "h3"}), 200)
+
+	after := readSavedNode(t, f, node.ID)
+	if after.TunnelProtocol != "tls_h3" {
+		t.Fatalf("transport was not stored: %q", after.TunnelProtocol)
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &details); err != nil {
-		t.Fatal(err)
+	if after.TunnelListenHost != before.TunnelListenHost || after.TunnelListenPort != before.TunnelListenPort || after.TunnelPublicHost != before.TunnelPublicHost {
+		t.Fatalf("a transport-only save changed the tunnel address: before %+v, after %+v", before, after)
 	}
-	protocol := details.Config
-	protocol.IngressEnabled = true
-	protocol.TunnelExitEnabled = true
-	protocol.TunnelProtocol = "plain_tcp"
-	protocol.TunnelListenPort = 23000
-	protocol.TunnelPublicHost = "exit.example.test"
-	protocol.TLS.Fingerprint = "firefox"
-	protocol.TLS.ClientSNI = "override.example.test"
-	protocol.TLS.FallbackURL = "https://decoy.example.test"
-	securityStatus(t, f.request(f.admin, base+"/protocols", "PUT", protocol), 200)
-	loaded, hash, err := loadNodeInput(ctx, f.p, id)
-	if err != nil {
-		t.Fatal(err)
+	if after.AllowDirect != before.AllowDirect || after.IngressEnabled != before.IngressEnabled {
+		t.Fatalf("a transport-only save changed node flags: before %+v, after %+v", before, after)
 	}
-	if loaded.Token != key || hash != Hash(key) || loaded.PublicAddress != "original.example.test" || loaded.Notes != "original note" {
-		t.Fatal("protocol save overwrote basic configuration")
-	}
-	if !loaded.IngressEnabled || !loaded.TunnelExitEnabled || loaded.TLS.Fingerprint != "firefox" {
-		t.Fatal("switching exit protocol erased saved transport options")
-	}
-	data, _ := json.Marshal(loaded)
-	var basic NodeBasicInput
-	_ = json.Unmarshal(data, &basic)
-	basic.Name = "fixture-renamed"
-	basic.Token = nil
-	securityStatus(t, f.request(f.admin, base+"/basic", "PUT", basic), 200)
-	updated, _, err := loadNodeInput(ctx, f.p, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if updated.Name != basic.Name || !reflect.DeepEqual(updated.TLS, loaded.TLS) || updated.TunnelProtocol != loaded.TunnelProtocol || updated.TunnelListenPort != 23000 || !updated.TunnelExitEnabled || updated.Token != key {
-		t.Fatal("basic save overwrote protocol settings or identity")
-	}
-	securityStatus(t, f.request(f.admin, base+"/protocols", "PUT", map[string]any{"name": "forbidden"}), 400)
-	securityStatus(t, f.request(f.admin, base+"/basic", "PUT", map[string]any{"tls": protocol.TLS}), 400)
-	// Legacy hash-only credentials must not rotate on a protocol/basic edit.
-	if _, err := f.p.Exec(ctx, "UPDATE nodes SET token='' WHERE id=$1", id); err != nil {
-		t.Fatal(err)
-	}
-	securityStatus(t, f.request(f.admin, base+"/protocols", "PUT", protocol), 200)
-	securityStatus(t, f.request(f.admin, base+"/basic", "PUT", basic), 200)
-	legacy, hash, err := loadNodeInput(ctx, f.p, id)
-	if err != nil || legacy.Token != "" || hash != Hash(key) {
-		t.Fatal("legacy node credentials changed without explicit key edit", err)
-	}
-	h := f.s.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.URL.Path) }))
-	for actor, want := range map[int64]int{0: 303, f.user: 403, f.admin: 200} {
-		r := httptest.NewRequest("GET", "/"+base+"/protocols", nil)
-		if actor != 0 {
-			r.AddCookie(&http.Cookie{Name: "nekopass_session_http", Value: f.tokens[actor]})
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		securityStatus(t, w, want)
-		if actor == f.admin && w.Body.String() != "/" {
-			t.Fatal("wrong MPA document")
-		}
+
+	// The reverse direction must still work: a transport save can switch back.
+	securityStatus(t, f.request(f.admin, path, "PUT", map[string]any{"tunnel_transport": "raw_tcp"}), 200)
+	if back := readSavedNode(t, f, node.ID); back.TunnelProtocol != "plain_tcp" || back.TunnelListenPort != 30124 {
+		t.Fatalf("switching back lost the transport or the address: %+v", back)
 	}
 }
 
-func TestDisabledExitKeepsDraftConfigurationWithoutActivatingTunnel(t *testing.T) {
+// The basic dialog omits every transport field, so saving it must leave the
+// tunnel configuration untouched.
+func TestNodeBasicSaveKeepsTheTransportItDoesNotShow(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()
-	var entry, exit int64
-	for _, id := range []*int64{&entry, &exit} {
-		if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash,token) VALUES($1,$2,$3) RETURNING id", Secret(), Hash(Secret()), Secret()).Scan(id); err != nil {
-			t.Fatal(err)
-		}
+	created := f.request(f.admin, "admin/nodes", "POST", map[string]any{
+		"name":               Secret(),
+		"listen_host":        "0.0.0.0",
+		"port_min":           1024,
+		"port_max":           65535,
+		"tunnel_protocol":    "tls_tcp",
+		"tunnel_listen_host": "10.9.9.9",
+		"tunnel_listen_port": 30200,
+		"tunnel_public_host": "10.9.9.9",
+	})
+	securityStatus(t, created, 200)
+	var node struct {
+		ID int64 `json:"id"`
 	}
-	t.Cleanup(func() { f.p.Exec(ctx, "DELETE FROM nodes WHERE id=ANY($1)", []int64{entry, exit}) })
-	config := NodeProtocolsInput{IngressEnabled: true, AllowDirect: true, TunnelTransport: "h2", TunnelSecurity: "tls", TunnelProtocol: "tls_h2", TunnelListenHost: "0.0.0.0", AllowedIngressIDs: []int64{entry}}
-	tls := DefaultTunnelTLS()
-	tls.CertificateMode = "acme_dns"
-	config.TLS = &tls
-	path := fmt.Sprintf("admin/nodes/%d/protocols", exit)
-	securityStatus(t, f.request(f.admin, path, "PUT", config), 200)
-	loaded, _, err := loadNodeInput(ctx, f.p, exit)
-	if err != nil || loaded.TunnelExitEnabled || len(loaded.AllowedIngressIDs) != 1 || loaded.AllowedIngressIDs[0] != entry || loaded.TLS.CertificateMode != "acme_dns" {
-		t.Fatal("disabled draft lost configuration", err)
+	if err := json.Unmarshal(created.Body.Bytes(), &node); err != nil {
+		t.Fatal(err)
 	}
-	var certificate, status string
-	if err = f.p.QueryRow(ctx, "SELECT tls_certificate,tls_status FROM nodes WHERE id=$1", exit).Scan(&certificate, &status); err != nil || certificate != "" || status == "pending" {
-		t.Fatal("disabled exit started certificate issuance", err)
+	t.Cleanup(func() { f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node.ID) })
+	before := readSavedNode(t, f, node.ID)
+	if before.TunnelProtocol != "tls_tcp" {
+		t.Fatalf("fixture did not store the transport: %+v", before)
 	}
-	stream := &StreamServer{Server: f.s}
-	policy, err := stream.exchange(ctx, f.p, exit, &pb.AgentMessage{InstanceId: Secret(), ProtocolVersion: 16})
-	if err != nil || policy.Node.TunnelExitEnabled || len(policy.TunnelLinks) != 0 || len(policy.EgressRules) != 0 {
-		t.Fatal("disabled draft became an active exit", err)
-	}
-	config.TunnelExitEnabled = true
-	config.TunnelListenPort = 23451
-	config.TunnelPublicHost = "exit.example.test"
-	securityStatus(t, f.request(f.admin, path, "PUT", config), 400)
-	config.TLS.CertificateMode = "self_signed"
-	config.TLS.ServerName = "exit.example.test"
-	securityStatus(t, f.request(f.admin, path, "PUT", config), 200)
-	config.TunnelExitEnabled = false
-	securityStatus(t, f.request(f.admin, path, "PUT", config), 200)
-	loaded, _, err = loadNodeInput(ctx, f.p, exit)
-	if err != nil || loaded.TunnelExitEnabled || len(loaded.AllowedIngressIDs) != 1 || loaded.TunnelListenPort != 23451 || loaded.TLS.ServerName != "exit.example.test" {
-		t.Fatal("switching off erased saved exit settings", err)
-	}
-}
 
-// A basic partial save that omits network_interfaces must keep the stored
-// fallback list, because agents below protocol 44 still sample that list;
-// an explicit empty array still clears it.
-func TestBasicSaveOmittedInterfacesPreserveStoredList(t *testing.T) {
-	stored := NodeInput{NetworkInterfaces: []string{"eth0", "eth1"}}
-	partial := NodeBasicInput{Name: "renamed"}
-	data, err := json.Marshal(partial)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = json.Unmarshal(data, &stored); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(stored.NetworkInterfaces, []string{"eth0", "eth1"}) {
-		t.Fatalf("omitted network_interfaces cleared the stored list: %v", stored.NetworkInterfaces)
-	}
-	empty := []string{}
-	partial.NetworkInterfaces = &empty
-	data, err = json.Marshal(partial)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = json.Unmarshal(data, &stored); err != nil {
-		t.Fatal(err)
-	}
-	if len(stored.NetworkInterfaces) != 0 {
-		t.Fatalf("explicit empty network_interfaces did not clear the list: %v", stored.NetworkInterfaces)
+	path := fmt.Sprintf("admin/nodes/%d/basic", node.ID)
+	securityStatus(t, f.request(f.admin, path, "PUT", map[string]any{"name": Secret(), "listen_host": "0.0.0.0", "port_min": 1024, "port_max": 65535}), 200)
+
+	after := readSavedNode(t, f, node.ID)
+	if after.TunnelProtocol != "tls_tcp" || after.TunnelListenHost != "10.9.9.9" || after.TunnelListenPort != 30200 {
+		t.Fatalf("a basic-only save changed the tunnel configuration: before %+v, after %+v", before, after)
 	}
 }

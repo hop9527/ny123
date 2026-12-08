@@ -105,6 +105,15 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
  WHERE n.parent_node_id IS NULL ORDER BY n.id`)
 	s.sendRows(w, rows, e)
 }
+
+// mergeNodePartial folds the keys a partial save carried onto the stored node.
+// It takes the request's own JSON rather than the decoded struct: the dialogs
+// each own one section, so a struct marshalled back would carry every field the
+// dialog does not show as a zero value and reset it.
+func mergeNodePartial(stored *NodeInput, raw json.RawMessage) error {
+	return json.Unmarshal(raw, stored)
+}
+
 func (s *Server) saveNode(w http.ResponseWriter, r *http.Request) { s.saveNodePart(w, r, "full") }
 func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part string) {
 	if !admin(w, r) {
@@ -112,6 +121,7 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 	}
 	v := NodeInput{Enabled: true, ListenHost: "0.0.0.0", PortMin: 1024, PortMax: 65535, MaxConnections: 10000, DialTimeoutSeconds: 8, IdleTimeoutSeconds: 300, ProbeIntervalSeconds: 5, DiskPath: "/", NetworkInterfaces: []string{}, IngressEnabled: true, AllowDirect: true, TunnelProtocol: "plain_tcp", TunnelListenHost: "0.0.0.0"}
 	var partial any
+	var raw json.RawMessage
 	switch part {
 	case "basic":
 		partial = &NodeBasicInput{}
@@ -122,8 +132,11 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 		if !decode(w, r, &v) {
 			return
 		}
-	} else if !decode(w, r, partial) {
-		return
+	} else {
+		var ok bool
+		if raw, ok = decodeRaw(w, r, partial); !ok {
+			return
+		}
 	}
 	ctx := r.Context()
 	tx, e := s.ruleTx(ctx)
@@ -158,8 +171,7 @@ func (s *Server) saveNodePart(w http.ResponseWriter, r *http.Request, part strin
 			s.dbError(w, e)
 			return
 		}
-		data, _ := json.Marshal(partial)
-		if e = json.Unmarshal(data, &v); e != nil {
+		if e = mergeNodePartial(&v, raw); e != nil {
 			fail(w, 400, "节点配置参数无效")
 			return
 		}

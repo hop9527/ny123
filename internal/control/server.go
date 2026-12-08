@@ -107,24 +107,33 @@ func fail(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	_, ok := decodeRaw(w, r, v)
+	return ok
+}
+
+// decodeRaw decodes as decode does and also returns the request object's raw
+// JSON. A partial save folds exactly those keys onto the stored configuration,
+// so a field the form did not send keeps its value instead of being reset by
+// the typed struct's zero value.
+func decodeRaw(w http.ResponseWriter, r *http.Request, v any) (json.RawMessage, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	d := json.NewDecoder(r.Body)
 	var data json.RawMessage
 	if e := d.Decode(&data); e != nil || len(data) == 0 || data[0] != '{' {
 		fail(w, 400, "无效的请求内容")
-		return false
+		return nil, false
 	}
 	if e := d.Decode(new(any)); e != io.EOF {
 		fail(w, 400, "请求只能包含一个 JSON 对象")
-		return false
+		return nil, false
 	}
 	valueDecoder := json.NewDecoder(bytes.NewReader(data))
 	valueDecoder.DisallowUnknownFields()
 	if e := valueDecoder.Decode(v); e != nil {
 		fail(w, 400, "无效的请求内容")
-		return false
+		return nil, false
 	}
-	return true
+	return data, true
 }
 func current(r *http.Request) store.User { return r.Context().Value(userKey{}).(store.User) }
 func admin(w http.ResponseWriter, r *http.Request) bool {
