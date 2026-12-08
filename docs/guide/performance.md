@@ -349,3 +349,41 @@ ss -uam -p | awk '/^ESTAB|^UNCONN/{ if (match($0,/users:\(\("([^"]+)"/,m)) p=m[1
 对每份报告的每条规则执行一次 `rule_usage ... FOR UPDATE` 加一次 `UPDATE`，规则数多时是 O(规则数) 次往返。
 可按 `rule_id = ANY($2) ORDER BY rule_id FOR UPDATE` 一次取回旧值，在 Go 侧算出增量后用 `unnest` 批量更新，
 往返从 2N 降到 3。改动涉及计费累计，必须在有 PostgreSQL 的环境跑通 `internal/control` 的 `*_pg_test.go` 后再合并。
+
+## UDP 入口：队列深度、缓冲池与无锁授权
+
+UDP 规则的入口侧是「收包 → 复制 → 按关联排队 → 批量封装写入隧道」。
+Hysteria2/HTTP-3 这类 QUIC 客户端按突发发包（几十个数据报一批），并把每一个被丢弃的
+数据报都当成拥塞信号。原先的入口实现有三处开销会直接变成用户的「慢」：
+
+1. 每个关联的入队队列只有 32 个槽位，写协程在两次批量之间时，突发包会被 `default`
+   分支静默丢弃并退回配额。QUIC 收到丢失后重传，吞吐随即下降。
+   现在为 256 个槽位（`udpIngressQueueDepth`），可覆盖一次突发加一整批写入；单个
+   关联的内存仍由节点级 32 MiB 数据报预算（`maxQueuedUDPBytes`）兜底。
+2. 入口缓冲池只有 64 个缓冲，超出部分在收包热路径上逐个 `make`，垃圾直接体现为 GC
+   压力而不是转发。现在为 4096 个（`udpIngressPoolSize`，8 MiB）。
+3. 每收一个数据报都要拿账号锁判断是否可转发（`Account.valid()`），与真正在转发字节的
+   关联的配额结算互相争抢。现在用 `Account.serving()` 的无锁快照，每 64 个数据报
+   （`udpServingCheck`）复核一次；快照未就绪时自动回落到带锁判断，避免冷启动丢包。
+
+被停用或到期的账号最多再丢几十个数据报，随后由关联的周期性检查关闭会话，语义与之前一致。
+
+### 定位方法
+
+入口规则是 UDP 时 `ss -ltn` 看不到监听，这是正常的（`udp` 规则不建 TCP 监听）。查实时状态用：
+
+```
+ss -uam '( sport = :<规则端口> )'     # 看 skmem 的 d（内核丢弃）与 r（当前积压）
+nstat -n | grep UdpRcvbufErrors       # 机器级收缓冲溢出
+```
+
+隧道侧的健康度看入口到出口的 TCP 连接：
+
+```
+ss -tin dst <出口隧道地址> | grep -o 'retrans:[0-9]*/[0-9]*'
+```
+
+上千条隧道里有一定比例发生重传是 UDP-over-TCP 的固有代价（每条 UDP 关联一条 TCP，
+TCP 的丢包恢复会阻塞该关联的全部数据报）。若 UDP 规则持续偏慢，优先考虑让出口用
+原生 UDP 传输（`plain_udp`/`random_udp`/`dtls_udp`），或在规则上启用 Mux 把大量短
+TCP 连接收敛为少数长连接。

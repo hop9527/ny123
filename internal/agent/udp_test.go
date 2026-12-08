@@ -100,8 +100,12 @@ func TestUDPIngressPacketOwnershipAndFallback(t *testing.T) {
 	// Different sizes share the listener's read scratch. Queued payloads,
 	// including the fallback after the last loan, must remain independent.
 	scratch := make([]byte, udpIngressBufferSize)
+	sizes := make([]int, 0, cap(udpIngressBuffers)+1)
 	for i := 0; i <= cap(udpIngressBuffers); i++ {
-		size := 1 + i%len(scratch)
+		// Stay inside one buffer so the payload byte and length identify the
+		// packet whatever the pool size is.
+		size := 1 + i%(udpIngressBufferSize-1)
+		sizes = append(sizes, size)
 		scratch[0] = byte(i)
 		p := copyUDPIngressPacket(scratch[:size])
 		packets = append(packets, p)
@@ -111,7 +115,7 @@ func TestUDPIngressPacketOwnershipAndFallback(t *testing.T) {
 	}
 	clear(scratch)
 	for i, p := range packets {
-		if len(p.payload) != i+1 || p.payload[0] != byte(i) {
+		if len(p.payload) != sizes[i] || p.payload[0] != byte(i) {
 			t.Fatalf("packet %d changed before its write", i)
 		}
 	}
@@ -129,8 +133,8 @@ func TestUDPIngressPacketOwnershipAndFallback(t *testing.T) {
 
 func TestUDPIngressFullQueueAndShutdown(t *testing.T) {
 	const size = 1200
-	t.Run("32 packet burst", func(t *testing.T) {
-		testUDPIngressBurst(t, size, 0, 32, 1)
+	t.Run("burst beyond queue depth", func(t *testing.T) {
+		testUDPIngressBurst(t, size, 0, udpIngressQueueDepth, 1)
 	})
 	t.Run("shared budget", func(t *testing.T) {
 		// Other queues have already reserved all but two packets' worth.
@@ -144,7 +148,7 @@ func testUDPIngressBurst(t *testing.T, size int, precharged int64, wantFirst, wa
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.SetReadBuffer(256 << 10); err != nil {
+	if err := conn.SetReadBuffer(1 << 20); err != nil {
 		conn.Close()
 		t.Fatal(err)
 	}
@@ -173,10 +177,11 @@ func testUDPIngressBurst(t *testing.T, size int, precharged int64, wantFirst, wa
 		}
 	})
 
-	// The writer is still dialing. A second source confirms that the listener
-	// continued reading beyond the first burst and its four overflow packets.
+	// The writer is still dialing. The first source sends more than the queue
+	// holds, and a second source confirms that the listener kept reading past
+	// the overflow instead of stalling.
 	var sources []netip.AddrPort
-	for _, count := range []int{36, 1} {
+	for _, count := range []int{udpIngressQueueDepth + 4, 1} {
 		client, err := net.DialUDP("udp4", nil, conn.LocalAddr().(*net.UDPAddr))
 		if err != nil {
 			t.Fatal(err)

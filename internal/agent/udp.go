@@ -20,7 +20,18 @@ const maxQueuedUDPBytes = 32 << 20
 // Allow one association to absorb a short ingress burst while its writer is
 // busy. All queued packets still draw from the engine's shared 32 MiB budget.
 // Each association allocates channel slots; payload storage is acquired on use.
-const udpIngressQueueDepth = 32
+//
+// A QUIC peer (Hysteria2, HTTP/3) sends in bursts of dozens of datagrams, and
+// treats a dropped one as loss: a 32-slot queue silently dropped those bursts
+// whenever the writer was between batches. The depth now covers a burst plus a
+// full writer batch, so an application-level drop only happens when the shared
+// byte budget is exhausted. Slots cost a slice header each; payload memory is
+// still bounded by maxQueuedUDPBytes.
+const udpIngressQueueDepth = 256
+
+// How many datagrams pass between lock-free authorization checks on the
+// ingress read loop.
+const udpServingCheck = 64
 
 // Account for the queue entry and slice header even when a datagram has no
 // payload. Otherwise empty datagrams bypass the shared memory budget.
@@ -32,8 +43,14 @@ func udpQueueCharge(n int) int64 { return int64(max(n, minQueuedUDPItemBytes)) }
 // reusable storage across all listeners, including buffers currently in use.
 const udpIngressBufferSize = 2048
 
+// The pool must cover the datagrams in flight across every association. With
+// 64 buffers, every packet above that fell back to a fresh allocation on the
+// hot path, and the garbage it produced showed up as GC time instead of
+// forwarding. 4096 buffers are 8 MiB, small next to the 32 MiB datagram budget.
+const udpIngressPoolSize = 4096
+
 var udpIngressBuffers = func() chan []byte {
-	buffers := make(chan []byte, 64)
+	buffers := make(chan []byte, udpIngressPoolSize)
 	for range cap(buffers) {
 		buffers <- make([]byte, udpIngressBufferSize)
 	}
@@ -201,12 +218,21 @@ func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
 		l.mu.Unlock()
 	}()
 	buffer := make([]byte, maxDatagram)
+	// The lock-free authorization snapshot replaces a per-datagram account
+	// lock: that mutex was contended with the quota accounting of every
+	// association actually moving bytes. It is re-read every udpServingCheck
+	// packets, so a disabled or expired account loses at most a few dozen
+	// datagrams before the connection check ends its associations.
+	serving, seen := a.serving(), 0
 	for {
 		n, source, err := l.conn.ReadFromUDPAddrPort(buffer)
 		if err != nil {
 			return
 		}
-		if !a.valid() {
+		if seen++; seen >= udpServingCheck || !serving {
+			serving, seen = a.serving(), 0
+		}
+		if !serving {
 			continue
 		}
 		source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())

@@ -254,9 +254,11 @@ func (c *failingTarget) Write([]byte) (int, error) {
 	<-c.release
 	return 0, errors.New("tunnel failed")
 }
-func (c *failingTarget) Close() error                     { c.once.Do(func() { close(c.closed) }); return nil }
-func (c *failingTarget) LocalAddr() net.Addr              { return &net.UDPAddr{} }
-func (c *failingTarget) RemoteAddr() net.Addr             { return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9} }
+func (c *failingTarget) Close() error        { c.once.Do(func() { close(c.closed) }); return nil }
+func (c *failingTarget) LocalAddr() net.Addr { return &net.UDPAddr{} }
+func (c *failingTarget) RemoteAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}
+}
 func (c *failingTarget) SetDeadline(time.Time) error      { return nil }
 func (c *failingTarget) SetReadDeadline(time.Time) error  { return nil }
 func (c *failingTarget) SetWriteDeadline(time.Time) error { return nil }
@@ -564,7 +566,10 @@ func TestUDPIngressSlowTunnelIsNotIdle(t *testing.T) {
 			t.Fatal("an association with steady traffic was closed as idle")
 		}
 		close(stopClient)
-		time.Sleep(20 * time.Second)
+		// The queue may be holding a full depth of backlog when the client
+		// stops; the slow target drains one datagram per write delay before the
+		// idle timer can start.
+		time.Sleep(time.Duration(udpIngressQueueDepth)*target.delay + 20*time.Second)
 		synctest.Wait()
 		if s.ctx.Err() == nil {
 			t.Fatal("an idle association stayed open")
@@ -611,7 +616,8 @@ func TestUDPExitSlowTargetIsNotIdle(t *testing.T) {
 		default:
 		}
 		close(stopClient)
-		time.Sleep(20 * time.Second)
+		// One batch of backlogged datagrams drains at the target's delay each.
+		time.Sleep(time.Duration(datagramBatchSize)*target.delay + 20*time.Second)
 		synctest.Wait()
 		select {
 		case <-done:

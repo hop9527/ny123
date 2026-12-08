@@ -108,6 +108,24 @@ func (a *Account) publishLocked() {
 
 // expiresAt reports the expiry the lock-free snapshot knows, or 0 for never.
 func (a *Account) expiresAt() int64 { return a.authExpires.Load() }
+
+// serving answers "may this account be forwarded for right now?" without
+// taking the account lock. The UDP ingress asks it for every datagram it
+// receives, and that lock was contended with the quota accounting of the
+// associations actually moving bytes. Callers treat a false result as a
+// refusal for that packet; the periodic association check still ends the
+// session, so a stale snapshot cannot keep traffic flowing indefinitely.
+func (a *Account) serving() bool {
+	if !a.authReady.Load() {
+		// No snapshot yet (an account configured by a path that bypassed
+		// configure, or a freshly created one): fall back to the authoritative
+		// check. This is the cold case, so taking the lock is fine and keeps a
+		// listener from dropping traffic that is in fact still authorized.
+		return a.valid()
+	}
+	expires := a.authExpires.Load()
+	return expires == 0 || wallSeconds() < expires
+}
 func (a *Account) validLocked() bool {
 	return a.fatal == nil && a.policy != nil && a.policy.Enabled && (a.policy.ExpiresUnix == 0 || time.Now().Unix() < a.policy.ExpiresUnix)
 }
