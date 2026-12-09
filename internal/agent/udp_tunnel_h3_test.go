@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"net"
 	"testing"
 
 	pb "github.com/nekopass/nekopass/internal/protocol"
@@ -22,6 +23,35 @@ func TestUDPTunnelProtocolYieldsToHTTP3(t *testing.T) {
 	if got := tcpTunnelProtocol(node); got != "tls_h3" {
 		t.Fatalf("HTTP/3 is still the node's tunnel, got %q", got)
 	}
+}
+
+// Switching an exit off HTTP/3 puts a UDP tunnel on the same host and port.
+// configureTunnel releases the HTTP/3 listener before that bind, and the
+// release has to be synchronous — an async close made this exact switch fail
+// with "listen udp <host>:<port>: bind: address already in use".
+func TestH3ListenerCloseFreesTheUDPPortForTheUDPTunnel(t *testing.T) {
+	addr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	udp, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := udp.LocalAddr().String()
+	listener := &h3Listener{udp: udp}
+	listener.Close()
+
+	rebound, err := net.ListenUDP("udp", udp.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatalf("HTTP/3 did not release %s for the UDP tunnel: %v", bound, err)
+	}
+	rebound.Close()
+}
+
+// Close must tolerate a listener that startH3 only half built.
+func TestH3ListenerCloseToleratesPartialConstruction(t *testing.T) {
+	(&h3Listener{}).Close()
 }
 
 // Without HTTP/3 the second UDP transport is what carries UDP rules.

@@ -47,8 +47,25 @@ type h3Listener struct {
 	once          sync.Once
 }
 
+// Close releases every socket the listener holds. It is synchronous: callers
+// rely on the UDP port being free the moment Close returns, because a UDP
+// tunnel may bind the very same address right afterwards. Nil guards keep a
+// half-built listener (an error path in startH3) closable.
 func (l *h3Listener) Close() {
-	l.once.Do(func() { l.server.Close(); l.website.Close(); l.udp.Close(); l.tcp.Close() })
+	l.once.Do(func() {
+		if l.server != nil {
+			l.server.Close()
+		}
+		if l.website != nil {
+			l.website.Close()
+		}
+		if l.udp != nil {
+			l.udp.Close()
+		}
+		if l.tcp != nil {
+			l.tcp.Close()
+		}
+	})
 }
 func h3Authority(cfg *pb.TLSClientConfig, r *pb.Rule) string {
 	if cfg.Host != "" {

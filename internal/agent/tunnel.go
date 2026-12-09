@@ -176,24 +176,27 @@ func (e *Engine) configureTunnel(c *pb.ControlMessage) error {
 	// Apply runs this right after egress.update. Group probes need the node
 	// dial timeout and user expiry, which the rules given to update omit.
 	e.egress.configure(c)
+	// HTTP/3 binds the UDP socket of the tunnel port, and so does a UDP tunnel.
+	// Releasing a live HTTP/3 listener must happen before the UDP tunnel binds,
+	// or switching away from HTTP/3 fails with "bind: address already in use".
+	h3Kept := e.h3Listener != nil && e.h3Reusable(c)
+	if e.h3Listener != nil && !h3Kept {
+		e.h3Listener.Close()
+		e.h3Listener = nil
+	}
 	// The UDP tunnel is configured on its own: an exit may now serve TCP and UDP
 	// on the same port, so it no longer competes with the TCP tunnel below.
 	if err := e.configureUDPTunnel(c); err != nil {
 		return err
 	}
-	if e.h3Listener != nil {
-		old := e.h3Listener.config
-		if c.Node != nil && c.Node.Enabled && c.Node.TunnelExitEnabled && c.Node.TunnelProtocol == old.TunnelProtocol && e.sameBrutal(old, c) && c.Node.TunnelListenHost == old.TunnelListenHost && c.Node.TunnelListenPort == old.TunnelListenPort && sameH2Listener(old.Tls, c.Node.Tls) && proto.Equal(old.Tls.GetQuicPadding(), c.Node.Tls.GetQuicPadding()) {
-			pair, err := tls.X509KeyPair([]byte(c.Node.Tls.Certificate), []byte(c.Node.Tls.PrivateKey))
-			if err != nil {
-				return err
-			}
-			e.h2Certificate.Store(&pair)
-			e.tunnelPolicy.Store(policyOf(c))
-			return nil
+	if h3Kept {
+		pair, err := tls.X509KeyPair([]byte(c.Node.Tls.Certificate), []byte(c.Node.Tls.PrivateKey))
+		if err != nil {
+			return err
 		}
-		e.h3Listener.Close()
-		e.h3Listener = nil
+		e.h2Certificate.Store(&pair)
+		e.tunnelPolicy.Store(policyOf(c))
+		return nil
 	}
 
 	if e.tunnel != nil {
@@ -275,6 +278,16 @@ func (e *Engine) configureTunnel(c *pb.ControlMessage) error {
 	e.wg.Add(1)
 	go e.acceptTunnel(ctx, ln)
 	return nil
+}
+
+// h3Reusable reports whether the running HTTP/3 listener already matches the
+// incoming node config, so a no-op sync keeps its QUIC connections alive.
+func (e *Engine) h3Reusable(c *pb.ControlMessage) bool {
+	if e.h3Listener == nil {
+		return false
+	}
+	old := e.h3Listener.config
+	return c.Node != nil && c.Node.Enabled && c.Node.TunnelExitEnabled && c.Node.TunnelProtocol == old.TunnelProtocol && e.sameBrutal(old, c) && c.Node.TunnelListenHost == old.TunnelListenHost && c.Node.TunnelListenPort == old.TunnelListenPort && sameH2Listener(old.Tls, c.Node.Tls) && proto.Equal(old.Tls.GetQuicPadding(), c.Node.Tls.GetQuicPadding())
 }
 
 func sameH2Listener(a, b *pb.TLSServerConfig) bool {
