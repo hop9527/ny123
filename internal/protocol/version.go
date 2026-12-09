@@ -1,7 +1,14 @@
 package protocol
 
 // CurrentVersion is the configuration capability version advertised by the agent.
-const CurrentVersion int32 = 46
+const CurrentVersion int32 = 47
+
+// TunnelProofVersion exits accept the proof tunnel handshake: the ingress
+// proves the shared secret with an HMAC over a timestamp and nonce instead of
+// sending it, and the exit names the connection with a key-derived tag instead
+// of a fixed magic. Both ends must support it; the panel keeps the legacy
+// handshake for any pair that does not.
+const TunnelProofVersion int32 = 47
 
 // RuleDiagnosticVersion agents run the panel's rule Ping diagnostics
 // (ControlMessage.rule_diagnostic, AgentMessage.rule_diagnostic) and report

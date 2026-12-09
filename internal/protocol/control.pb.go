@@ -999,8 +999,13 @@ type Rule struct {
 	Random                *RandomConfig          `protobuf:"bytes,37,opt,name=random,proto3" json:"random,omitempty"`
 	Congestion            *TunnelCongestion      `protobuf:"bytes,38,opt,name=congestion,proto3" json:"congestion,omitempty"`
 	Mux                   *MuxConfig             `protobuf:"bytes,39,opt,name=mux,proto3" json:"mux,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Both ends support the proof handshake: the ingress proves the shared
+	// secret with an HMAC instead of sending it, and the exit recognises the
+	// connection by a key-derived tag instead of a fixed magic. Absent means the
+	// legacy handshake, which older exits only understand.
+	TunnelProofV2 bool `protobuf:"varint,40,opt,name=tunnel_proof_v2,json=tunnelProofV2,proto3" json:"tunnel_proof_v2,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Rule) Reset() {
@@ -1306,20 +1311,29 @@ func (x *Rule) GetMux() *MuxConfig {
 	return nil
 }
 
+func (x *Rule) GetTunnelProofV2() bool {
+	if x != nil {
+		return x.TunnelProofV2
+	}
+	return false
+}
+
 type EgressPeer struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeId        int64                  `protobuf:"varint,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	Host          string                 `protobuf:"bytes,2,opt,name=host,proto3" json:"host,omitempty"`
-	Port          int32                  `protobuf:"varint,3,opt,name=port,proto3" json:"port,omitempty"`
-	Token         string                 `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
-	Protocol      string                 `protobuf:"bytes,5,opt,name=protocol,proto3" json:"protocol,omitempty"`
-	Tls           *TLSClientConfig       `protobuf:"bytes,6,opt,name=tls,proto3" json:"tls,omitempty"`
-	Weight        int32                  `protobuf:"varint,7,opt,name=weight,proto3" json:"weight,omitempty"`
-	Standby       bool                   `protobuf:"varint,8,opt,name=standby,proto3" json:"standby,omitempty"`
-	TrafficRate   int64                  `protobuf:"varint,9,opt,name=traffic_rate,json=trafficRate,proto3" json:"traffic_rate,omitempty"`
-	Random        *RandomConfig          `protobuf:"bytes,10,opt,name=random,proto3" json:"random,omitempty"`
-	Congestion    *TunnelCongestion      `protobuf:"bytes,11,opt,name=congestion,proto3" json:"congestion,omitempty"`
-	Mux           *MuxConfig             `protobuf:"bytes,12,opt,name=mux,proto3" json:"mux,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	NodeId      int64                  `protobuf:"varint,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	Host        string                 `protobuf:"bytes,2,opt,name=host,proto3" json:"host,omitempty"`
+	Port        int32                  `protobuf:"varint,3,opt,name=port,proto3" json:"port,omitempty"`
+	Token       string                 `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
+	Protocol    string                 `protobuf:"bytes,5,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Tls         *TLSClientConfig       `protobuf:"bytes,6,opt,name=tls,proto3" json:"tls,omitempty"`
+	Weight      int32                  `protobuf:"varint,7,opt,name=weight,proto3" json:"weight,omitempty"`
+	Standby     bool                   `protobuf:"varint,8,opt,name=standby,proto3" json:"standby,omitempty"`
+	TrafficRate int64                  `protobuf:"varint,9,opt,name=traffic_rate,json=trafficRate,proto3" json:"traffic_rate,omitempty"`
+	Random      *RandomConfig          `protobuf:"bytes,10,opt,name=random,proto3" json:"random,omitempty"`
+	Congestion  *TunnelCongestion      `protobuf:"bytes,11,opt,name=congestion,proto3" json:"congestion,omitempty"`
+	Mux         *MuxConfig             `protobuf:"bytes,12,opt,name=mux,proto3" json:"mux,omitempty"`
+	// See Rule.tunnel_proof_v2: this peer understands the proof handshake.
+	TunnelProofV2 bool `protobuf:"varint,13,opt,name=tunnel_proof_v2,json=tunnelProofV2,proto3" json:"tunnel_proof_v2,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1436,6 +1450,13 @@ func (x *EgressPeer) GetMux() *MuxConfig {
 		return x.Mux
 	}
 	return nil
+}
+
+func (x *EgressPeer) GetTunnelProofV2() bool {
+	if x != nil {
+		return x.TunnelProofV2
+	}
+	return false
 }
 
 type OriginTLSConfig struct {
@@ -4625,7 +4646,7 @@ const file_api_control_proto_rawDesc = "" +
 	"quotaEpoch\x12/\n" +
 	"\x13metering_configured\x18\n" +
 	" \x01(\bR\x12meteringConfigured\x12#\n" +
-	"\rquota_blocked\x18\v \x01(\bR\fquotaBlocked\"\xc3\v\n" +
+	"\rquota_blocked\x18\v \x01(\bR\fquotaBlocked\"\xeb\v\n" +
 	"\x04Rule\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\x03R\x06userId\x12\x1f\n" +
@@ -4677,7 +4698,8 @@ const file_api_control_proto_rawDesc = "" +
 	"\n" +
 	"congestion\x18& \x01(\v2\x1d.nekopass.v1.TunnelCongestionR\n" +
 	"congestion\x12(\n" +
-	"\x03mux\x18' \x01(\v2\x16.nekopass.v1.MuxConfigR\x03mux\"\xa0\x03\n" +
+	"\x03mux\x18' \x01(\v2\x16.nekopass.v1.MuxConfigR\x03mux\x12&\n" +
+	"\x0ftunnel_proof_v2\x18( \x01(\bR\rtunnelProofV2\"\xc8\x03\n" +
 	"\n" +
 	"EgressPeer\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\x03R\x06nodeId\x12\x12\n" +
@@ -4694,7 +4716,8 @@ const file_api_control_proto_rawDesc = "" +
 	"\n" +
 	"congestion\x18\v \x01(\v2\x1d.nekopass.v1.TunnelCongestionR\n" +
 	"congestion\x12(\n" +
-	"\x03mux\x18\f \x01(\v2\x16.nekopass.v1.MuxConfigR\x03mux\"y\n" +
+	"\x03mux\x18\f \x01(\v2\x16.nekopass.v1.MuxConfigR\x03mux\x12&\n" +
+	"\x0ftunnel_proof_v2\x18\r \x01(\bR\rtunnelProofV2\"y\n" +
 	"\x0fOriginTLSConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1f\n" +
 	"\vserver_name\x18\x02 \x01(\tR\n" +

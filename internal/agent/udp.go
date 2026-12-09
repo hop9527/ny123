@@ -239,6 +239,12 @@ func (e *Engine) readUDP(l *udpListener, a *Account, count *atomic.Int64) {
 		l.mu.Lock()
 		session := l.sessions[source]
 		if session == nil && len(l.sessions) < 65536 {
+			// A scan or a spoofed source burst must not turn every port into a
+			// session with an exit dial behind it.
+			if e.udpSessions != nil && !e.udpSessions.allow(source.Addr().Unmap().String()) {
+				l.mu.Unlock()
+				continue
+			}
 			active := e.connections.Add(1)
 			if cap := e.maxConnections.Load(); cap > 0 && active > cap {
 				e.connections.Add(-1)

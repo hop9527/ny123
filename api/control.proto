@@ -157,12 +157,19 @@ message Rule {
   RandomConfig random = 37;
   TunnelCongestion congestion = 38;
   MuxConfig mux = 39;
+  // Both ends support the proof handshake: the ingress proves the shared
+  // secret with an HMAC instead of sending it, and the exit recognises the
+  // connection by a key-derived tag instead of a fixed magic. Absent means the
+  // legacy handshake, which older exits only understand.
+  bool tunnel_proof_v2 = 40;
 }
 message EgressPeer {
  int64 node_id = 1; string host = 2; int32 port = 3; string token = 4;
  string protocol = 5; TLSClientConfig tls = 6; int32 weight = 7; bool standby = 8; int64 traffic_rate = 9; RandomConfig random = 10;
  TunnelCongestion congestion = 11;
  MuxConfig mux = 12;
+ // See Rule.tunnel_proof_v2: this peer understands the proof handshake.
+ bool tunnel_proof_v2 = 13;
 }
 message OriginTLSConfig { bool enabled = 1; string server_name = 2; string root_ca = 3; repeated string alpn = 4; }
 message SharedTLSInbound {

@@ -9,14 +9,28 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
 var camouflageTransport = &http.Transport{DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 5 * time.Second, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 64, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 64, MaxResponseHeaderBytes: 64 << 10}
 
+// notFoundPage is a static body a plain origin server would return. The Go
+// default (text/plain, no Date, chunked over a raw connection) reads as a
+// bare net/http server to anyone probing the port, which is exactly the
+// fingerprint the decoy exists to avoid.
+var notFoundPage = []byte("<!DOCTYPE html>\n<html>\n<head><title>404 Not Found</title></head>\n<body>\n<center><h1>404 Not Found</h1></center>\n<hr><center>nginx</center>\n</body>\n</html>\n")
+
 func ordinary404(w http.ResponseWriter, r *http.Request) {
-	http.NotFound(w, r)
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(notFoundPage)))
+	if h.Get("Date") == "" {
+		h.Set("Date", time.Now().UTC().Format(http.TimeFormat))
+	}
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write(notFoundPage)
 }
 
 func camouflageHostMatches(got, expected string) bool {

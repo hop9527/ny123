@@ -14,12 +14,12 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nekopass/nekopass/internal/padding"
 	pb "github.com/nekopass/nekopass/internal/protocol"
 	"github.com/nekopass/nekopass/internal/tunnel"
-	"strings"
 )
 
 type udpStreamOpen struct {
@@ -307,6 +307,10 @@ type rawResponse struct {
 	conn    net.Conn
 	header  http.Header
 	started bool
+	// chunked is chosen at WriteHeader: a handler that knows its length (the
+	// plain 404 page, or a decoy response forwarded with Content-Length) is
+	// sent as a normal origin server would send it, not re-framed as chunked.
+	chunked bool
 }
 
 func (w *rawResponse) Header() http.Header { return w.header }
@@ -315,9 +319,14 @@ func (w *rawResponse) WriteHeader(status int) {
 		return
 	}
 	w.started = true
+	if w.header.Get("Date") == "" {
+		w.header.Set("Date", time.Now().UTC().Format(http.TimeFormat))
+	}
 	w.header.Set("Connection", "close")
-	w.header.Del("Content-Length")
-	w.header.Set("Transfer-Encoding", "chunked")
+	w.chunked = w.header.Get("Content-Length") == ""
+	if w.chunked {
+		w.header.Set("Transfer-Encoding", "chunked")
+	}
 	w.conn.Write([]byte("HTTP/1.1 " + strconv.Itoa(status) + " " + http.StatusText(status) + "\r\n"))
 	w.header.Write(w.conn)
 	w.conn.Write([]byte("\r\n"))
@@ -329,11 +338,13 @@ func (w *rawResponse) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if _, err := w.conn.Write([]byte(strconv.FormatInt(int64(len(p)), 16) + "\r\n")); err != nil {
-		return 0, err
+	if w.chunked {
+		if _, err := w.conn.Write([]byte(strconv.FormatInt(int64(len(p)), 16) + "\r\n")); err != nil {
+			return 0, err
+		}
 	}
 	n, err := w.conn.Write(p)
-	if err == nil {
+	if err == nil && w.chunked {
 		_, err = w.conn.Write([]byte("\r\n"))
 	}
 	return n, err
@@ -342,5 +353,7 @@ func (w *rawResponse) finish() {
 	if !w.started {
 		w.WriteHeader(404)
 	}
-	w.conn.Write([]byte("0\r\n\r\n"))
+	if w.chunked {
+		w.conn.Write([]byte("0\r\n\r\n"))
+	}
 }

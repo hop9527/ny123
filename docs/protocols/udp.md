@@ -51,3 +51,14 @@ Agent 侧行为（`internal/agent/tunnel_udp_protocol.go`）：
 规则侧：控制面在下发前按规则协议改写 `Rule.tunnel_protocol`（`internal/control/udp_tunnel_rule.go`）——`protocol = udp` 的规则取出口的 `tunnel_udp_protocol`（为空则保留主协议），`tcp` 规则仍用主协议。入口 Agent 的 `dialDatagramTunnel` 只读这个字段决定走原生 UDP、random UDP、HTTP/3 还是 TCP 帧化，因此这一步不能省：否则出口虽然监听了 UDP，UDP 规则仍会被塞进 TCP 隧道。两者可以指向同一个 `host:port`，因为传输层不同、端口可以复用。
 
 控制面：`nodes.tunnel_udp_protocol`（迁移 052）由节点配置保存与下发，`GET /admin/nodes/{id}/protocols` 会回读该字段。
+
+## 选择建议
+
+| 需求 | 选择 | 原因 |
+| --- | --- | --- |
+| 低延迟、实时业务 | raw(udp) / HTTP/3 | 原生数据报，无 TCP 队头阻塞；可开 Brutal |
+| 跨境 UDP 被限速、TCP 正常 | 主隧道 raw(tcp) + 不单独配 UDP 隧道 | 数据报帧化进 TCP，牺牲延迟换可用性 |
+| 抗 DPI / 抗主动探测 | 任意传输 + TLS 或全随机加密 | 明文 UDP 与帧化 TCP 都有固定特征 |
+| 会话数很多 | 开 Mux | 不加 Mux 时每个客户端地址+端口都新建一条隧道连接与握手 |
+
+入口侧对每个规则端口都有按源 IP 的**新会话限速**（默认允许 500 个突发、之后每秒 50 个）。端口扫描或伪造源地址的突发不会再变成成千上万个出口拨号，正常客户端（包括 NAT 后的用户）不受影响。出口侧未通过校验的数据报一律丢弃且不回应，既不放大流量，也不会给出可用的探测响应。

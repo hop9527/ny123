@@ -688,6 +688,22 @@ func (s *StreamServer) exchangeWithCredential(ctx context.Context, conn interfac
 			if rule.Tls != nil {
 				rule.Tls.SequenceAuth = r.ProtocolVersion >= 14 && version >= 14
 			}
+			// A rule carries its credential to the ingress, which is what
+			// decides how to present it. The proof handshake protects the
+			// secret on the wire, so it needs both ends to understand it;
+			// otherwise the legacy hello stays, and an exit serving both
+			// accepts either.
+			rule.TunnelProofV2 = tunnelProofAllowed(r.ProtocolVersion, int32(version))
+			for _, peer := range rule.EgressPeers {
+				peerVersion, peerKnown := tlsVersions[peer.NodeId]
+				if !peerKnown {
+					if e = tx.QueryRow(ctx, "SELECT protocol_version FROM nodes WHERE id=$1", peer.NodeId).Scan(&peerVersion); e != nil {
+						return nil, e
+					}
+					tlsVersions[peer.NodeId] = peerVersion
+				}
+				peer.TunnelProofV2 = tunnelProofAllowed(r.ProtocolVersion, int32(peerVersion))
+			}
 			if len(settings.TargetDenyCIDRs) > 0 && version < 14 {
 				rule.Enabled = false
 			}

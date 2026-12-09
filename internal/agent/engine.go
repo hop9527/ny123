@@ -39,18 +39,24 @@ type Engine struct {
 	muxCarriers map[string]int
 	muxTotal    int
 
-	clientTCPBrutal  *clientTCPBrutal
-	brutalBudget     *brutal.Budget
-	mu               sync.Mutex
-	state            *State
-	users            map[int64]*Account
-	retired          map[string]*Account
-	listeners        map[int64]*listener
-	tlsInbounds      map[int64]*tlsInboundListener
-	udpListeners     map[int64]*udpListener
-	udpQueued        atomic.Int64
-	udpNonceMu       sync.Mutex
-	udpNonces        map[string]time.Time
+	clientTCPBrutal *clientTCPBrutal
+	brutalBudget    *brutal.Budget
+	mu              sync.Mutex
+	state           *State
+	users           map[int64]*Account
+	retired         map[string]*Account
+	listeners       map[int64]*listener
+	tlsInbounds     map[int64]*tlsInboundListener
+	udpListeners    map[int64]*udpListener
+	udpQueued       atomic.Int64
+	udpNonceMu      sync.Mutex
+	udpNonces       map[string]time.Time
+	// probs keeps scanners from costing a goroutine per connection on the
+	// public tunnel port; udpSessions caps new UDP associations per address.
+	probes      *probeGuard
+	udpSessions *udpSessionGuard
+	// tunnelNonces refuses a replay of an accepted proof hello.
+	tunnelNonces     *tunnelNonceGuard
 	nativeUDP        *nativeUDPListener
 	randomUDP        *randomUDPListener
 	counters         map[int64]*atomic.Int64
@@ -125,6 +131,9 @@ func NewEngine(s *State, maxConnections int64) (*Engine, error) {
 	e.h2.randomUDP.brutalBudget = e.brutalBudget
 	e.udpListeners = map[int64]*udpListener{}
 	e.udpNonces = map[string]time.Time{}
+	e.probes = newProbeGuard()
+	e.udpSessions = newUDPSessionGuard()
+	e.tunnelNonces = newTunnelNonceGuard()
 	e.ddnsClient = ddns.NewClient
 	e.ipRecoveryAPI = iprecovery.NewClient
 	e.ipRecoveryProbe = iprecovery.Ping

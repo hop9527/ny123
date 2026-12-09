@@ -126,9 +126,14 @@ func dialTunnel(ctx context.Context, rule *pb.Rule, target string) (net.Conn, er
 		conn.Close()
 		return nil, err
 	}
-	if scheme != nil {
+	switch {
+	case rule.TunnelProofV2 && scheme != nil:
+		e = writeProofHello(conn, rule, target, true, scheme)
+	case rule.TunnelProofV2:
+		e = writeProofHello(conn, rule, target, false, nil)
+	case scheme != nil:
 		e = writePaddedHello(conn, rule, target, scheme)
-	} else {
+	default:
 		e = writeTunnelHello(conn, rule, target)
 	}
 	if e != nil {
@@ -330,6 +335,12 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 	defer stopUpstream()
 	defer upstream.Close()
 	_ = upstream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// A scanner that keeps sending bytes this port cannot parse is dropped on
+	// sight once it passes the strike limit, before any read or policy lookup.
+	clientIP := remoteIP(upstream)
+	if e.probes != nil && e.probes.blocked(clientIP) {
+		return
+	}
 	// Only the four byte magic is inspected before the request is parsed, so a
 	// tunnel connection needs no buffered reader: an 8 KiB buffer per
 	// connection was pure allocation on an exit carrying fifteen thousand of
@@ -339,59 +350,99 @@ func (e *Engine) handleTunnel(ctx context.Context, upstream net.Conn) {
 	if _, err := io.ReadFull(upstream, probe[:]); err != nil {
 		return
 	}
-	padded := probe == paddedTunnelMagic
-	if !padded && probe != tunnelMagic {
+	legacy := probe == tunnelMagic || probe == paddedTunnelMagic
+	paddedHello := probe == paddedTunnelMagic
+	var (
+		proof   *proofHello
+		policy  *tunnelPolicy
+		ingress int64
+		ruleID  int64
+		target  string
+		key     string
+		allowed *pb.EgressRule
+	)
+	if !legacy {
 		if probe[0] == 'N' && probe[1] == 'P' && probe[2] == 'T' {
 			// Reject incompatible padding versions before reading credentials or
 			// treating the binary request as an HTTP camouflage request.
 			return
 		}
-		e.handleUDPStream(ctx, upstream, bufio.NewReader(&bufferedConn{Conn: upstream, prefix: probe[:]}))
-		return
-	}
-	scheme, err := nodePadding(e.node.Load())
-	if err != nil || padded != (scheme != nil) {
-		return
-	}
-	if padded {
-		if _, ok := upstream.(*tls.Conn); !ok {
+		// Without the magic the connection begins with the ingress id the exit
+		// needs to find its key, which is what the proof handshake sends. Any
+		// other text is an HTTP probe: the UDP-over-TCP path or a decoy visitor,
+		// which must reach the camouflage handler.
+		var head [8]byte
+		copy(head[:4], probe[:])
+		if _, err := io.ReadFull(upstream, head[4:]); err != nil {
 			return
 		}
-	}
-	// The magic was already read as probe; the rest of the hello follows it.
-	var header [4 + 8 + 8 + 64 + 2]byte
-	copy(header[:4], probe[:])
-	if _, err := io.ReadFull(upstream, header[4:]); err != nil {
-		return
-	}
-	ingress := int64(binary.BigEndian.Uint64(header[4:12]))
-	if identity := authenticatedIngress(rawUpstream); identity != 0 && identity != ingress {
-		return
-	}
-	ruleID := int64(binary.BigEndian.Uint64(header[12:20]))
-	length := int(binary.BigEndian.Uint16(header[84:86]))
-	if length < 1 || length > 512 {
-		return
-	}
-	buf := make([]byte, length)
-	if _, err := io.ReadFull(upstream, buf); err != nil {
-		return
-	}
-	target := string(buf)
-	policy := e.tunnelPolicy.Load()
-	if policy == nil {
-		return
-	}
-	allowed := policy.rules[ingressRule{ingress, ruleID}]
-	key := string(header[20:84])
-	if allowed == nil || len(policy.links[ingress]) != 64 || policy.links[ingress] != key {
-		return
-	}
-	if padded {
-		if readAuthPadding(upstream, scheme) != nil {
+		if policy = e.tunnelPolicy.Load(); policy != nil {
+			proof = e.readProofHello(upstream, head, policy)
+		}
+		if proof == nil {
+			// Anything that is neither a tunnel nor HTTP is a scan: count it, and
+			// stop reading once ip is over the strike limit.
+			if !looksLikeHTTP(probe) && e.probes != nil && e.probes.strike(clientIP) {
+				return
+			}
+			e.handleUDPStream(ctx, upstream, bufio.NewReader(&bufferedConn{Conn: upstream, prefix: head[:]}))
 			return
 		}
-		upstream = padding.NewConn(upstream, scheme)
+		upstream = proof.conn
+		ingress, ruleID, target, key = proof.ingress, proof.rule, proof.target, proof.key
+		if identity := authenticatedIngress(rawUpstream); identity != 0 && identity != ingress {
+			return
+		}
+		policy = e.tunnelPolicy.Load()
+		allowed = policy.rules[ingressRule{ingress, ruleID}]
+		if allowed == nil || len(policy.links[ingress]) != 64 || policy.links[ingress] != key {
+			return
+		}
+	} else {
+		scheme, err := nodePadding(e.node.Load())
+		if err != nil || paddedHello != (scheme != nil) {
+			return
+		}
+		if paddedHello {
+			if _, ok := upstream.(*tls.Conn); !ok {
+				return
+			}
+		}
+		// The magic was already read as probe; the rest of the hello follows it.
+		var header [4 + 8 + 8 + 64 + 2]byte
+		copy(header[:4], probe[:])
+		if _, err := io.ReadFull(upstream, header[4:]); err != nil {
+			return
+		}
+		ingress = int64(binary.BigEndian.Uint64(header[4:12]))
+		if identity := authenticatedIngress(rawUpstream); identity != 0 && identity != ingress {
+			return
+		}
+		ruleID = int64(binary.BigEndian.Uint64(header[12:20]))
+		length := int(binary.BigEndian.Uint16(header[84:86]))
+		if length < 1 || length > 512 {
+			return
+		}
+		buf := make([]byte, length)
+		if _, err := io.ReadFull(upstream, buf); err != nil {
+			return
+		}
+		target = string(buf)
+		policy = e.tunnelPolicy.Load()
+		if policy == nil {
+			return
+		}
+		allowed = policy.rules[ingressRule{ingress, ruleID}]
+		key = string(header[20:84])
+		if allowed == nil || len(policy.links[ingress]) != 64 || policy.links[ingress] != key {
+			return
+		}
+		if scheme != nil {
+			if readAuthPadding(upstream, scheme) != nil {
+				return
+			}
+			upstream = padding.NewConn(upstream, scheme)
+		}
 	}
 	userID, epoch := allowed.UserId, allowed.QuotaEpoch
 	if !e.plainTunnelAllowed(ruleID, ingress, userID, epoch, target, key) {
