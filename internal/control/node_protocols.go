@@ -152,5 +152,15 @@ func (s *Server) nodeProtocols(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"node_id": id, "node_name": v.Name, "config": config, "ingress_nodes": choices})
+	// Changing transport on an exit breaks every ingress link and every rule
+	// that dials it, so the dialog needs the blast radius up front.
+	var linkedIngress, egressRules int64
+	if err := s.Pool.QueryRow(r.Context(), `SELECT
+		(SELECT count(*) FROM node_tunnel_links WHERE egress_node_id=$1),
+		(SELECT count(*) FROM rules WHERE egress_node_id=$1)`, id).Scan(&linkedIngress, &egressRules); err != nil {
+		s.dbError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"node_id": id, "node_name": v.Name, "config": config, "ingress_nodes": choices,
+		"linked_ingress_count": linkedIngress, "egress_rule_count": egressRules})
 }

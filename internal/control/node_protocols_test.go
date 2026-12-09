@@ -116,3 +116,44 @@ func TestNodeBasicSaveKeepsTheTransportItDoesNotShow(t *testing.T) {
 		t.Fatalf("a basic-only save changed the tunnel configuration: before %+v, after %+v", before, after)
 	}
 }
+
+// Switching transport on an exit breaks every ingress link and rule that dials
+// it, so the dialog reads the blast radius from the same response that carries
+// the config. Both counters must be present even when they are zero.
+func TestNodeProtocolsReportTransportChangeImpact(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	created := f.request(f.admin, "admin/nodes", "POST", map[string]any{
+		"name":               Secret(),
+		"listen_host":        "0.0.0.0",
+		"port_min":           1024,
+		"port_max":           65535,
+		"tunnel_listen_host": "10.7.7.7",
+		"tunnel_listen_port": 30300,
+		"tunnel_public_host": "10.7.7.7",
+	})
+	securityStatus(t, created, 200)
+	var node struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node.ID) })
+
+	got := f.request(f.admin, fmt.Sprintf("admin/nodes/%d/protocols", node.ID), "GET", nil)
+	securityStatus(t, got, 200)
+	var body struct {
+		LinkedIngressCount *int64 `json:"linked_ingress_count"`
+		EgressRuleCount    *int64 `json:"egress_rule_count"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.LinkedIngressCount == nil || body.EgressRuleCount == nil {
+		t.Fatalf("protocols response omitted the change impact: %s", got.Body.String())
+	}
+	if *body.LinkedIngressCount != 0 || *body.EgressRuleCount != 0 {
+		t.Fatalf("a fresh node reported existing dependants: %s", got.Body.String())
+	}
+}

@@ -1,24 +1,29 @@
 <script setup lang="ts">
-import {toRefs,watch,computed} from 'vue'
-import {nodeUDPOverTCPDefaults,type NodeProtocolsInput} from './node-protocol'
+import {toRefs,computed,ref} from 'vue'
+import {nodeUDPOverTCPDefaults,switchNodeTransport,transportSwitchMemory,type NodeProtocolsInput,type TransportSwitchMemory} from './node-protocol'
 const props=defineProps<{form:NodeProtocolsInput}>()
 const {form:nodeForm}=toRefs(props)
 const muxConnections=computed({get:()=>nodeForm.value.mux.max_connections||'',set:(v:string|number)=>{nodeForm.value.mux.max_connections=v===''?0:Number(v)}})
 const bridge=computed(()=>{if(!nodeForm.value.udp_over_tcp)nodeForm.value.udp_over_tcp=nodeUDPOverTCPDefaults();return nodeForm.value.udp_over_tcp})
 defineEmits<{submit:[]}>()
-watch(()=>nodeForm.value.tunnel_transport,value=>{if(value==='h3')nodeForm.value.tunnel_security='tls';
- // HTTP/3 already holds the UDP socket, so a second UDP listener would fail to bind.
- if(value==='raw_udp'||value==='h3')nodeForm.value.tunnel_udp_protocol=''})
+// Switching transport rewrites every field the new transport ignores; the
+// component lists those rewrites instead of changing them silently.
+const memory:TransportSwitchMemory=transportSwitchMemory(props.form)
+const switchNotes=ref<string[]>([])
+const transport=computed({get:()=>nodeForm.value.tunnel_transport,set:value=>{switchNotes.value=switchNodeTransport(nodeForm.value,value,memory)}})
+function resetTransportState(){memory.udpProtocol=transportSwitchMemory(nodeForm.value).udpProtocol;switchNotes.value=[]}
+defineExpose({resetTransportState})
 </script>
 <template>
  <el-form label-position="top" data-testid="node-transport-form" @submit.prevent="$emit('submit')">
   <el-form-item label="传输协议">
-   <el-select v-model="nodeForm.tunnel_transport">
+   <el-select v-model="transport" data-testid="tunnel-transport">
     <el-option label="raw(tcp)" value="raw_tcp"/>
     <el-option label="h2" value="h2"/><el-option label="HTTP/3" value="h3"/>
     <el-option label="raw(udp)" value="raw_udp"/>
    </el-select>
   </el-form-item>
+  <p v-for="note in switchNotes" :key="note" class="field-tip switch-hint" data-testid="transport-switch-note">{{note}}</p>
   <el-form-item v-if="!['raw_udp','h3'].includes(nodeForm.tunnel_transport)" label="UDP 隧道协议">
    <el-select v-model="nodeForm.tunnel_udp_protocol" data-testid="tunnel-udp-protocol">
     <el-option label="不启用" value=""/>
