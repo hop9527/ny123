@@ -1,0 +1,17 @@
+{
+  "log": { "level": "info" },
+  "inbounds": [
+    { "type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": 1089 }
+  ],
+  "outbounds": [
+    {
+      "type": "trojan",
+      "tag": "out",
+      "server": "172.238.56.109",
+      "server_port": 10086,
+      "password": "971759404db7d49bd6957b9c700c4f90",
+      "tls": { "enabled": true, "insecure": true, "server_name": "www.iqiyi.com" },
+      "multiplex": { "enabled": true, "protocol": "h2mux" }
+    }
+  ]
+}
