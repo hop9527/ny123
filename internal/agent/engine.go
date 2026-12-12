@@ -754,7 +754,7 @@ func (e *Engine) reportUsage(releaseIdle bool) (*pb.AgentMessage, error) {
 	}
 	if err := e.state.checkpoint(users, values, retired); err != nil {
 		for _, a := range e.users {
-			a.fatal = err
+			a.failLocked(err)
 		}
 		return nil, err
 	}

@@ -72,8 +72,8 @@ type statusNode struct {
 	Ingress bool           `json:"ingress_enabled"`
 	Exit    bool           `json:"tunnel_exit_enabled"`
 	Servers []statusServer `json:"servers"`
-	// Removable: every server of the node is switched off or has been gone
-	// for statusDeletableAfter, so deleting the node drops no running machine.
+	// Removable follows deleteNode's online check for the whole node.
+	// Removing an individual server uses the longer statusDeletableAfter.
 	Removable bool `json:"removable"`
 }
 
@@ -121,9 +121,7 @@ const nodeStatusQuery = `WITH servers AS (
 	LEFT JOIN LATERAL (SELECT true AS ready FROM node_traffic_counters WHERE node_id=n.id LIMIT 1) pc ON true
 	LEFT JOIN node_probe_traffic_daily d ON d.node_id=n.id AND d.day=(now() AT TIME ZONE 'Asia/Shanghai')::date
 )
-SELECT owner.id, owner.name, owner.enabled, owner.ingress_enabled, owner.tunnel_exit_enabled, to_jsonb(s),
- COALESCE((SELECT bool_and(NOT (m.enabled AND COALESCE(m.last_seen>now()-interval '12 seconds',false)))
-  FROM nodes m WHERE COALESCE(m.parent_node_id,m.id)=owner.id), false) AS removable
+SELECT owner.id, owner.name, owner.enabled, owner.ingress_enabled, owner.tunnel_exit_enabled, to_jsonb(s)
 FROM servers s JOIN nodes owner ON owner.id=s.owner_id
 ORDER BY owner.id,(s.id=owner.id) DESC,s.id`
 
@@ -214,7 +212,7 @@ func (s *Server) loadNodeStatus(ctx context.Context) ([]statusNode, error) {
 	for rows.Next() {
 		var node statusNode
 		var member statusServer
-		if err = rows.Scan(&node.ID, &node.Name, &node.Enabled, &node.Ingress, &node.Exit, &member, &node.Removable); err != nil {
+		if err = rows.Scan(&node.ID, &node.Name, &node.Enabled, &node.Ingress, &node.Exit, &member); err != nil {
 			return nil, err
 		}
 		member.PublicAddress = configuredStatusAddress(member.PublicAddress)
@@ -230,9 +228,13 @@ func (s *Server) loadNodeStatus(ctx context.Context) ([]statusNode, error) {
 			member.CountryCode = s.statusCountries.country(ip)
 		}
 		if len(nodes) == 0 || nodes[len(nodes)-1].ID != node.ID {
+			node.Removable = true
 			nodes = append(nodes, node)
 		}
 		current := &nodes[len(nodes)-1]
+		if member.Enabled && member.Online {
+			current.Removable = false
+		}
 		current.Servers = append(current.Servers, member)
 	}
 	if err = rows.Err(); err != nil {

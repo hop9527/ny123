@@ -19,6 +19,9 @@ type NodeBandwidth struct {
 func (v *NodeBandwidth) load(ctx context.Context, db interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, id int64) error {
+	if v.BandwidthUpMbps != nil && v.BandwidthDownMbps != nil && v.BrutalEnabled != nil && v.ClientTCPBrutalEnabled != nil {
+		return nil
+	}
 	var up, down int64
 	var enabled, clientEnabled bool
 	if id != 0 {

@@ -2,12 +2,15 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"math"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/nekopass/nekopass/internal/billing"
 	pb "github.com/nekopass/nekopass/internal/protocol"
+	bolt "go.etcd.io/bbolt"
 )
 
 func meteredAccount(t *testing.T, issued int64) *Account {
@@ -96,6 +99,68 @@ func TestMeteredConcurrentSettlementRefundsOnce(t *testing.T) {
 	wg.Wait()
 	if a.disk.Traffic != 10 || a.disk.Charged != 15 || a.credit != 985 {
 		t.Fatalf("partial write settled more than once: traffic=%d charged=%d credit=%d", a.disk.Traffic, a.disk.Charged, a.credit)
+	}
+}
+
+func TestMeteredOverflowRevokesAuthorization(t *testing.T) {
+	a := meteredAccount(t, 1000)
+	a.disk.Traffic = math.MaxInt64
+	r, err := a.reserveTraffic(1, 0, new(trafficReservation))
+	if err != nil || r == nil {
+		t.Fatal("free reservation failed", err)
+	}
+	r.finish(1)
+	if a.disk.Traffic != math.MaxInt64 || a.fatal == nil {
+		t.Fatal("counter overflow was not rejected")
+	}
+	if a.serving() || a.billingAllowed(0) || a.billingAllowed(billing.Scale) {
+		t.Fatal("account still authorized after counter overflow")
+	}
+}
+
+func TestMeteredCheckpointFailureRevokesAuthorization(t *testing.T) {
+	state, e := resilienceEngine(t)
+	if err := e.Apply(&pb.ControlMessage{Revision: 1, Users: []*pb.UserPolicy{{Id: 1, Enabled: true, Issued: 1000}}}); err != nil {
+		t.Fatal(err)
+	}
+	// Keep reads working so the report fails specifically at checkpoint.
+	path := state.db.Path()
+	if err := state.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.db = db
+	a := e.users[1]
+	if _, err := e.Report(); !errors.Is(err, bolt.ErrDatabaseReadOnly) || a.fatal == nil {
+		t.Fatal("expected fatal checkpoint error", err)
+	}
+	if a.serving() || a.billingAllowed(0) || a.billingAllowed(billing.Scale) {
+		t.Fatal("account still authorized after checkpoint failure")
+	}
+}
+
+func TestMeteredUDPBatchFollowsSpeedChanges(t *testing.T) {
+	a := meteredAccount(t, 6*BufferSize)
+	sizes := []int{BufferSize, BufferSize}
+	out := make([]trafficReservation, len(sizes))
+	ok := make([]bool, len(sizes))
+	for _, speed := range []int64{0, 1, 0} {
+		if err := a.configure(&pb.UserPolicy{Id: 1, Enabled: true, Issued: 6 * BufferSize, MeteringConfigured: true, SpeedBps: speed}); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.reserveUDPBatch(sizes, billing.Scale, nil, out, ok); err != nil {
+			t.Fatal(err)
+		}
+		if !ok[0] || ok[1] != (speed == 0) {
+			t.Fatalf("speed=%d admitted=%v", speed, ok)
+		}
+		a.finishUDPBatch(out, ok, sizes)
+	}
+	if a.disk.Traffic != 5*BufferSize || a.disk.Charged != 5*BufferSize {
+		t.Fatalf("unexpected usage: %+v", a.disk)
 	}
 }
 

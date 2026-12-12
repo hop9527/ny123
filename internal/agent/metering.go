@@ -175,7 +175,7 @@ func (r *trafficReservation) finishLocked(written int) {
 	cost := int64(written) * r.rate
 	charge := max(int64(0), (cost-a.disk.ChargeFraction+billing.Scale-1)/billing.Scale)
 	if a.disk.Traffic > math.MaxInt64-int64(written) || a.disk.Charged > math.MaxInt64-charge {
-		a.fatal = errors.New("traffic counter exhausted")
+		a.failLocked(errors.New("traffic counter exhausted"))
 		return
 	}
 	a.disk.Traffic += int64(written)
@@ -208,6 +208,9 @@ func (a *Account) reserveUDPBatch(sizes []int, trafficRate int64, rule *rate.Lim
 	if !a.validAtLocked(now) {
 		return nil
 	}
+	// configure holds a.mu too. Skip both limiter locks for the whole
+	// batch when there is no account speed cap, regardless of quota.
+	limitSpeed := !a.noSpeedLimit.Load()
 	for i, n := range sizes {
 		if rule != nil {
 			if rule.Burst() < n {
@@ -217,11 +220,13 @@ func (a *Account) reserveUDPBatch(sizes []int, trafficRate int64, rule *rate.Lim
 				continue
 			}
 		}
-		if a.limiter.Burst() < n {
-			a.limiter.SetBurst(n)
-		}
-		if !a.limiter.AllowN(now, n) {
-			continue
+		if limitSpeed {
+			if a.limiter.Burst() < n {
+				a.limiter.SetBurst(n)
+			}
+			if !a.limiter.AllowN(now, n) {
+				continue
+			}
 		}
 		r, err := a.reserveTrafficLocked(n, trafficRate, &out[i], true, now)
 		if err != nil {

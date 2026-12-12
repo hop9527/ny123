@@ -47,6 +47,8 @@ type egressHealth struct {
 	interval            time.Duration
 	next                time.Time
 	probing             bool
+	// Schedules containing this peer, rebuilt together with the candidate lists.
+	schedules map[string]*egressSchedule
 	// Every grant for this peer in rule order. Probes move to the first
 	// unexpired one if the representative's user expires between updates.
 	candidates []*pb.Rule
@@ -146,11 +148,12 @@ func (m *egressManager) update(rules []*pb.Rule) {
 		if !r.Enabled || r.EgressGroupId == 0 {
 			continue
 		}
-		groups[scheduleKey(r)] = true
-		s := m.schedules[scheduleKey(r)]
+		group := scheduleKey(r)
+		groups[group] = true
+		s := m.schedules[group]
 		if s == nil {
 			s = &egressSchedule{current: map[string]int64{}, health: map[string]*groupHealth{}}
-			m.schedules[scheduleKey(r)] = s
+			m.schedules[group] = s
 		}
 		s.failures = int(max(1, r.HealthFailures))
 		s.successes = int(max(1, r.HealthSuccesses))
@@ -169,16 +172,20 @@ func (m *egressManager) update(rules []*pb.Rule) {
 			if representatives[key] == nil || m.peers[key] != nil && proto.Equal(m.peers[key].rule, v) {
 				representatives[key] = v
 			}
-			if h := wanted[key]; h != nil {
+			h := wanted[key]
+			if h != nil {
 				h.interval = min(h.interval, interval)
-				continue
+			} else {
+				h = m.peers[key]
+				if h == nil {
+					h = &egressHealth{schedules: map[string]*egressSchedule{}}
+				} else {
+					clear(h.schedules)
+				}
+				h.interval = interval
+				wanted[key] = h
 			}
-			h := m.peers[key]
-			if h == nil {
-				h = &egressHealth{}
-			}
-			h.interval = interval
-			wanted[key] = h
+			h.schedules[group] = s
 		}
 	}
 	for key, h := range wanted {
@@ -192,14 +199,14 @@ func (m *egressManager) update(rules []*pb.Rule) {
 	}
 	m.peers = wanted
 	m.prepared = prepared
-	for k := range m.schedules {
+	for k, s := range m.schedules {
 		if !groups[k] {
 			delete(m.schedules, k)
 		} else {
-			for key := range m.schedules[k].health {
-				if wanted[key] == nil {
-					delete(m.schedules[k].current, key)
-					delete(m.schedules[k].health, key)
+			for key := range s.health {
+				if h := wanted[key]; h == nil || h.schedules[k] == nil {
+					delete(s.current, key)
+					delete(s.health, key)
 				}
 			}
 		}
@@ -214,8 +221,7 @@ func (m *egressManager) choose(r *pb.Rule, clientIP string, excluded map[string]
 	skey := scheduleKey(r)
 	s := m.schedules[skey]
 	if s == nil {
-		s = &egressSchedule{current: map[string]int64{}, health: map[string]*groupHealth{}, failures: int(max(1, r.HealthFailures)), successes: int(max(1, r.HealthSuccesses))}
-		m.schedules[skey] = s
+		return nil, nil, errors.New("no healthy egress nodes")
 	}
 	type candidate struct {
 		rule   *pb.Rule
@@ -235,11 +241,11 @@ func (m *egressManager) choose(r *pb.Rule, clientIP string, excluded map[string]
 	for _, p := range prepared {
 		v, key := p.rule, p.key
 		h := m.peers[key]
-		if h == nil {
+		state := s.health[key]
+		if h == nil || state == nil {
 			continue
 		}
-		state := s.health[key]
-		blocked := state != nil && state.blocked
+		blocked := state.blocked
 		// Excluded peers still count: one failed attempt on a healthy peer
 		// does not send the rest of this dial to blocked ones.
 		healthy = healthy || !blocked
@@ -353,22 +359,21 @@ func (m *egressManager) outcomeLocked(key string, err error) {
 	}
 	// Update group-specific hysteresis even while there is no user traffic.
 	// Groups can share one probe and still use different failure thresholds.
-	for skey, s := range m.schedules {
-		if state := s.health[key]; state != nil {
-			if err == nil {
-				state.failures = 0
-				state.successes++
-				if state.blocked && state.successes >= s.successes {
-					state.blocked = false
-					slog.Info("egress node recovered", "schedule", skey, "egress_node_id", h.rule.GetEgressNodeId())
-				}
-			} else {
-				state.successes = 0
-				state.failures++
-				if !state.blocked && state.failures >= s.failures {
-					state.blocked = true
-					slog.Warn("egress node blocked", "schedule", skey, "egress_node_id", h.rule.GetEgressNodeId(), "error", err)
-				}
+	for skey, s := range h.schedules {
+		state := s.health[key]
+		if err == nil {
+			state.failures = 0
+			state.successes++
+			if state.blocked && state.successes >= s.successes {
+				state.blocked = false
+				slog.Info("egress node recovered", "schedule", skey, "egress_node_id", h.rule.GetEgressNodeId())
+			}
+		} else {
+			state.successes = 0
+			state.failures++
+			if !state.blocked && state.failures >= s.failures {
+				state.blocked = true
+				slog.Warn("egress node blocked", "schedule", skey, "egress_node_id", h.rule.GetEgressNodeId(), "error", err)
 			}
 		}
 	}

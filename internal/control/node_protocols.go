@@ -63,51 +63,49 @@ func loadNodeInput(ctx context.Context, db interface {
 }, id int64) (NodeInput, string, error) {
 	var v NodeInput
 	var hash string
-	var data []byte
-	err := db.QueryRow(ctx, `SELECT name,public_address,notes,enabled,listen_host,port_min,port_max,max_connections,dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,probe_rx_interfaces,probe_tx_interfaces,token,token_hash,ingress_enabled,allow_direct,tunnel_exit_enabled,tunnel_protocol,tunnel_udp_protocol,tunnel_listen_host,tunnel_listen_port,tunnel_public_host,tls_config,
+	var tlsData, randomData, bridgeData, muxData []byte
+	// Read the whole node in one snapshot so a partial edit cannot mix
+	// settings from different versions of the same row.
+	err := db.QueryRow(ctx, `SELECT name,public_address,notes,enabled,listen_host,port_min,port_max,max_connections,
+ dial_timeout_seconds,idle_timeout_seconds,probe_interval_seconds,disk_path,network_interfaces,probe_rx_interfaces,probe_tx_interfaces,
+ token,token_hash,ingress_enabled,allow_direct,tunnel_exit_enabled,tunnel_protocol,tunnel_udp_protocol,
+ tunnel_listen_host,tunnel_listen_port,tunnel_public_host,ingress_rate,egress_rate,udp_idle_timeout_seconds,deny_udp_ingress_creation,
+ bandwidth_up_mbps,bandwidth_down_mbps,brutal_enabled,client_tcp_brutal_enabled,tls_config,random_config,udp_over_tcp,mux_config,
  COALESCE((SELECT array_agg(group_id ORDER BY group_id) FROM node_group_members WHERE node_id=n.id),'{}'),
  COALESCE((SELECT array_agg(ingress_node_id ORDER BY ingress_node_id) FROM node_tunnel_links WHERE egress_node_id=n.id),'{}')
- FROM nodes n WHERE id=$1`, id).Scan(&v.Name, &v.PublicAddress, &v.Notes, &v.Enabled, &v.ListenHost, &v.PortMin, &v.PortMax, &v.MaxConnections, &v.DialTimeoutSeconds, &v.IdleTimeoutSeconds, &v.ProbeIntervalSeconds, &v.DiskPath, &v.NetworkInterfaces, &v.ProbeRxInterfaces, &v.ProbeTxInterfaces, &v.Token, &hash, &v.IngressEnabled, &v.AllowDirect, &v.TunnelExitEnabled, &v.TunnelProtocol, &v.TunnelUDPProtocol, &v.TunnelListenHost, &v.TunnelListenPort, &v.TunnelPublicHost, &data, &v.GroupIDs, &v.AllowedIngressIDs)
+ FROM nodes n WHERE id=$1`, id).Scan(
+		&v.Name, &v.PublicAddress, &v.Notes, &v.Enabled, &v.ListenHost, &v.PortMin, &v.PortMax, &v.MaxConnections,
+		&v.DialTimeoutSeconds, &v.IdleTimeoutSeconds, &v.ProbeIntervalSeconds, &v.DiskPath, &v.NetworkInterfaces, &v.ProbeRxInterfaces, &v.ProbeTxInterfaces,
+		&v.Token, &hash, &v.IngressEnabled, &v.AllowDirect, &v.TunnelExitEnabled, &v.TunnelProtocol, &v.TunnelUDPProtocol,
+		&v.TunnelListenHost, &v.TunnelListenPort, &v.TunnelPublicHost, &v.IngressMultiplier, &v.EgressMultiplier, &v.UDPIdleTimeoutSeconds, &v.DenyUDPIngressCreation,
+		&v.BandwidthUpMbps, &v.BandwidthDownMbps, &v.BrutalEnabled, &v.ClientTCPBrutalEnabled, &tlsData, &randomData, &bridgeData, &muxData,
+		&v.GroupIDs, &v.AllowedIngressIDs)
 	if err != nil {
 		return v, hash, err
 	}
-	var ingressRate, egressRate billing.Rate
-	if err = db.QueryRow(ctx, "SELECT ingress_rate,egress_rate FROM nodes WHERE id=$1", id).Scan(&ingressRate, &egressRate); err != nil {
-		return v, hash, err
-	}
-	v.IngressMultiplier = &ingressRate
-	v.EgressMultiplier = &egressRate
-	var denyUDP bool
-	if err = db.QueryRow(ctx, "SELECT udp_idle_timeout_seconds,deny_udp_ingress_creation FROM nodes WHERE id=$1", id).Scan(&v.UDPIdleTimeoutSeconds, &denyUDP); err != nil {
-		return v, hash, err
-	}
-	v.DenyUDPIngressCreation = &denyUDP
-	if err = v.NodeBandwidth.load(ctx, db, id); err != nil {
-		return v, hash, err
-	}
 	cfg := DefaultTunnelTLS()
-	if err = json.Unmarshal(data, &cfg); err != nil {
+	if err = json.Unmarshal(tlsData, &cfg); err != nil {
 		return v, hash, err
 	}
 	v.TLS = &cfg
-	var randomData []byte
-	if err = db.QueryRow(ctx, "SELECT random_config FROM nodes WHERE id=$1", id).Scan(&randomData); err != nil {
-		return v, hash, err
-	}
 	random := defaultTunnelRandom()
 	if err = json.Unmarshal(randomData, &random); err != nil {
 		return v, hash, err
 	}
 	v.Random = &random
-	var bridge UDPOverTCPConfig
-	if err = loadUDPOverTCP(ctx, db, id, &bridge); err != nil {
-		return v, hash, err
+	bridge := DefaultUDPOverTCP()
+	if len(bridgeData) != 0 {
+		if err = json.Unmarshal(bridgeData, &bridge); err != nil {
+			return v, hash, err
+		}
 	}
 	v.UDPOverTCP = &bridge
-	v.TunnelTransport, v.TunnelSecurity = tunnel.Split(v.TunnelProtocol)
-	if err = loadMux(ctx, db, id, &v.Mux); err != nil {
+	mux := tunnel.DefaultMux()
+	if err = json.Unmarshal(muxData, &mux); err != nil {
 		return v, hash, err
 	}
+	v.Mux = &mux
+	v.TunnelTransport, v.TunnelSecurity = tunnel.Split(v.TunnelProtocol)
 	return v, hash, nil
 }
 

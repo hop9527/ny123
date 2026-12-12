@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"reflect"
 	"time"
 
@@ -33,7 +34,8 @@ func prepareNodeTLS(ctx context.Context, tx pgx.Tx, id int64, input *NodeInput) 
 	if input.TLS != nil {
 		cfg = *input.TLS
 	}
-	if cfg.ServerName == "" && tunnel.TLS(input.TunnelProtocol) && ValidTarget(input.TunnelPublicHost) {
+	// The public address may be an IP, but SNI requires a DNS name.
+	if cfg.ServerName == "" && tunnel.TLS(input.TunnelProtocol) && net.ParseIP(input.TunnelPublicHost) == nil && ValidTarget(input.TunnelPublicHost) {
 		cfg.ServerName = input.TunnelPublicHost
 	}
 	if err := cfg.normalize(); err != nil {

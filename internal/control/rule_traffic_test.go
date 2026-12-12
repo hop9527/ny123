@@ -15,6 +15,46 @@ import (
 	"github.com/nekopass/nekopass/internal/store"
 )
 
+// Exercise a whole exchange with stored counters but no outbound rule config,
+// so config generation doesn't obscure the cost of accepting the report.
+func BenchmarkRuleTrafficReport(b *testing.B) {
+	for _, mode := range []string{"replay", "growth"} {
+		b.Run(mode, func(b *testing.B) {
+			const size = 1000
+			ctx := b.Context()
+			p := testDB(b)
+			var node int64
+			if err := p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&node); err != nil {
+				b.Fatal(err)
+			}
+			b.Cleanup(func() { _, _ = p.Exec(context.Background(), "DELETE FROM nodes WHERE id=$1", node) })
+			user, _ := testUser(b, p, 1000000, size, false)
+			if _, err := p.Exec(ctx, "INSERT INTO rule_usage(node_id,rule_id,user_id) SELECT $1,i,$2 FROM generate_series(1,$3::int) AS i", node, user, size); err != nil {
+				b.Fatal(err)
+			}
+			stream := &StreamServer{Server: New(p)}
+			report := &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, InstanceId: Secret()}
+			for i := 1; i <= size; i++ {
+				report.RuleUsage = append(report.RuleUsage, &pb.RuleUsage{RuleId: int64(i)})
+			}
+			if _, err := stream.exchange(ctx, p, node, report); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if mode == "growth" {
+					for _, u := range report.RuleUsage {
+						u.Traffic++
+					}
+				}
+				if _, err := stream.exchange(ctx, p, node, report); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestRuleTrafficReportBatchesAndRetries(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()
@@ -30,7 +70,7 @@ func TestRuleTrafficReportBatchesAndRetries(t *testing.T) {
 	}
 	stream := &StreamServer{Server: f.s}
 	report := &pb.AgentMessage{ProtocolVersion: 10, InstanceId: Secret(), RuleUsage: []*pb.RuleUsage{
-		{RuleId: rule, Traffic: 30}, {RuleId: rule, Traffic: 70},
+		{RuleId: rule, Traffic: 30}, {RuleId: rule, Traffic: 70}, {RuleId: rule, Traffic: 60},
 	}}
 	for range 3 {
 		if _, err := stream.exchange(ctx, f.p, node, report); err != nil {
@@ -75,6 +115,50 @@ func TestRuleTrafficReportBatchesAndRetries(t *testing.T) {
 		}
 	}
 	securityStatus(t, f.request(f.other, chartPath, "GET", nil), 404)
+}
+
+func TestRuleTrafficReportKeepsNodeAndOwner(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := t.Context()
+	var nodes [2]int64
+	for i := range nodes {
+		if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&nodes[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, q := range []string{"DELETE FROM rule_usage WHERE node_id=ANY($1)", "DELETE FROM nodes WHERE id=ANY($1)"} {
+			_, _ = f.p.Exec(context.Background(), q, nodes[:])
+		}
+	})
+	// One rule has history on both servers, another belongs to a different
+	// user, and a third has never belonged to the reporting server.
+	if _, err := f.p.Exec(ctx, `INSERT INTO rule_usage(node_id,rule_id,user_id,traffic) VALUES
+ ($1,1,$3,10),($1,2,$4,25),($2,1,$3,5),($2,3,$3,1)`, nodes[0], nodes[1], f.user, f.other); err != nil {
+		t.Fatal(err)
+	}
+	stream := &StreamServer{Server: f.s}
+	report := &pb.AgentMessage{ProtocolVersion: pb.CurrentVersion, InstanceId: Secret(), RuleUsage: []*pb.RuleUsage{
+		{RuleId: 1, Traffic: 30}, {RuleId: 2, Traffic: 40}, {RuleId: 3, Traffic: 900}, {RuleId: 1, Traffic: -1},
+	}}
+	if _, err := stream.exchange(ctx, f.p, nodes[0], report); err == nil {
+		t.Fatal("negative counter hidden by a larger duplicate")
+	}
+	report.RuleUsage[3].Traffic = 20
+	if _, err := stream.exchange(ctx, f.p, nodes[0], report); err != nil {
+		t.Fatal(err)
+	}
+	var count, first, second, otherNode int64
+	if err := f.p.QueryRow(ctx, `SELECT count(*),
+ sum(traffic_bytes) FILTER (WHERE node_id=$1 AND rule_id=1 AND user_id=$3),
+ sum(traffic_bytes) FILTER (WHERE node_id=$1 AND rule_id=2 AND user_id=$4),
+ (SELECT sum(traffic) FROM rule_usage WHERE node_id=$2)
+ FROM rule_traffic_minute WHERE node_id IN ($1,$2)`, nodes[0], nodes[1], f.user, f.other).Scan(&count, &first, &second, &otherNode); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 || first != 20 || second != 15 || otherNode != 6 {
+		t.Fatalf("wrong deltas or scope: rows=%d first=%d second=%d other node=%d", count, first, second, otherNode)
+	}
 }
 
 func TestRuleTrafficUpgradeAndDiskReclamation(t *testing.T) {

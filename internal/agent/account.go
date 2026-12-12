@@ -86,10 +86,15 @@ func (a *Account) configure(p *pb.UserPolicy) error {
 func (a *Account) persist() error {
 	e := a.state.SaveUser(a.id, a.disk)
 	if e != nil {
-		a.fatal = e
-		a.publishLocked()
+		a.failLocked(e)
 	}
 	return e
+}
+
+// failLocked also revokes the cached authorization used by active relays.
+func (a *Account) failLocked(err error) {
+	a.fatal = err
+	a.publishLocked()
 }
 
 // publishLocked republishes the lock-free authorization answers; caller holds mu.

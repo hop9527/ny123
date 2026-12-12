@@ -11,11 +11,9 @@ import (
 // it sends, instead of waiting for the row the previous sample wrote, so every
 // page sees the same value it would get from nodes.probe.
 type liveSample struct {
-	Data json.RawMessage
-	At   time.Time
-	// SampledAt orders samples the way the Agent took them, so a late report
-	// of an older sample cannot replace a newer one in memory.
-	SampledAt int64
+	Data  json.RawMessage
+	At    time.Time
+	stamp probeStamp
 }
 
 // liveSampleWindow matches the inventory's own freshness rule: three probe
@@ -41,7 +39,7 @@ func (l *liveSamples) store(nodeID int64, sample liveSample) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if kept, ok := l.samples[nodeID]; ok && sample.SampledAt < kept.SampledAt {
+	if kept, ok := l.samples[nodeID]; ok && !sample.stamp.newerThan(kept.stamp) {
 		return
 	}
 	l.samples[nodeID] = sample

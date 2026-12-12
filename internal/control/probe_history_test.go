@@ -145,6 +145,17 @@ func TestProbePersistentTrafficHistoryAndPrivacy(t *testing.T) {
 	totals(100, 200) // Stale sample is ignored.
 	apply(base.Add(2*time.Second), 11, 2, 90, 200)
 	totals(100, 200) // A session's counters never decrease: an older report.
+	var sampled int64
+	var received time.Time
+	var history int
+	if err := f.p.QueryRow(ctx, `SELECT (probe->>'sampled_at')::bigint,probe_received_at,
+ (SELECT count(*) FROM node_probe_history WHERE node_id=$1) FROM nodes WHERE id=$1`, node).Scan(&sampled, &received, &history); err != nil {
+		t.Fatal(err)
+	}
+	last := base.Add(time.Second).Truncate(time.Microsecond)
+	if sampled != last.Unix() || !received.Equal(last) || history != 2 {
+		t.Fatalf("stale report changed probe: sampled=%d received=%v history=%d, want %v and 2 samples", sampled, received, history, last)
+	}
 	apply(base.Add(3*time.Second), 11, 3, 110, 230)
 	totals(110, 230)
 	apply(base.Add(4*time.Second), 22, 1, 30, 40)
@@ -280,6 +291,8 @@ func TestForwardedTrafficSurvivesClockSteps(t *testing.T) {
 	expect("repeated sample", 150, 260, base.Add(5*time.Second))
 	apply(base.Add(-2*time.Hour), base.Add(7*time.Second), 1, 12, 140, 250)
 	expect("older sample of the session", 150, 260, base.Add(5*time.Second))
+	apply(base.Add(time.Minute), base.Add(8*time.Second), 1, 12, 150, 260)
+	expect("older session age despite newer wall time", 150, 260, base.Add(5*time.Second))
 	// Newer sessions fill the retained set, then the panel's clock steps back
 	// as another session starts: its counters must survive pruning.
 	for i := range int64(forwardedSessions) {

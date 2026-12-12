@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -11,6 +12,70 @@ func billingDate(s string) time.Time {
 		panic(e)
 	}
 	return t
+}
+
+func TestIdleSubscriptionResetDoesNotWaitForRuleWrites(t *testing.T) {
+	s := New(testDB(t))
+	tx, err := s.ruleTx(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.resetDueSubscriptions(ctx, billingDate("1900-01-01 00:00")); err != nil {
+		t.Fatal("empty reset queue blocked behind a rule write", err)
+	}
+}
+
+func TestSubscriptionResetRechecksUserAfterWaitingForRuleWrite(t *testing.T) {
+	p := testDB(t)
+	s := New(p)
+	uid, _ := testUser(t, p, 1000, 10, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	now := billingDate("2000-02-01 00:00")
+	if _, err := p.Exec(ctx, `UPDATE users SET subscription_managed=true,reset_anchor_at=$2,next_reset_at=$3,reset_index=1 WHERE id=$1`, uid, addBillingMonths(now, -1), now); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := s.ruleTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(ctx, "UPDATE users SET enabled=false WHERE id=$1", uid); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- s.resetDueSubscriptions(ctx, now) }()
+	// Wait until the poll has seen the previously enabled user and is queued
+	// for our advisory lock, then publish the account change.
+	for {
+		var waiting bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("reset returned before the rule write completed: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	var epoch int64
+	if err := p.QueryRow(ctx, "SELECT quota_epoch FROM users WHERE id=$1", uid).Scan(&epoch); err != nil || epoch != 0 {
+		t.Fatal("disabled user was reset", epoch, err)
+	}
 }
 func TestRenewalConsumesCurrentRemainder(t *testing.T) {
 	now := billingDate("2026-09-20 12:00")

@@ -166,7 +166,7 @@ func TestH3RealWebsiteAndFallback(t *testing.T) {
 	}
 	body, _ = io.ReadAll(response.Body)
 	response.Body.Close()
-	if response.StatusCode != 404 || strings.Contains(strings.ToLower(string(body)), "nginx") {
+	if response.StatusCode != 404 || response.Header.Get("Content-Type") != "text/html; charset=utf-8" || !bytes.Equal(body, notFoundPage) {
 		t.Fatal("expected ordinary 404")
 	}
 }

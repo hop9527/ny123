@@ -12,7 +12,7 @@ import (
 	"github.com/nekopass/nekopass/internal/store"
 )
 
-func testDB(t *testing.T) *pgxpool.Pool {
+func testDB(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	url := os.Getenv("NEKOPASS_TEST_DATABASE_URL")
 	if url == "" {

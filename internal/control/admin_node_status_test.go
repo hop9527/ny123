@@ -75,11 +75,12 @@ type statusTestServer struct {
 }
 
 type statusTestNode struct {
-	ID      int64
-	Enabled bool
-	Ingress bool `json:"ingress_enabled"`
-	Exit    bool `json:"tunnel_exit_enabled"`
-	Servers []statusTestServer
+	ID        int64
+	Enabled   bool
+	Removable bool
+	Ingress   bool `json:"ingress_enabled"`
+	Exit      bool `json:"tunnel_exit_enabled"`
+	Servers   []statusTestServer
 }
 
 func TestAdminNodeStatusInventory(t *testing.T) {
@@ -108,12 +109,14 @@ func TestAdminNodeStatusInventory(t *testing.T) {
 	silent := addServer(&parent, 1, 90, 90)
 	paused := addServer(&parent, 1, 0, 0)
 	offline := addServer(nil, 1, 60, 0)
+	recent := addServer(&offline, 1, 30, 0)
+	stopped := addServer(&offline, 1, 0, 0)
 	pending := addServer(nil, 1, -1, 60)
 	exec(`UPDATE nodes SET hostname='edge-1',agent_version=$2,protocol_version=$3,update_supported=true,terminal_supported=true,
 		tunnel_exit_enabled=true,ingress_enabled=false WHERE id=$1`, parent, version, pb.TerminalVersion)
 	// An old Agent cannot open terminals; a disabled server is not offered one.
 	exec("UPDATE nodes SET terminal_supported=true,protocol_version=$2,terminal_url='https://console.example.test/terminal' WHERE id=$1", stale, pb.TerminalVersion-1)
-	exec("UPDATE nodes SET enabled=false,terminal_supported=true,protocol_version=$2 WHERE id=$1", paused, pb.TerminalVersion)
+	exec("UPDATE nodes SET enabled=false,terminal_supported=true,protocol_version=$2 WHERE id IN ($1,$3)", paused, pb.TerminalVersion, stopped)
 	exec("INSERT INTO node_updates(node_id,version,state,updated_at) VALUES($1,$2,'running',now()-interval '20 minutes')", parent, version)
 	exec("INSERT INTO node_updates(node_id,version,state,error) VALUES($1,$2,'failed','下载失败')", silent, version)
 	var planGroup int64
@@ -140,7 +143,7 @@ func TestAdminNodeStatusInventory(t *testing.T) {
 	for _, node := range result {
 		switch node.ID {
 		case parent:
-			if len(node.Servers) != 4 || !node.Exit || node.Ingress {
+			if len(node.Servers) != 4 || !node.Exit || node.Ingress || node.Removable {
 				t.Fatalf("node %+v", node)
 			}
 			a, b, c, d := node.Servers[0], node.Servers[1], node.Servers[2], node.Servers[3]
@@ -170,12 +173,16 @@ func TestAdminNodeStatusInventory(t *testing.T) {
 			}
 			foundMembers = true
 		case offline:
+			// A disabled online member and one silent for 30 seconds allow
+			// whole-node removal, even during the latter's one-minute grace period.
 			s := node.Servers
-			foundOffline = len(s) == 1 && s[0].Bound && !s[0].Online && s[0].Metrics == nil && s[0].Primary && !s[0].Deletable && !node.Exit && node.Ingress
+			foundOffline = len(s) == 3 && s[0].Bound && !s[0].Online && s[0].Metrics == nil && s[0].Primary && !s[0].Deletable &&
+				s[1].ID == recent && !s[1].Online && !s[1].Deletable && s[2].ID == stopped && s[2].Online && !s[2].Enabled &&
+				!node.Exit && node.Ingress && node.Removable
 		case pending:
 			s := node.Servers
-			foundPending = len(s) == 1 && !s[0].Bound && !s[0].Online && s[0].Metrics == nil && !s[0].Deletable
-		case stale, silent, paused:
+			foundPending = len(s) == 1 && !s[0].Bound && !s[0].Online && s[0].Metrics == nil && !s[0].Deletable && node.Removable
+		case stale, silent, paused, recent, stopped:
 			t.Fatal("physical member appeared as its own node")
 		}
 	}

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func testUser(t *testing.T, p *pgxpool.Pool, quota int64, limit int, isAdmin bool) (int64, int64) {
+func testUser(t testing.TB, p *pgxpool.Pool, quota int64, limit int, isAdmin bool) (int64, int64) {
 	t.Helper()
 	ctx := context.Background()
 	var plan, id int64

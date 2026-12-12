@@ -169,26 +169,43 @@ func (l *throttledErrorLog) record(now time.Time, err error) {
 }
 
 func (s *Server) resetDueSubscriptions(ctx context.Context, now time.Time) error {
+	const due = "enabled AND subscription_managed AND next_reset_at<=$1"
+	rows, e := s.Pool.Query(ctx, "SELECT id FROM users WHERE "+due+" ORDER BY id LIMIT 200", now)
+	if e != nil {
+		return e
+	}
+	ids, e := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if e != nil || len(ids) == 0 {
+		return e
+	}
+
 	tx, e := s.ruleTx(ctx)
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback(ctx)
-	rows, e := tx.Query(ctx, "SELECT id FROM users WHERE enabled AND subscription_managed AND next_reset_at<=$1 ORDER BY id LIMIT 200", now)
+	// A renewal or another clock may have changed these users since the poll.
+	// Recheck under the rules lock and lock the remaining users in ID order.
+	rows, e = tx.Query(ctx, `SELECT id,subscription_managed,subscription_expires_at,next_reset_at,reset_anchor_at,reset_index,quota_epoch
+		FROM users WHERE `+due+` AND id=ANY($2) ORDER BY id FOR UPDATE`, now, ids)
 	if e != nil {
 		return e
 	}
-	ids, e := pgx.CollectRows(rows, pgx.RowTo[int64])
+	type dueUser struct {
+		id int64
+		subscriptionState
+	}
+	users, e := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dueUser, error) {
+		var u dueUser
+		err := row.Scan(&u.id, &u.Managed, &u.Expires, &u.NextReset, &u.Anchor, &u.ResetIndex, &u.Epoch)
+		return u, err
+	})
 	if e != nil {
 		return e
 	}
 	changed := false
-	for _, id := range ids {
-		sub, e := subscriptionForUpdate(ctx, tx, id)
-		if e != nil {
-			return e
-		}
-		c, e := resetDueSubscription(ctx, tx, id, &sub, now)
+	for _, u := range users {
+		c, e := resetDueSubscription(ctx, tx, u.id, &u.subscriptionState, now)
 		if e != nil {
 			return e
 		}

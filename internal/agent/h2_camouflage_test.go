@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -63,7 +64,8 @@ func TestCamouflageUniform404AndNoUnauthenticatedTargetDial(t *testing.T) {
 		}
 		body, _ := io.ReadAll(response.Body)
 		response.Body.Close()
-		if response.StatusCode != 404 || response.Header.Get("Server") != "" || string(body) != "404 page not found\n" || response.Header.Get("X-Stream-Reply") != "" {
+		if response.StatusCode != 404 || response.Header.Get("Server") != "" || response.Header.Get("X-Stream-Reply") != "" ||
+			response.Header.Get("Content-Type") != "text/html; charset=utf-8" || !bytes.Equal(body, notFoundPage) {
 			t.Fatal("probe received distinguishable response", sample)
 		}
 	}

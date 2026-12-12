@@ -46,7 +46,7 @@ func TestLiveSampleMatchesStoredProbe(t *testing.T) {
 func TestLiveSampleWindow(t *testing.T) {
 	live := newLiveSamples()
 	now := time.Now()
-	sample := liveSample{Data: json.RawMessage(`{"tx_mbps":1}`), At: now, SampledAt: 100}
+	sample := liveSample{Data: json.RawMessage(`{"tx_mbps":1}`), At: now, stamp: probeStamp{SampledAt: 100}}
 	live.store(7, sample)
 	if kept, ok := live.fresh(7, now); !ok || string(kept.Data) != `{"tx_mbps":1}` {
 		t.Fatalf("fresh sample missing: %v %v", kept, ok)
@@ -59,15 +59,45 @@ func TestLiveSampleWindow(t *testing.T) {
 	}
 	// An older sample never replaces a newer one, so a late report cannot
 	// show an older rate.
-	live.store(7, liveSample{Data: json.RawMessage(`{"tx_mbps":2}`), At: now, SampledAt: 99})
+	live.store(7, liveSample{Data: json.RawMessage(`{"tx_mbps":2}`), At: now, stamp: probeStamp{SampledAt: 99}})
 	if kept, _ := live.fresh(7, now); string(kept.Data) != `{"tx_mbps":1}` {
 		t.Fatalf("older sample replaced a newer one: %s", kept.Data)
 	}
 	// A sample from the panel's future is ignored rather than frozen.
-	live.store(7, liveSample{Data: json.RawMessage(`{"tx_mbps":3}`), At: now.Add(time.Minute), SampledAt: 101})
+	live.store(7, liveSample{Data: json.RawMessage(`{"tx_mbps":3}`), At: now.Add(time.Minute), stamp: probeStamp{SampledAt: 101}})
 	if _, ok := live.fresh(7, now); ok {
 		t.Fatal("a sample from the future was shown")
 	}
+}
+
+func TestLiveProbeOrderingAcrossClockChanges(t *testing.T) {
+	f, node, open := controlFixture(t)
+	stream, err := open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := Secret()
+	send := func(at, epoch, age, bytes int64, cpu, want float64) {
+		t.Helper()
+		p := &pb.Probe{SampledAt: at, CpuReady: true, CpuPercent: cpu, ForwardedReady: true,
+			ForwardedEpoch: epoch, ForwardedSeconds: age, ForwardedUploadBytes: bytes}
+		if err := stream.Send(&pb.AgentMessage{InstanceId: instance, ProtocolVersion: pb.CurrentVersion, Probe: p}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Recv(); err != nil {
+			t.Fatal(err)
+		}
+		sample, ok := f.s.statusLive.fresh(node, time.Now())
+		var got pb.Probe
+		if !ok || json.Unmarshal(sample.Data, &got) != nil || got.CpuPercent != want {
+			t.Fatalf("live CPU after sample %v: got %g, want %g", p, got.CpuPercent, want)
+		}
+	}
+	send(100, 1, 10, 80, 10, 10)
+	send(101, 1, 11, 70, 20, 10) // Counter regressed.
+	send(102, 1, 9, 80, 30, 10)  // Session age regressed.
+	send(90, 1, 12, 90, 40, 40)  // Agent clock stepped back.
+	send(80, 2, 1, 5, 50, 50)    // New session.
 }
 
 // The inventory shows the interface rates of the sample held in memory, not
@@ -75,7 +105,7 @@ func TestLiveSampleWindow(t *testing.T) {
 func TestLiveStatusMetricsReplacesStoredSample(t *testing.T) {
 	now := time.Now()
 	live := newLiveSamples()
-	live.store(5, liveSample{Data: json.RawMessage(`{"tx_mbps":9.5,"rx_mbps":4.25,"network_ready":true}`), At: now, SampledAt: 500})
+	live.store(5, liveSample{Data: json.RawMessage(`{"tx_mbps":9.5,"rx_mbps":4.25,"network_ready":true}`), At: now, stamp: probeStamp{SampledAt: 500}})
 	server := &Server{statusLive: live}
 
 	member := statusServer{ID: 5, Enabled: true, Online: true,

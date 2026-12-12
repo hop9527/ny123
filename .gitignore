@@ -16,6 +16,7 @@ docs/.vitepress/.temp/
 __pycache__/
 todo.md
 todo2.md
+tmptools
 
 # Runtime configuration and private credentials; keep sanitized examples.
 .env.*

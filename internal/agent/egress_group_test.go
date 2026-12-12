@@ -10,6 +10,7 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,6 +128,59 @@ func TestGroupRecoveryThresholdWithoutUserTraffic(t *testing.T) {
 		t.Fatal("primary did not recover after two successes", err)
 	}
 	release()
+}
+
+func TestSharedPeerRemovalResetsOnlyItsFormerGroup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var queued atomic.Int64
+		m := newEgressManager(nil, &queued)
+		defer m.close()
+		first := &pb.Rule{Id: 1, Enabled: true, EgressGroupId: 1, Protocol: "tcp", HealthFailures: 1,
+			EgressPeers: []*pb.EgressPeer{{NodeId: 1}, {NodeId: 2, Standby: true}}}
+		other := proto.Clone(first).(*pb.Rule)
+		other.Id, other.EgressGroupId = 2, 2
+		m.update([]*pb.Rule{first, other})
+		key := peerKey(peerRule(first, first.EgressPeers[0]))
+		withoutPrimary := proto.Clone(first).(*pb.Rule)
+		withoutPrimary.EgressPeers = withoutPrimary.EgressPeers[1:]
+		m.update([]*pb.Rule{withoutPrimary, other})
+
+		choose := func(rule *pb.Rule, want int64) {
+			t.Helper()
+			peer, release, err := m.choose(rule, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			if peer.EgressNodeId != want {
+				t.Fatalf("group %d selected peer %d, want %d", rule.EgressGroupId, peer.EgressNodeId, want)
+			}
+		}
+		// A dial that retained the previous rule may only select current members.
+		choose(first, 2)
+		m.outcome(key, errors.New("unreachable"))
+		m.update([]*pb.Rule{first, other})
+		choose(first, 1)
+		choose(other, 2)
+	})
+}
+
+func BenchmarkEgressOutcome(b *testing.B) {
+	for _, groups := range []int{1, 1000} {
+		b.Run(strconv.Itoa(groups), func(b *testing.B) {
+			m := &egressManager{schedules: map[string]*egressSchedule{}}
+			rules := make([]*pb.Rule, groups)
+			for i := range rules {
+				id := int64(i + 1)
+				rules[i] = &pb.Rule{Id: id, Enabled: true, EgressGroupId: id, Protocol: "tcp", EgressPeers: []*pb.EgressPeer{{NodeId: id}}}
+			}
+			m.update(rules)
+			key := peerKey(peerRule(rules[0], rules[0].EgressPeers[0]))
+			for b.Loop() {
+				m.outcome(key, nil)
+			}
+		})
+	}
 }
 
 func TestGroupAuthenticatedHealthAllTransports(t *testing.T) {

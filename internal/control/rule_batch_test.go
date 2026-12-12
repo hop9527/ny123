@@ -10,6 +10,70 @@ import (
 	"github.com/nekopass/nekopass/internal/tlsinbound"
 )
 
+func TestRuleTrafficListAndBatchClearByOwner(t *testing.T) {
+	f := newSecurityFixture(t)
+	ctx := context.Background()
+	var node, archived int64
+	if err := f.p.QueryRow(ctx, "INSERT INTO nodes(name,token_hash) VALUES($1,$2) RETURNING id", Secret(), Secret()).Scan(&node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		f.p.Exec(ctx, "DELETE FROM rule_usage WHERE node_id=$1", node)
+		f.p.Exec(ctx, "DELETE FROM rules WHERE node_id=$1", node)
+		f.p.Exec(ctx, "DELETE FROM nodes WHERE id=$1", node)
+	})
+	if err := f.p.QueryRow(ctx, "INSERT INTO deleted_nodes(id,name) VALUES(nextval(pg_get_serial_sequence('nodes','id')),$1) RETURNING id", Secret()).Scan(&archived); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		f.p.Exec(ctx, "DELETE FROM deleted_node_rule_usage WHERE node_id=$1", archived)
+		f.p.Exec(ctx, "DELETE FROM deleted_nodes WHERE id=$1", archived)
+	})
+	create := func(owner int64, port, baseline int) int64 {
+		t.Helper()
+		var id int64
+		if err := f.p.QueryRow(ctx, "INSERT INTO rules(user_id,node_id,listen_port,target_host,target_port,traffic_baseline) VALUES($1,$2,$3,'127.0.0.1',80,$4) RETURNING id", owner, node, port, baseline).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	moved := create(f.user, 26001, 20)
+	empty := create(f.user, 26002, 10)
+	untouched := create(f.user, 26003, 5)
+	foreign := create(f.other, 26004, 1)
+	if _, err := f.p.Exec(ctx, `INSERT INTO rule_usage(node_id,rule_id,user_id,traffic) VALUES
+ ($1,$2,$3,30),($1,$4,$3,15),($1,$5,$6,200)`, node, moved, f.user, untouched, foreign, f.other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.p.Exec(ctx, "INSERT INTO deleted_node_rule_usage(node_id,rule_id,user_id,traffic) VALUES($1,$2,$3,70)", archived, moved, f.user); err != nil {
+		t.Fatal(err)
+	}
+	type ruleView struct {
+		ID       int64 `json:"id"`
+		Baseline int64 `json:"traffic_baseline"`
+		Bytes    int64 `json:"traffic_bytes"`
+	}
+	check := func(actor int64, path string, want []ruleView) {
+		t.Helper()
+		w := f.request(actor, path, "GET", nil)
+		securityStatus(t, w, 200)
+		var got []ruleView
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: got %+v, want %+v, err %v", path, got, want, err)
+		}
+	}
+	managed := fmt.Sprintf("admin/users/%d/rules", f.user)
+	before := []ruleView{{untouched, 5, 10}, {empty, 10, 0}, {moved, 20, 80}}
+	check(f.user, "rules", before)
+	crossOwner := BatchInput{Action: "clear", IDs: []int64{moved, foreign}}
+	securityStatus(t, f.request(f.admin, managed+"/batch", "POST", crossOwner), 403)
+	check(f.admin, managed, before)
+	clearBoth := BatchInput{Action: "clear", IDs: []int64{moved, empty}}
+	securityStatus(t, f.request(f.admin, managed+"/batch", "POST", clearBoth), 200)
+	check(f.user, "rules", []ruleView{{untouched, 5, 10}, {empty, 0, 0}, {moved, 100, 0}})
+	check(f.other, "rules", []ruleView{{foreign, 1, 199}})
+}
+
 func TestRuleBatchEditPermissionsPartialUpdatesAndRollback(t *testing.T) {
 	f := newSecurityFixture(t)
 	ctx := context.Background()

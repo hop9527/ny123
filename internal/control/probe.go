@@ -33,15 +33,53 @@ func cleanProbeSystem(p *pb.Probe) {
 	}
 }
 
+func validProbeForwarding(p *pb.Probe) bool {
+	return p.ForwardedReady && p.ForwardedEpoch > 0 && p.ForwardedUploadBytes >= 0 && p.ForwardedDownloadBytes >= 0 &&
+		p.ForwardedSeconds >= 0 && usableRate(p.ForwardedUploadMbps) && usableRate(p.ForwardedDownloadMbps)
+}
+
 // cleanProbeForwarding drops forwarding counters and rates that no Agent
 // could have reported, keeping the rest of the sample.
 func cleanProbeForwarding(p *pb.Probe) {
-	if p.ForwardedReady && p.ForwardedEpoch > 0 && p.ForwardedUploadBytes >= 0 && p.ForwardedDownloadBytes >= 0 && p.ForwardedSeconds >= 0 && usableRate(p.ForwardedUploadMbps) && usableRate(p.ForwardedDownloadMbps) {
+	if validProbeForwarding(p) {
 		return
 	}
 	p.ForwardedReady, p.ForwardedEpoch, p.ForwardedSeconds = false, 0, 0
 	p.ForwardedUploadBytes, p.ForwardedDownloadBytes = 0, 0
 	p.ForwardedUploadMbps, p.ForwardedDownloadMbps = 0, 0
+}
+
+// Only the ordering fields are needed from the stored probe. Byte counters
+// stay out of its JSON and are checked against the per-session ledger.
+type probeStamp struct {
+	SampledAt        int64 `json:"sampled_at"`
+	Epoch            int64 `json:"forwarded_epoch"`
+	Seconds          int64 `json:"forwarded_seconds"`
+	upload, download int64
+}
+
+func stampForProbe(p *pb.Probe) probeStamp {
+	s := probeStamp{SampledAt: p.SampledAt}
+	if validProbeForwarding(p) {
+		s.Epoch, s.Seconds = p.ForwardedEpoch, p.ForwardedSeconds
+		s.upload, s.download = p.ForwardedUploadBytes, p.ForwardedDownloadBytes
+	}
+	return s
+}
+
+func (s probeStamp) newerThan(old probeStamp) bool {
+	if s.Epoch == 0 {
+		return s.SampledAt > old.SampledAt
+	}
+	// A restarted Agent can be behind on wall time. Within a session
+	// age and cumulative counters are monotonic, even across clock steps.
+	if s.Epoch != old.Epoch {
+		return true
+	}
+	if s.Seconds < old.Seconds || s.upload < old.upload || s.download < old.download {
+		return false
+	}
+	return s.Seconds > old.Seconds || s.SampledAt > old.SampledAt
 }
 
 func usableRate(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }

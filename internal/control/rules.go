@@ -366,6 +366,13 @@ func (s *Server) saveRule(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]int64{"id": id})
 }
+
+// List and clear use the same cumulative total, including archived servers.
+// Start from unique selected IDs so rules without a usage row also get zero.
+const ruleTrafficTotals = `SELECT s.id,COALESCE(sum(t.traffic),0)::bigint AS total
+ FROM selected_rules s LEFT JOIN all_rule_usage t ON t.rule_id=s.id
+ GROUP BY s.id`
+
 func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 	u := ruleActor(r)
 	settings, e := s.readSettings(r.Context())
@@ -373,8 +380,10 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
 		s.dbError(w, e)
 		return
 	}
-	rows, e := s.Pool.Query(r.Context(), `SELECT r.id,r.user_id,r.node_id,COALESCE(r.egress_node_id,0) AS egress_node_id,COALESCE(r.egress_group_id,0) AS egress_group_id,COALESCE(eg.name,'') AS egress_group_name,COALESCE(exit_node.name,'') AS egress_node_name,COALESCE(exit_node.tunnel_protocol,'') AS egress_tunnel_protocol,r.protocol,r.listen_host,COALESCE(ti.port,r.listen_port) AS listen_port,COALESCE(r.tls_inbound_id,0) AS tls_inbound_id,r.sni_names,r.tls_alpn,r.origin_tls,r.target_host,r.target_port,r.enabled,r.name,r.group_id,r.targets,r.balance,r.proxy_accept,r.proxy_send,r.proxy_trusted_cidrs,r.traffic_baseline,r.config_revision,u.rule_speed_bps/125000 AS speed_mbps,u.rule_ip_limit AS ip_limit,u.rule_connection_limit AS connection_limit,u.username,entry.name AS node_name,entry.public_address,n.last_seen,n.sync_error,n.applied_revision,
- COALESCE(g.name,'') AS group_name,GREATEST(COALESCE((SELECT sum(t.traffic) FROM all_rule_usage t WHERE t.rule_id=r.id),0)::bigint-r.traffic_baseline,0) AS traffic_bytes,
+	rows, e := s.Pool.Query(r.Context(), `WITH selected_rules AS (SELECT id FROM rules WHERE $1 OR user_id=$2),
+ totals AS (`+ruleTrafficTotals+`)
+ SELECT r.id,r.user_id,r.node_id,COALESCE(r.egress_node_id,0) AS egress_node_id,COALESCE(r.egress_group_id,0) AS egress_group_id,COALESCE(eg.name,'') AS egress_group_name,COALESCE(exit_node.name,'') AS egress_node_name,COALESCE(exit_node.tunnel_protocol,'') AS egress_tunnel_protocol,r.protocol,r.listen_host,COALESCE(ti.port,r.listen_port) AS listen_port,COALESCE(r.tls_inbound_id,0) AS tls_inbound_id,r.sni_names,r.tls_alpn,r.origin_tls,r.target_host,r.target_port,r.enabled,r.name,r.group_id,r.targets,r.balance,r.proxy_accept,r.proxy_send,r.proxy_trusted_cidrs,r.traffic_baseline,r.config_revision,u.rule_speed_bps/125000 AS speed_mbps,u.rule_ip_limit AS ip_limit,u.rule_connection_limit AS connection_limit,u.username,entry.name AS node_name,entry.public_address,n.last_seen,n.sync_error,n.applied_revision,
+ COALESCE(g.name,'') AS group_name,GREATEST(totals.total-r.traffic_baseline,0) AS traffic_bytes,
  CASE WHEN NOT r.enabled THEN 'disabled' WHEN NOT u.account_enabled THEN 'user_disabled' WHEN u.plan_id IS NULL THEN 'no_plan' WHEN NOT u.plan_enabled THEN 'plan_disabled' WHEN u.expires_at<=now() THEN 'expired' WHEN NOT n.ingress_enabled OR NOT EXISTS(SELECT 1 FROM user_nodes un WHERE un.user_id=r.user_id AND un.node_id=r.node_id) OR (r.egress_node_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM user_nodes un WHERE un.user_id=r.user_id AND un.node_id=r.egress_node_id)) THEN 'unauthorized'
  WHEN (r.egress_node_id IS NOT NULL OR r.egress_group_id IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM rule_outbound_routes o WHERE o.rule_id=r.id) THEN 'unauthorized'
  WHEN (r.balance='ip_hash' OR (eg.strategy='ip_hash' OR pool.enabled AND exit_node.server_strategy='ip_hash')) AND n.protocol_version<$7 THEN 'upgrade_required'
@@ -409,7 +418,7 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
  WHEN en.tunnel_protocol IN ('tls_tcp','plain_h2') AND (n.protocol_version<13 OR en.protocol_version<13) THEN 'upgrade_required'
 	 WHEN (n.sync_error<>'' OR COALESCE(en.sync_error,'')<>'') AND (n.protocol_version<$6 OR COALESCE(en.protocol_version,$6)<$6 OR EXISTS(SELECT 1 FROM unnest(string_to_array(n.sync_error,'; ')||string_to_array(COALESCE(en.sync_error,''),'; ')) AS part
 	  WHERE part<>'' AND (part!~'^((UDP |TLS )?rule|user) [0-9]+:' OR part~('^(UDP |TLS )?rule '||r.id||':') OR part~('^user '||r.user_id||':')))) THEN 'failed' WHEN n.applied_revision<r.config_revision OR (en.id IS NOT NULL AND en.applied_revision<r.config_revision) THEN 'pending' ELSE 'active' END AS status
-	 FROM rules r JOIN user_entitlements u ON u.id=r.user_id JOIN nodes entry ON entry.id=r.node_id
+	 FROM rules r JOIN totals ON totals.id=r.id JOIN user_entitlements u ON u.id=r.user_id JOIN nodes entry ON entry.id=r.node_id
  CROSS JOIN LATERAL (
   SELECT source.* FROM nodes source WHERE COALESCE(source.parent_node_id,source.id)=entry.id
   ORDER BY source.enabled DESC,COALESCE(source.last_seen>now()-interval '12 seconds',false) DESC,(source.sync_error='') DESC,
@@ -439,7 +448,7 @@ func (s *Server) rules(w http.ResponseWriter, r *http.Request) {
    FROM rule_server_routes o JOIN nodes x ON x.id=o.server_id JOIN node_server_endpoints ep ON ep.server_id=x.id WHERE pool.enabled AND o.rule_id=r.id
   ) c
  ) gc ON true
- WHERE $1 OR r.user_id=$2 ORDER BY r.id DESC`, u.IsAdmin, u.ID, len(settings.TargetDenyCIDRs) > 0, len(settings.ProxyTrustedCIDRs) == 0, pb.EncryptedTunnelVersion, pb.ScopedSyncErrorVersion, pb.IPHashVersion, pb.NodeServersVersion)
+ ORDER BY r.id DESC`, u.IsAdmin, u.ID, len(settings.TargetDenyCIDRs) > 0, len(settings.ProxyTrustedCIDRs) == 0, pb.EncryptedTunnelVersion, pb.ScopedSyncErrorVersion, pb.IPHashVersion, pb.NodeServersVersion)
 	if e != nil {
 		s.dbError(w, e)
 		return
@@ -525,7 +534,9 @@ func (s *Server) applyBatch(w http.ResponseWriter, r *http.Request, in BatchInpu
 	case "enable", "disable":
 		_, e = tx.Exec(ctx, "UPDATE rules SET enabled=$2,config_revision=(SELECT value+1 FROM revision WHERE id=1) WHERE id=ANY($1)", in.IDs, in.Action == "enable")
 	case "clear":
-		_, e = tx.Exec(ctx, "UPDATE rules r SET traffic_baseline=COALESCE((SELECT sum(traffic) FROM all_rule_usage WHERE rule_id=r.id),0) WHERE id=ANY($1)", in.IDs)
+		_, e = tx.Exec(ctx, `WITH selected_rules AS (SELECT unnest($1::bigint[]) AS id),
+ totals AS (`+ruleTrafficTotals+`)
+ UPDATE rules r SET traffic_baseline=totals.total FROM totals WHERE r.id=totals.id`, in.IDs)
 	case "group":
 		if in.GroupID != 0 {
 			var n int
